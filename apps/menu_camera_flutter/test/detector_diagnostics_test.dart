@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:menu_camera_flutter/pipeline/ppv6_postprocess.dart';
 import 'package:menu_camera_flutter/services/ios_coreml_backend.dart';
 
 void main() {
@@ -90,5 +91,43 @@ void main() {
     expect(report['stage'], 'load_detector');
     expect(report['error'], contains('model unavailable'));
     expect((report['native'] as Map)['precision'], 'fp32');
+  });
+
+  test('PP-OCRv6 prob_map decoder handles H/V orientation, border filter, and anisotropic split', () {
+    const sz = 128;
+    final prob = Float32List(sz * sz);
+    // 1. Horizontal interior box: x=[20..76], y=[20..36] (w=56, h=16 -> horizontal)
+    for (var y = 20; y <= 36; y++) {
+      for (var x = 20; x <= 76; x++) {
+        prob[y * sz + x] = 0.85;
+      }
+    }
+    // 2. Vertical interior box: x=[92..106], y=[25..95] (w=14, h=70 -> vertical, stays interior after unclip)
+    for (var y = 25; y <= 95; y++) {
+      for (var x = 92; x <= 106; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+    }
+    // 3. Border-touching box at x=0..30, y=60..80 (must be filtered out)
+    for (var y = 60; y <= 80; y++) {
+      for (var x = 0; x <= 30; x++) {
+        prob[y * sz + x] = 0.90;
+      }
+    }
+    final dets = decodePPv6ProbMap(
+      prob,
+      const PPv6DetMeta(
+        srcWidth: 128,
+        srcHeight: 128,
+        newWidth: 128,
+        newHeight: 128,
+        canvasSize: sz,
+      ),
+      boxThresh: 0.45,
+      anisotropicSplit: true,
+    );
+    expect(dets.length, 2);
+    expect(dets.where((d) => d.classId == 0).length, 1);
+    expect(dets.where((d) => d.classId == 1).length, 1);
   });
 }

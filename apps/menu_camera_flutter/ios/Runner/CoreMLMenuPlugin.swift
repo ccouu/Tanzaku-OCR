@@ -137,12 +137,13 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                     guard let image = UIImage(data: imageData) else {
                         throw Stage4PluginError.invalidArguments("Cannot decode diagnostic source image")
                     }
-                    let (bytes, anchors, meta) = try self.inference.runDetectorOBB1024(image: image, cpuOnly: cpuOnly, captureDiagnostics: true)
+                    let (bytes, canvasSz, meta) = try self.inference.runDetectorPPv6_960(image: image, cpuOnly: cpuOnly, captureDiagnostics: true)
                     let report: [String: Any] = [
                         "status": "passed", "stage": "native_detector_complete",
+                        "detector_type": "ppocrv6_dbnet_960",
                         "native": self.inference.lastDetectorDiagnostics,
-                        "raw_obb_f32": FlutterStandardTypedData(bytes: bytes),
-                        "num_anchors": anchors, "letterbox": meta,
+                        "prob_map_f32": FlutterStandardTypedData(bytes: bytes),
+                        "canvas_size": canvasSz, "ppv6_meta": meta,
                     ]
                     DispatchQueue.main.async { result(report) }
                 } catch {
@@ -161,12 +162,13 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
-                    let (rawBytes, numAnchors, meta) = try self.inference.runDetectorOBB1024(image: uiImg)
+                    let (probBytes, canvasSz, meta) = try self.inference.runDetectorPPv6_960(image: uiImg)
                     DispatchQueue.main.async {
                         result([
-                            "raw_obb_f32": FlutterStandardTypedData(bytes: rawBytes),
-                            "num_anchors": numAnchors,
-                            "letterbox": meta,
+                            "detector_type": "ppocrv6_dbnet_960",
+                            "prob_map_f32": FlutterStandardTypedData(bytes: probBytes),
+                            "canvas_size": canvasSz,
+                            "ppv6_meta": meta,
                         ])
                     }
                 } catch let err as Stage4PluginError {

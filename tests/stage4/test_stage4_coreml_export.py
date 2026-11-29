@@ -212,8 +212,8 @@ def test_active_ios_unsigned_ipa_workflow_contracts_and_readiness_guards():
     #    coremlcompiler -> .mlmodelc, and capability check of all 4 registered Swift modules
     assert "mlpackages_bundle_url:" in wf and "mlpackages_bundle_sha256:" in wf
     assert "reference_validation_bundle_url:" in wf and "reference_validation_bundle_sha256:" in wf
-    assert "verify_pinned_stage4_bundle" in wf
-    assert "verify_coreml_runtime_parity.py" in wf
+    assert "verify_pinned_stage4_v2_bundle" in wf or "verify_pinned_stage4_bundle" in wf
+    assert "verify_coreml_v2_runtime_parity.py" in wf or "verify_coreml_runtime_parity.py" in wf
     assert "xcrun coremlcompiler compile" in wf
     for swift_file in ("CoreMLMenuPlugin.swift", "Stage4NativeCamera.swift", "Stage4CoreMLInference.swift", "Stage4SQLiteStore.swift"):
         assert swift_file in wf

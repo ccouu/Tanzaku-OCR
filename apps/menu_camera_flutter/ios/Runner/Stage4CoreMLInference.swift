@@ -1,10 +1,11 @@
-// Stage 4 Native iOS Core ML Inference Engine:
-//   - V5 YOLO11n-OBB (1024x1024 letterbox -> raw [1, 7, 21504] Float32)
-//   - Exact Split Recognizer:
-//       1) RecognizerFeatureExtractor_fp32.mlmodelc on physical replicate-padded bucket [128,256,384,512]
+// Stage 4 v2 Native iOS Core ML Inference Engine:
+//   - PP-OCRv6_small_det (960x960 BGR ImageNet-normalized top-left canvas -> prob_map [1, 1, 960, 960] Float32)
+//   - Exact Split Recognizer (L2_v09 EMA 2,250 chars + blank = 2,251 classes):
+//       1) RecognizerFeatureExtractor_fp32.mlmodelc on physical replicate-padded bucket [64,128,256,384,512]
+//          with per_crop_std(std_floor=0.05, valid_only=True)
 //       2) Host valid_T = (validW + 3) / 4 prefix slice BEFORE backward LSTM
-//       3) RecognizerRecurrentHead_fp32.mlmodelc on [1, 256, valid_T] -> [valid_T, 1, 2106] Float32
-//   - CoreImage perspective rectification + once-only 90° CCW vertical rotation + H64 aspect strip.
+//       3) RecognizerRecurrentHead_fp32.mlmodelc on [1, 256, valid_T] -> [valid_T, 1, 2251] Float32
+//   - CoreImage clipped perspective rectification + once-only 90° CCW vertical rotation + H64 aspect strip.
 
 import CoreGraphics
 import CoreImage
@@ -13,11 +14,12 @@ import Foundation
 import UIKit
 
 final class Stage4CoreMLInference {
-    static let bundleId = "stage4_step1000_raw_2105_v5_lmv2_lexv3_20261123"
-    static let detectorImgSz = 1024
-    static let recognizerBuckets: [Int] = [128, 256, 384, 512]
-    static let imageNetMean: [Float] = [0.485, 0.456, 0.406]
-    static let imageNetStd: [Float] = [0.229, 0.224, 0.225]
+    static let bundleId = "stage4_l2v09_ema_2250_ppv6_lmv2_lexv3_20261128"
+    static let detectorImgSz = 960
+    static let recognizerBuckets: [Int] = [64, 128, 256, 384, 512]
+    static let perCropStdFloor: Float = 0.05
+    static let detImageNetMean: [Float] = [0.485, 0.456, 0.406]
+    static let detImageNetStd: [Float] = [0.229, 0.224, 0.225]
 
     private var detectorModel: MLModel?
     private var detectorCPUOnly = false
@@ -39,7 +41,7 @@ final class Stage4CoreMLInference {
 
     func missingRequiredResources() -> [String] {
         let required = [
-            "V5DetectorOBB1024_fp32.mlmodelc",
+            "PPOCRv6SmallDet960_fp32.mlmodelc",
             "RecognizerFeatureExtractor_fp32.mlmodelc",
             "RecognizerRecurrentHead_fp32.mlmodelc",
             "target_vocab_active.json",
@@ -52,8 +54,8 @@ final class Stage4CoreMLInference {
 
     private func loadDetectorIfNeeded(cpuOnly: Bool = false) throws {
         if detectorModel != nil && detectorCPUOnly == cpuOnly { return }
-        guard let url = bundledResourceURL("V5DetectorOBB1024_fp32.mlmodelc") else {
-            throw Stage4PluginError.assetsNotBundled(missing: ["V5DetectorOBB1024_fp32.mlmodelc"])
+        guard let url = bundledResourceURL("PPOCRv6SmallDet960_fp32.mlmodelc") else {
+            throw Stage4PluginError.assetsNotBundled(missing: ["PPOCRv6SmallDet960_fp32.mlmodelc"])
         }
         let config = MLModelConfiguration()
         config.computeUnits = cpuOnly ? .cpuOnly : .all
@@ -80,32 +82,39 @@ final class Stage4CoreMLInference {
         modelsLoaded = true
     }
 
-    /// Letterbox RGB image to 1024x1024 (pad 114/255) and run V5 YOLO11n-OBB Core ML model.
-    func runDetectorOBB1024(image: UIImage, cpuOnly: Bool = false, captureDiagnostics: Bool = false) throws -> (rawFloatBytes: Data, numAnchors: Int, meta: [String: Double]) {
+    /// Resize image preserving aspect ratio (max side == 960), place top-left on 960x960 BGR ImageNet-normalized
+    /// canvas (0.0 pad on right/bottom), and run PP-OCRv6_small_det Core ML model.
+    func runDetectorPPv6_960(image: UIImage, cpuOnly: Bool = false, captureDiagnostics: Bool = false) throws -> (probMapBytes: Data, canvasSize: Int, meta: [String: Double]) {
         let start = ProcessInfo.processInfo.systemUptime
-        lastDetectorDiagnostics = ["stage": "load_detector", "precision": "fp32", "compute_units": cpuOnly ? "cpuOnly" : "all", "ui_image_orientation": image.imageOrientation.rawValue]
+        lastDetectorDiagnostics = [
+            "stage": "load_detector",
+            "detector_type": "ppocrv6_dbnet_960",
+            "precision": "fp32",
+            "compute_units": cpuOnly ? "cpuOnly" : "all",
+            "ui_image_orientation": image.imageOrientation.rawValue,
+        ]
         try loadDetectorIfNeeded(cpuOnly: cpuOnly)
         lastDetectorDiagnostics["model_load_ms"] = (ProcessInfo.processInfo.systemUptime - start) * 1000
         lastDetectorDiagnostics["stage"] = "prepare_image"
         guard let model = detectorModel, let cg = image.cgImage else {
-            throw Stage4PluginError.inferenceFailure("Detector model or CGImage unavailable.")
+            throw Stage4PluginError.inferenceFailure("PP-OCRv6 detector model or CGImage unavailable.")
         }
+
+        let sz = Self.detectorImgSz
+        let srcW = Double(cg.width)
+        let srcH = Double(cg.height)
+        let gain = Double(sz) / max(srcW, srcH)
+        let newW = max(32, min(sz, Int((srcW * gain).rounded())))
+        let newH = max(32, min(sz, Int((srcH * gain).rounded())))
 
         lastDetectorDiagnostics["source_width"] = cg.width
         lastDetectorDiagnostics["source_height"] = cg.height
-        lastDetectorDiagnostics["input_shape"] = [1, 3, 1024, 1024]
-        if captureDiagnostics { lastDetectorDiagnostics["source_preview_png_b64"] = image.pngData()?.base64EncodedString() ?? "" }
-        let srcW = Double(cg.width)
-        let srcH = Double(cg.height)
-        let target = Double(Self.detectorImgSz)
-        let gain = min(target / srcW, target / srcH)
-        let newW = Int((srcW * gain).rounded())
-        let newH = Int((srcH * gain).rounded())
-        let left = Int(((target - Double(newW)) / 2.0 - 0.1).rounded())
-        let top = Int(((target - Double(newH)) / 2.0 - 0.1).rounded())
+        lastDetectorDiagnostics["input_shape"] = [1, 3, sz, sz]
+        if captureDiagnostics {
+            lastDetectorDiagnostics["source_preview_png_b64"] = image.pngData()?.base64EncodedString() ?? ""
+        }
 
-        let sz = Self.detectorImgSz
-        var rgba = [UInt8](repeating: 114, count: sz * sz * 4)
+        var rgba = [UInt8](repeating: 0, count: sz * sz * 4)
         for i in stride(from: 3, to: rgba.count, by: 4) { rgba[i] = 255 }
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -120,98 +129,98 @@ final class Stage4CoreMLInference {
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) {
                 ctx.interpolationQuality = .medium
-                // CoreGraphics origin is bottom-left; flip y to match top-left PIL letterbox
-                ctx.draw(cg, in: CGRect(x: left, y: sz - top - newH, width: newW, height: newH))
+                // CoreGraphics origin is bottom-left; place resized image at top-left (y = sz - newH)
+                ctx.draw(cg, in: CGRect(x: 0, y: sz - newH, width: newW, height: newH))
             }
         }
 
         let inputArr = try MLMultiArray(shape: [1, 3, NSNumber(value: sz), NSNumber(value: sz)], dataType: .float32)
         let dst = inputArr.dataPointer.bindMemory(to: Float.self, capacity: 3 * sz * sz)
         let plane = sz * sz
-        for p in 0..<plane {
-            let base = p * 4
-            dst[p] = Float(rgba[base]) / 255.0
-            dst[plane + p] = Float(rgba[base + 1]) / 255.0
-            dst[2 * plane + p] = Float(rgba[base + 2]) / 255.0
+        for i in 0..<(3 * plane) { dst[i] = 0.0 }
+
+        let m0 = Self.detImageNetMean[0], m1 = Self.detImageNetMean[1], m2 = Self.detImageNetMean[2]
+        let s0 = Self.detImageNetStd[0], s1 = Self.detImageNetStd[1], s2 = Self.detImageNetStd[2]
+        for y in 0..<newH {
+            let rowOff = y * sz
+            for x in 0..<newW {
+                let p = rowOff + x
+                let base = p * 4
+                let r = Float(rgba[base]) / 255.0
+                let g = Float(rgba[base + 1]) / 255.0
+                let b = Float(rgba[base + 2]) / 255.0
+                // PP-OCRv6 expects BGR order with mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
+                dst[p] = (b - m0) / s0
+                dst[plane + p] = (g - m1) / s1
+                dst[2 * plane + p] = (r - m2) / s2
+            }
         }
 
         if captureDiagnostics {
             let provider = CGDataProvider(data: Data(rgba) as CFData)
-            if let provider = provider, let preview = CGImage(width: sz, height: sz, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: sz * 4, space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) {
+            if let provider = provider, let preview = CGImage(
+                width: sz, height: sz, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: sz * 4,
+                space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+            ) {
                 lastDetectorDiagnostics["detector_input_png_b64"] = UIImage(cgImage: preview).pngData()?.base64EncodedString() ?? ""
             }
         }
-        lastDetectorDiagnostics["model_resource"] = "V5DetectorOBB1024_fp32.mlmodelc"
+        lastDetectorDiagnostics["model_resource"] = "PPOCRv6SmallDet960_fp32.mlmodelc"
         lastDetectorDiagnostics["app_version"] = Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "unknown"
         lastDetectorDiagnostics["build_number"] = Bundle.main.infoDictionary?["CFBundleVersion"] ?? "unknown"
         lastDetectorDiagnostics["os_version"] = UIDevice.current.systemVersion
         lastDetectorDiagnostics["device"] = UIDevice.current.model
-        lastDetectorDiagnostics["input_expected_range"] = [0.0, 1.0]
-        if captureDiagnostics {
-            var sums = [Double](repeating: 0, count: 3)
-            var lo: Float = 1
-            var hi: Float = 0
-            for c in 0..<3 {
-                for i in 0..<plane {
-                    let v = dst[c * plane + i]
-                    sums[c] += Double(v)
-                    lo = min(lo, v)
-                    hi = max(hi, v)
-                }
-            }
-            lastDetectorDiagnostics["input_actual_min_max"] = [Double(lo), Double(hi)]
-            lastDetectorDiagnostics["input_channel_means_rgb"] = sums.map { $0 / Double(plane) }
-        }
-        lastDetectorDiagnostics["letterbox"] = ["gain": gain, "pad_x": Double(left), "pad_y": Double(top)]
+        lastDetectorDiagnostics["ppv6_meta"] = ["src_w": srcW, "src_h": srcH, "new_w": Double(newW), "new_h": Double(newH), "canvas_size": Double(sz)]
         lastDetectorDiagnostics["stage"] = "coreml_predict"
+
         let predictStart = ProcessInfo.processInfo.systemUptime
-        let provider = try MLDictionaryFeatureProvider(dictionary: ["image_rgb01": MLFeatureValue(multiArray: inputArr)])
+        let provider = try MLDictionaryFeatureProvider(dictionary: ["image_norm": MLFeatureValue(multiArray: inputArr)])
         let out = try model.prediction(from: provider)
-        guard let rawArr = out.featureValue(for: "raw_obb")?.multiArrayValue else {
-            throw Stage4PluginError.inferenceFailure("Detector output 'raw_obb' missing.")
+        guard let probArr = out.featureValue(for: "prob_map")?.multiArrayValue else {
+            throw Stage4PluginError.inferenceFailure("Detector output 'prob_map' missing.")
         }
         lastDetectorDiagnostics["predict_ms"] = (ProcessInfo.processInfo.systemUptime - predictStart) * 1000
         lastDetectorDiagnostics["stage"] = "read_output"
-        let shape = rawArr.shape.map { $0.intValue }
+
+        let shape = probArr.shape.map { $0.intValue }
         lastDetectorDiagnostics["output_shape"] = shape
-        lastDetectorDiagnostics["output_strides"] = rawArr.strides.map { $0.intValue }
-        lastDetectorDiagnostics["output_dtype"] = String(describing: rawArr.dataType)
-        guard shape.count == 3, shape[0] == 1, shape[1] == 7, shape[2] > 0 else {
-            throw Stage4PluginError.inferenceFailure("Unexpected detector output shape: \(shape)")
+        lastDetectorDiagnostics["output_strides"] = probArr.strides.map { $0.intValue }
+        lastDetectorDiagnostics["output_dtype"] = String(describing: probArr.dataType)
+        let count = shape.reduce(1, *)
+        guard count == sz * sz else {
+            throw Stage4PluginError.inferenceFailure("Unexpected PP-OCRv6 prob_map shape: \(shape)")
         }
-        let numAnchors = shape[2]
-        let count = 7 * numAnchors
-        let floatData = multiArrayToContiguousFloat32Data(rawArr, count: count)
+        let floatData = multiArrayToContiguousFloat32Data(probArr, count: count)
         floatData.withUnsafeBytes { bytes in
             let values = bytes.bindMemory(to: Float.self)
             var finiteCount = 0
-            var maxConfidence: Float = 0
-            var above = [0, 0, 0]
-            for value in values { if value.isFinite { finiteCount += 1 } }
-            for i in 0..<numAnchors {
-                let conf = max(values[4 * numAnchors + i], values[5 * numAnchors + i])
-                if conf.isFinite {
-                    maxConfidence = max(maxConfidence, conf)
-                    if conf >= 0.05 { above[0] += 1 }
-                    if conf >= 0.15 { above[1] += 1 }
-                    if conf >= 0.35 { above[2] += 1 }
+            var maxProb: Float = 0
+            var ge020 = 0
+            var ge045 = 0
+            for v in values {
+                if v.isFinite {
+                    finiteCount += 1
+                    if v > maxProb { maxProb = v }
+                    if v >= 0.20 { ge020 += 1 }
+                    if v >= 0.45 { ge045 += 1 }
                 }
             }
             lastDetectorDiagnostics["finite_output_values"] = finiteCount
             lastDetectorDiagnostics["nonfinite_output_values"] = count - finiteCount
-            lastDetectorDiagnostics["max_class_confidence"] = Double(maxConfidence)
-            lastDetectorDiagnostics["candidates_ge_005_015_035"] = above
+            lastDetectorDiagnostics["max_class_confidence"] = Double(maxProb)
+            lastDetectorDiagnostics["pixels_ge_020_045"] = [ge020, ge045]
         }
         lastDetectorDiagnostics["stage"] = "detector_complete"
         lastDetectorDiagnostics["detector_total_ms"] = (ProcessInfo.processInfo.systemUptime - start) * 1000
         return (
             floatData,
-            numAnchors,
-            ["gain": gain, "pad_x": Double(left), "pad_y": Double(top), "src_w": srcW, "src_h": srcH]
+            sz,
+            ["src_w": srcW, "src_h": srcH, "new_w": Double(newW), "new_h": Double(newH), "canvas_size": Double(sz)]
         )
     }
 
-    /// Rectify one OBB polygon -> upright crop + H64 strip -> split Core ML recognizer -> raw FP32 logits.
+    /// Rectify one polygon -> upright crop + H64 strip -> split Core ML recognizer -> raw FP32 logits.
     func recognizeCrop(
         sourceImage: UIImage,
         polygon: [[Double]],
@@ -229,7 +238,6 @@ final class Stage4CoreMLInference {
         let previewPNG = UIImage(cgImage: stripCG).pngData() ?? Data()
 
         if stripCG.width > 512 {
-            // >512px multi-window overlap-100 fallback (matching Python long_line_inference.py)
             let ranges = computeWindowRanges(width: stripCG.width, maxWidth: 512, overlap: 100)
             var windowPaths: [[Int]] = []
             for r in ranges {
@@ -237,13 +245,13 @@ final class Stage4CoreMLInference {
                 let right = r[1]
                 let rect = CGRect(x: left, y: 0, width: right - left, height: stripCG.height)
                 guard let winCG = stripCG.cropping(to: rect) else { continue }
-                let (logitsData, validT) = try runSplitRecognizerOnStrip(
+                let (logitsData, validT, numClasses) = try runSplitRecognizerOnStrip(
                     stripCG: winCG,
                     orientationFlag: orientationFlag,
                     featModel: featModel,
                     headModel: headModel
                 )
-                let path = argmaxPerFrame(logitsData: logitsData, validT: validT, classes: 2106)
+                let path = argmaxPerFrame(logitsData: logitsData, validT: validT, classes: numClasses)
                 windowPaths.append(path)
             }
             return [
@@ -257,7 +265,7 @@ final class Stage4CoreMLInference {
             ]
         }
 
-        let (logitsData, validT) = try runSplitRecognizerOnStrip(
+        let (logitsData, validT, _) = try runSplitRecognizerOnStrip(
             stripCG: stripCG,
             orientationFlag: orientationFlag,
             featModel: featModel,
@@ -279,12 +287,11 @@ final class Stage4CoreMLInference {
         orientationFlag: Int,
         featModel: MLModel,
         headModel: MLModel
-    ) throws -> (Data, Int) {
+    ) throws -> (Data, Int, Int) {
         let validW = max(1, min(512, stripCG.width))
         let bucketW = Self.recognizerBuckets.first(where: { $0 >= validW }) ?? 512
         let validT = max(1, (validW + 3) / 4)
 
-        // Render strip into RGBA [64, validW] then replicate-pad right edge to [64, bucketW]
         let h = 64
         var rgba = [UInt8](repeating: 255, count: h * validW * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
@@ -303,6 +310,33 @@ final class Stage4CoreMLInference {
             }
         }
 
+        // Compute per_crop_std(std_floor=0.05, valid_only=True) strictly over [0..<64, 0..<validW]
+        let validCount = Double(h * validW)
+        var sumC = [Double](repeating: 0.0, count: 3)
+        for y in 0..<h {
+            for x in 0..<validW {
+                let base = (y * validW + x) * 4
+                sumC[0] += Double(rgba[base]) / 255.0
+                sumC[1] += Double(rgba[base + 1]) / 255.0
+                sumC[2] += Double(rgba[base + 2]) / 255.0
+            }
+        }
+        let meanC = sumC.map { $0 / validCount }
+        var varC = [Double](repeating: 0.0, count: 3)
+        for y in 0..<h {
+            for x in 0..<validW {
+                let base = (y * validW + x) * 4
+                let dr = Double(rgba[base]) / 255.0 - meanC[0]
+                let dg = Double(rgba[base + 1]) / 255.0 - meanC[1]
+                let db = Double(rgba[base + 2]) / 255.0 - meanC[2]
+                varC[0] += dr * dr
+                varC[1] += dg * dg
+                varC[2] += db * db
+            }
+        }
+        let mF = meanC.map { Float($0) }
+        let sF = varC.map { max(Float(sqrt($0 / validCount)), Self.perCropStdFloor) }
+
         let imgArr = try MLMultiArray(shape: [1, 3, 64, NSNumber(value: bucketW)], dataType: .float32)
         let dst = imgArr.dataPointer.bindMemory(to: Float.self, capacity: 3 * h * bucketW)
         let plane = h * bucketW
@@ -310,9 +344,9 @@ final class Stage4CoreMLInference {
             for x in 0..<bucketW {
                 let srcX = min(x, validW - 1) // physical replicate padding
                 let base = (y * validW + srcX) * 4
-                let r = (Float(rgba[base]) / 255.0 - Self.imageNetMean[0]) / Self.imageNetStd[0]
-                let g = (Float(rgba[base + 1]) / 255.0 - Self.imageNetMean[1]) / Self.imageNetStd[1]
-                let b = (Float(rgba[base + 2]) / 255.0 - Self.imageNetMean[2]) / Self.imageNetStd[2]
+                let r = (Float(rgba[base]) / 255.0 - mF[0]) / sF[0]
+                let g = (Float(rgba[base + 1]) / 255.0 - mF[1]) / sF[1]
+                let b = (Float(rgba[base + 2]) / 255.0 - mF[2]) / sF[2]
                 let idx = y * bucketW + x
                 dst[idx] = r
                 dst[plane + idx] = g
@@ -346,7 +380,7 @@ final class Stage4CoreMLInference {
             }
         }
 
-        // Step 3: Recurrent head on exact valid_T prefix -> [valid_T, 1, 2106]
+        // Step 3: Recurrent head on exact valid_T prefix -> [valid_T, 1, numClasses]
         let headIn = try MLDictionaryFeatureProvider(dictionary: [
             "valid_features": MLFeatureValue(multiArray: sliced)
         ])
@@ -354,27 +388,53 @@ final class Stage4CoreMLInference {
         guard let logitsArr = headOut.featureValue(for: "logits")?.multiArrayValue else {
             throw Stage4PluginError.inferenceFailure("Missing 'logits' output from recurrent head.")
         }
-        let logitsData = multiArrayToContiguousFloat32Data(logitsArr, count: validT * 2106)
-        return (logitsData, validT)
+        let numClasses = logitsArr.shape.count >= 3 ? logitsArr.shape[2].intValue : 2251
+        let logitsData = multiArrayToContiguousFloat32Data(logitsArr, count: validT * numClasses)
+        return (logitsData, validT, numClasses)
     }
 
+    /// Clipped 4-corner perspective rectification + once-only 90° CCW vertical rotation + H64 scaling.
     private func rectifyAndScaleToH64(cgImage: CGImage, polygon: [[Double]], orientationFlag: Int) throws -> CGImage {
+        let imgW = Double(cgImage.width)
         let imgH = Double(cgImage.height)
-        // Compute axis-aligned crop fallback / perspective warp using CoreImage (bottom-left origin)
-        let xs = polygon.map { $0[0] }
-        let ys = polygon.map { $0[1] }
-        let minX = max(0.0, xs.min() ?? 0.0)
-        let maxX = min(Double(cgImage.width), xs.max() ?? Double(cgImage.width))
-        let minY = max(0.0, ys.min() ?? 0.0)
-        let maxY = min(imgH, ys.max() ?? imgH)
-        let cropW = max(2.0, maxX - minX)
-        let cropH = max(2.0, maxY - minY)
+        let fullCI = CIImage(cgImage: cgImage)
+        var ci: CIImage
 
-        var ci = CIImage(cgImage: cgImage).cropped(
-            to: CGRect(x: minX, y: imgH - maxY, width: cropW, height: cropH)
-        )
+        if polygon.count == 4 {
+            // Polygon is ordered [topLeft, topRight, botRight, botLeft] in top-left image coords.
+            // Expand slightly outward by 6% of short side and clip strictly to [0, imgW-1] x [0, imgH-1].
+            let cx = 0.25 * (polygon[0][0] + polygon[1][0] + polygon[2][0] + polygon[3][0])
+            let cy = 0.25 * (polygon[0][1] + polygon[1][1] + polygon[2][1] + polygon[3][1])
+            func clipPt(_ p: [Double]) -> CGPoint {
+                let ex = min(max(0.0, cx + (p[0] - cx) * 1.06), imgW - 1.0)
+                let ey = min(max(0.0, cy + (p[1] - cy) * 1.06), imgH - 1.0)
+                // CoreImage uses bottom-left origin
+                return CGPoint(x: ex, y: imgH - ey)
+            }
+            let tl = clipPt(polygon[0])
+            let tr = clipPt(polygon[1])
+            let br = clipPt(polygon[2])
+            let bl = clipPt(polygon[3])
+            if let filter = CIFilter(name: "CIPerspectiveCorrection") {
+                filter.setValue(fullCI, forKey: kCIInputImageKey)
+                filter.setValue(CIVector(cgPoint: tl), forKey: "inputTopLeft")
+                filter.setValue(CIVector(cgPoint: tr), forKey: "inputTopRight")
+                filter.setValue(CIVector(cgPoint: br), forKey: "inputBottomRight")
+                filter.setValue(CIVector(cgPoint: bl), forKey: "inputBottomLeft")
+                if let out = filter.outputImage, out.extent.width >= 2 && out.extent.height >= 2 {
+                    ci = out
+                } else {
+                    ci = axisAlignedFallbackCrop(fullCI: fullCI, polygon: polygon, imgW: imgW, imgH: imgH)
+                }
+            } else {
+                ci = axisAlignedFallbackCrop(fullCI: fullCI, polygon: polygon, imgW: imgW, imgH: imgH)
+            }
+        } else {
+            ci = axisAlignedFallbackCrop(fullCI: fullCI, polygon: polygon, imgW: imgW, imgH: imgH)
+        }
+
         // Once-only 90° CCW rotation for vertical text lines (matching Python native_strip)
-        if orientationFlag == 1 && cropH > cropW {
+        if orientationFlag == 1 && ci.extent.height > ci.extent.width {
             ci = ci.oriented(.left)
         }
         let extent = ci.extent
@@ -388,6 +448,18 @@ final class Stage4CoreMLInference {
             throw Stage4PluginError.inferenceFailure("Failed to rasterize H64 rectified crop.")
         }
         return outCG
+    }
+
+    private func axisAlignedFallbackCrop(fullCI: CIImage, polygon: [[Double]], imgW: Double, imgH: Double) -> CIImage {
+        let xs = polygon.map { $0[0] }
+        let ys = polygon.map { $0[1] }
+        let minX = max(0.0, xs.min() ?? 0.0)
+        let maxX = min(imgW, xs.max() ?? imgW)
+        let minY = max(0.0, ys.min() ?? 0.0)
+        let maxY = min(imgH, ys.max() ?? imgH)
+        let cropW = max(2.0, maxX - minX)
+        let cropH = max(2.0, maxY - minY)
+        return fullCI.cropped(to: CGRect(x: minX, y: imgH - maxY, width: cropW, height: cropH))
     }
 
     private func computeWindowRanges(width: Int, maxWidth: Int, overlap: Int) -> [[Int]] {

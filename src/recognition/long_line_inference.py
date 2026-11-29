@@ -16,7 +16,7 @@ def bucket_image(image,max_width=768):
     scale=min(64/image.height,max_width/image.width)
     w=max(1,min(max_width,round(image.width*scale)));h=max(1,min(64,round(image.height*scale)))
     resized=image.convert('RGB').resize((w,h),Image.Resampling.BICUBIC)
-    canvas=next(c for c in (128,256,384,512,768) if c>=w and c<=max_width)
+    canvas=next(c for c in (64,128,256,384,512,768) if c>=w and c<=max_width)
     top=(64-h)//2
     arr=np.pad(np.asarray(resized),((top,64-h-top),(0,canvas-w),(0,0)),mode='edge')
     return Image.fromarray(arr),dict(valid_width=w,canvas=canvas,input_length=(w+3)//4,scaled_height=h)

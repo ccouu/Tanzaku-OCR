@@ -22,6 +22,7 @@ import '../models/contracts.dart';
 import '../pipeline/canonical_ctc_decoder.dart';
 import '../pipeline/lexicon_lookup.dart';
 import '../pipeline/obb_postprocess.dart';
+import '../pipeline/ppv6_postprocess.dart';
 import 'menu_backend.dart';
 
 /// MethodChannel byte views need not start at a four-byte boundary.
@@ -216,7 +217,7 @@ class IosCoreMLBackend implements MenuBackend {
 
   final IosCoreMLNativeBridge _bridge;
   String _deviceName = 'iOS Device (Core ML)';
-  String _bundleId = 'stage4_step1000_raw_2105_v5_lmv2_lexv3_20261123';
+  String _bundleId = 'stage4_l2v09_ema_2250_ppv6_lmv2_lexv3_20261128';
   String _status = 'initializing';
 
   Map<String, int>? _charToId;
@@ -293,28 +294,52 @@ class IosCoreMLBackend implements MenuBackend {
         throw StateError(raw['error']?.toString() ?? 'Native detector failed');
       }
       report['stage'] = 'dart_decode_nms';
-      final bytes = raw['raw_obb_f32'] as Uint8List;
-      final values = decodeNativeFloat32Bytes(bytes);
-      final n = (raw['num_anchors'] as num).toInt();
-      if (n <= 0 || values.length != 7 * n) {
-        throw FormatException('Invalid detector tensor length');
+      final List<ObbDetection> dets;
+      final Uint8List bytes;
+      if (raw['detector_type'] == 'ppocrv6_dbnet_960' ||
+          raw.containsKey('prob_map_f32')) {
+        bytes = raw['prob_map_f32'] as Uint8List;
+        final values = decodeNativeFloat32Bytes(bytes);
+        final canvasSz = (raw['canvas_size'] as num).toInt();
+        if (canvasSz <= 0 || values.length != canvasSz * canvasSz) {
+          throw FormatException('Invalid PP-OCRv6 prob_map tensor length');
+        }
+        final pm = raw['ppv6_meta'] as Map;
+        dets = decodePPv6ProbMap(
+          values,
+          PPv6DetMeta(
+            srcWidth: (pm['src_w'] as num).toDouble(),
+            srcHeight: (pm['src_h'] as num).toDouble(),
+            newWidth: (pm['new_w'] as num).round(),
+            newHeight: (pm['new_h'] as num).round(),
+            canvasSize: canvasSz,
+          ),
+          boxThresh: confidence,
+        );
+      } else {
+        bytes = raw['raw_obb_f32'] as Uint8List;
+        final values = decodeNativeFloat32Bytes(bytes);
+        final n = (raw['num_anchors'] as num).toInt();
+        if (n <= 0 || values.length != 7 * n) {
+          throw FormatException('Invalid detector tensor length');
+        }
+        if (values.any((v) => !v.isFinite)) {
+          throw FormatException('Non-finite detector output');
+        }
+        final lb = raw['letterbox'] as Map;
+        dets = decodeAndRotatedNmsObb(
+          values,
+          n,
+          ObbLetterboxMeta(
+            gain: (lb['gain'] as num).toDouble(),
+            padX: (lb['pad_x'] as num).toDouble(),
+            padY: (lb['pad_y'] as num).toDouble(),
+            srcWidth: (lb['src_w'] as num).toDouble(),
+            srcHeight: (lb['src_h'] as num).toDouble(),
+          ),
+          confidence: confidence,
+        );
       }
-      if (values.any((v) => !v.isFinite)) {
-        throw FormatException('Non-finite detector output');
-      }
-      final lb = raw['letterbox'] as Map;
-      final dets = decodeAndRotatedNmsObb(
-        values,
-        n,
-        ObbLetterboxMeta(
-          gain: (lb['gain'] as num).toDouble(),
-          padX: (lb['pad_x'] as num).toDouble(),
-          padY: (lb['pad_y'] as num).toDouble(),
-          srcWidth: (lb['src_w'] as num).toDouble(),
-          srcHeight: (lb['src_h'] as num).toDouble(),
-        ),
-        confidence: confidence,
-      );
       report['decoded_boxes'] = dets
           .map(
             (d) => {
@@ -552,24 +577,44 @@ class IosCoreMLBackend implements MenuBackend {
         }
 
         final pSw = Stopwatch()..start();
-        final rawBytes = detRaw['raw_obb_f32'] as Uint8List;
-        final rawFloats = decodeNativeFloat32Bytes(rawBytes);
-        final numAnchors = (detRaw['num_anchors'] as num).toInt();
-        final lb = detRaw['letterbox'] as Map;
-        final lbMeta = ObbLetterboxMeta(
-          gain: (lb['gain'] as num).toDouble(),
-          padX: (lb['pad_x'] as num).toDouble(),
-          padY: (lb['pad_y'] as num).toDouble(),
-          srcWidth: (lb['src_w'] as num).toDouble(),
-          srcHeight: (lb['src_h'] as num).toDouble(),
-        );
-        final dets = decodeAndRotatedNmsObb(
-          rawFloats,
-          numAnchors,
-          lbMeta,
-          confidence: settings.yoloConfidence,
-          iouThreshold: 0.70,
-        );
+        final List<ObbDetection> dets;
+        if (detRaw['detector_type'] == 'ppocrv6_dbnet_960' ||
+            detRaw.containsKey('prob_map_f32')) {
+          final probBytes = detRaw['prob_map_f32'] as Uint8List;
+          final probFloats = decodeNativeFloat32Bytes(probBytes);
+          final canvasSz = (detRaw['canvas_size'] as num).toInt();
+          final pm = detRaw['ppv6_meta'] as Map;
+          dets = decodePPv6ProbMap(
+            probFloats,
+            PPv6DetMeta(
+              srcWidth: (pm['src_w'] as num).toDouble(),
+              srcHeight: (pm['src_h'] as num).toDouble(),
+              newWidth: (pm['new_w'] as num).round(),
+              newHeight: (pm['new_h'] as num).round(),
+              canvasSize: canvasSz,
+            ),
+            boxThresh: settings.yoloConfidence,
+          );
+        } else {
+          final rawBytes = detRaw['raw_obb_f32'] as Uint8List;
+          final rawFloats = decodeNativeFloat32Bytes(rawBytes);
+          final numAnchors = (detRaw['num_anchors'] as num).toInt();
+          final lb = detRaw['letterbox'] as Map;
+          final lbMeta = ObbLetterboxMeta(
+            gain: (lb['gain'] as num).toDouble(),
+            padX: (lb['pad_x'] as num).toDouble(),
+            padY: (lb['pad_y'] as num).toDouble(),
+            srcWidth: (lb['src_w'] as num).toDouble(),
+            srcHeight: (lb['src_h'] as num).toDouble(),
+          );
+          dets = decodeAndRotatedNmsObb(
+            rawFloats,
+            numAnchors,
+            lbMeta,
+            confidence: settings.yoloConfidence,
+            iouThreshold: 0.70,
+          );
+        }
         postMs = pSw.elapsedMicroseconds / 1000.0;
         rawDetCount = dets.length;
 
@@ -624,7 +669,7 @@ class IosCoreMLBackend implements MenuBackend {
             final validT = (recOut['valid_T'] as num).toInt();
             final lbBytes = recOut['logits_f32'] as Uint8List;
             final floats = decodeNativeFloat32Bytes(lbBytes);
-            final classes = validT > 0 ? floats.length ~/ validT : 2106;
+            final classes = validT > 0 ? floats.length ~/ validT : 2251;
             final rawTC = List<List<double>>.generate(
               validT,
               (t) => List<double>.generate(
