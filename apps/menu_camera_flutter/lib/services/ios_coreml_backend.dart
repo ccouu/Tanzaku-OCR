@@ -56,7 +56,16 @@ abstract class IosCoreMLNativeBridge {
   Future<Uint8List> loadBundledAssetBytes(String filename);
 }
 
-class MethodChannelIosCoreMLBridge implements IosCoreMLNativeBridge {
+/// Optional batching capability implemented by [MethodChannelIosCoreMLBridge] on iOS.
+abstract class BatchCapableIosCoreMLBridge {
+  Future<List<Map<String, dynamic>>> runRecognizerBatch({
+    required Uint8List imageBytes,
+    required List<Map<String, dynamic>> crops,
+  });
+}
+
+class MethodChannelIosCoreMLBridge
+    implements IosCoreMLNativeBridge, BatchCapableIosCoreMLBridge {
   MethodChannelIosCoreMLBridge({MethodChannel? channel})
     : _channel =
           channel ??
@@ -96,6 +105,25 @@ class MethodChannelIosCoreMLBridge implements IosCoreMLNativeBridge {
     );
     if (res == null) throw StateError('runRecognizerCrop returned null');
     return res;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> runRecognizerBatch({
+    required Uint8List imageBytes,
+    required List<Map<String, dynamic>> crops,
+  }) async {
+    if (crops.isEmpty) return const [];
+    final res = await _channel.invokeListMethod<dynamic>(
+      'runRecognizerBatch',
+      {
+        'image_bytes': imageBytes,
+        'crops': crops,
+      },
+    );
+    if (res == null) throw StateError('runRecognizerBatch returned null');
+    return res
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList(growable: false);
   }
 
   @override
@@ -619,7 +647,7 @@ class IosCoreMLBackend implements MenuBackend {
         rawDetCount = dets.length;
 
         cropOcrList = [];
-        for (final d in dets) {
+        if (dets.isNotEmpty) {
           if (_cancelledRunIds.contains(runId)) {
             _runs[runId] = _markCancelled(
               runId,
@@ -633,62 +661,83 @@ class IosCoreMLBackend implements MenuBackend {
             return;
           }
           final rSw = Stopwatch()..start();
-          final recOut = await _bridge.runRecognizerCrop(
-            imageBytes: cap.imageBytes,
-            polygon: d.points,
-            orientationFlag: d.orientationFlag,
-          );
+          final batchReq = dets
+              .map(
+                (d) => <String, dynamic>{
+                  'polygon': d.points,
+                  'orientation_flag': d.orientationFlag,
+                },
+              )
+              .toList(growable: false);
+          final batchOut = _bridge is BatchCapableIosCoreMLBridge
+              ? await (_bridge as BatchCapableIosCoreMLBridge).runRecognizerBatch(
+                  imageBytes: cap.imageBytes,
+                  crops: batchReq,
+                )
+              : [
+                  for (final d in dets)
+                    await _bridge.runRecognizerCrop(
+                      imageBytes: cap.imageBytes,
+                      polygon: d.points,
+                      orientationFlag: d.orientationFlag,
+                    ),
+                ];
           recMs += rSw.elapsedMicroseconds / 1000.0;
 
-          final isMulti = recOut['multi_window'] as bool? ?? false;
-          final winCount = (recOut['window_count'] as num?)?.toInt() ?? 1;
-          final previewBytes = recOut['crop_preview_png'] as Uint8List?;
-          final previewB64 = (previewBytes != null && previewBytes.isNotEmpty)
-              ? base64Encode(previewBytes)
-              : null;
+          for (var i = 0; i < dets.length; i++) {
+            final d = dets[i];
+            final recOut = batchOut[i];
 
-          if (isMulti) {
-            final ranges = ((recOut['window_ranges'] as List?) ?? const [])
-                .map((r) => (r as List).map((v) => (v as num).toInt()).toList())
-                .toList();
-            final paths = ((recOut['window_paths'] as List?) ?? const [])
-                .map((p) => (p as List).map((v) => (v as num).toInt()).toList())
-                .toList();
-            cropOcrList.add(
-              _CachedCropOcr(
-                detection: d,
-                multiWindow: true,
-                windowCount: winCount,
-                windowRanges: ranges,
-                windowPaths: paths,
-                logpTC: null,
-                previewPngB64: previewB64,
-              ),
-            );
-          } else {
-            final validT = (recOut['valid_T'] as num).toInt();
-            final lbBytes = recOut['logits_f32'] as Uint8List;
-            final floats = decodeNativeFloat32Bytes(lbBytes);
-            final classes = validT > 0 ? floats.length ~/ validT : 2251;
-            final rawTC = List<List<double>>.generate(
-              validT,
-              (t) => List<double>.generate(
-                classes,
-                (c) => floats[t * classes + c],
-              ),
-            );
-            final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
-            cropOcrList.add(
-              _CachedCropOcr(
-                detection: d,
-                multiWindow: false,
-                windowCount: 1,
-                windowRanges: const [],
-                windowPaths: const [],
-                logpTC: logpTC,
-                previewPngB64: previewB64,
-              ),
-            );
+            final isMulti = recOut['multi_window'] as bool? ?? false;
+            final winCount = (recOut['window_count'] as num?)?.toInt() ?? 1;
+            final previewBytes = recOut['crop_preview_png'] as Uint8List?;
+            final previewB64 = (previewBytes != null && previewBytes.isNotEmpty)
+                ? base64Encode(previewBytes)
+                : null;
+
+            if (isMulti) {
+              final ranges = ((recOut['window_ranges'] as List?) ?? const [])
+                  .map((r) => (r as List).map((v) => (v as num).toInt()).toList())
+                  .toList();
+              final paths = ((recOut['window_paths'] as List?) ?? const [])
+                  .map((p) => (p as List).map((v) => (v as num).toInt()).toList())
+                  .toList();
+              cropOcrList.add(
+                _CachedCropOcr(
+                  detection: d,
+                  multiWindow: true,
+                  windowCount: winCount,
+                  windowRanges: ranges,
+                  windowPaths: paths,
+                  logpTC: null,
+                  previewPngB64: previewB64,
+                ),
+              );
+            } else {
+              final validT = (recOut['valid_T'] as num).toInt();
+              final lbBytes = recOut['logits_f32'] as Uint8List;
+              final floats = decodeNativeFloat32Bytes(lbBytes);
+              final classes = validT > 0 ? floats.length ~/ validT : 2327;
+              final rawTC = List<List<double>>.generate(
+                validT,
+                (t) => List<double>.generate(
+                  classes,
+                  (c) => floats[t * classes + c],
+                ),
+              );
+              final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+              cropOcrList.add(
+                _CachedCropOcr(
+                  detection: d,
+                  multiWindow: false,
+                  windowCount: 1,
+                  windowRanges: const [],
+                  windowPaths: const [],
+                  logpTC: logpTC,
+                  previewPngB64: previewB64,
+                ),
+              );
+            }
           }
         }
         if (!_cancelledRunIds.contains(runId)) {

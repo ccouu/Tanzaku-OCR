@@ -17,6 +17,7 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
     private let bufferLock = NSLock()
 
     private weak var textureRegistry: FlutterTextureRegistry?
+    private var captureDevice: AVCaptureDevice?
     private var textureId: Int64 = -1
     private var latestPixelBuffer: CVPixelBuffer?
     private var latestWidth: Int = 0
@@ -118,13 +119,24 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
         defer { session.commitConfiguration() }
 
         session.sessionPreset = .hd1920x1080
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+        // Prefer virtual multi-camera devices so iOS automatically switches to Ultra-Wide macro
+        // when held close to a menu, falling back gracefully to standard wide-angle.
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera],
+            mediaType: .video,
+            position: .back
+        )
+        guard let device = discovery.devices.first
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             throw NSError(
                 domain: "Stage4NativeCamera",
                 code: 1000,
-                userInfo: [NSLocalizedDescriptionKey: "Back wide-angle camera unavailable on this device."]
+                userInfo: [NSLocalizedDescriptionKey: "Back camera unavailable on this device."]
             )
         }
+        captureDevice = device
+        configureAutoFocus(on: device)
+
         let input = try AVCaptureDeviceInput(device: device)
         if session.canAddInput(input) {
             session.addInput(input)
@@ -142,6 +154,64 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
             conn.videoOrientation = .portrait
         }
         isConfigured = true
+    }
+
+    private func configureAutoFocus(on device: AVCaptureDevice) {
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isAutoFocusRangeRestrictionSupported {
+                device.autoFocusRangeRestriction = .near
+            }
+            if device.isSmoothAutoFocusSupported {
+                device.isSmoothAutoFocusEnabled = true
+            }
+            if device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.isSubjectAreaChangeMonitoringEnabled = true
+        } catch {
+            // Best-effort configuration; preview still runs.
+        }
+    }
+
+    /// Tap-to-focus at normalized portrait preview coordinates (x in [0,1], y in [0,1]).
+    func setFocusPoint(x: Double, y: Double, completion: @escaping (Bool) -> Void) {
+        sessionQueue.async { [weak self] in
+            guard let self = self, let device = self.captureDevice else {
+                completion(false)
+                return
+            }
+            // Convert portrait UI coords (x, y) to landscape-right sensor coords (y, 1 - x).
+            let pt = CGPoint(
+                x: min(max(y, 0.0), 1.0),
+                y: min(max(1.0 - x, 0.0), 1.0)
+            )
+            do {
+                try device.lockForConfiguration()
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = pt
+                }
+                if device.isFocusModeSupported(.continuousAutoFocus) {
+                    device.focusMode = .continuousAutoFocus
+                } else if device.isFocusModeSupported(.autoFocus) {
+                    device.focusMode = .autoFocus
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = pt
+                }
+                if device.isExposureModeSupported(.continuousAutoExposure) {
+                    device.exposureMode = .continuousAutoExposure
+                }
+                device.unlockForConfiguration()
+                completion(true)
+            } catch {
+                completion(false)
+            }
+        }
     }
 
     private func currentStreamDimensions() -> (width: Int, height: Int) {

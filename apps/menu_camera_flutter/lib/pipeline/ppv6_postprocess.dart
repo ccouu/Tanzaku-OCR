@@ -421,9 +421,9 @@ List<ObbDetection> decodePPv6ProbMap(
   double unclipRatio = 1.4,
   int maxCandidates = 3000,
   bool anisotropicSplit = true,
-  double minShortPx = 16.0,
-  double minLongPx = 20.0,
-  double minAreaPx = 64.0,
+  double minShortPx = 10.0,
+  double minLongPx = 16.0,
+  double minAreaPx = 48.0,
 }) {
   final w = meta.newWidth;
   final h = meta.newHeight;
@@ -546,8 +546,9 @@ List<ObbDetection> decodePPv6ProbMap(
     if (shortSide < minShortPx || longSide < minLongPx || (bw * bh) < minAreaPx) {
       continue;
     }
-    // Ultra-thin long-strip filter
-    if (shortSide < 24.0 && (longSide / math.max(1.0, shortSide)) > 9.5) {
+    // Ultra-thin hairline artifact filter (relaxed to allow long, thin menu/tanzaku strips;
+    // detector score thresholds thresh=0.20 / boxThresh=0.45 remain unchanged).
+    if (shortSide < 10.0 && (longSide / math.max(1.0, shortSide)) > 30.0) {
       continue;
     }
     // Border-touch filter

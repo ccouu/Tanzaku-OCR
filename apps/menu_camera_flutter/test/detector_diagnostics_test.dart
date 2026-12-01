@@ -130,4 +130,35 @@ void main() {
     expect(dets.where((d) => d.classId == 0).length, 1);
     expect(dets.where((d) => d.classId == 1).length, 1);
   });
+
+  test('decodePPv6ProbMap preserves long thin strips while keeping boxThresh filtering', () {
+    const sz = 256;
+    final prob = Float32List(sz * sz);
+    // 1. Long, thin horizontal strip: x=[20..220], y=[40..48] (score=0.85 >= 0.45, thin & high ratio > 12:1)
+    for (var y = 40; y <= 48; y++) {
+      for (var x = 20; x <= 220; x++) {
+        prob[y * sz + x] = 0.85;
+      }
+    }
+    // 2. Low-score strip below boxThresh=0.45: must still be rejected
+    for (var y = 100; y <= 112; y++) {
+      for (var x = 30; x <= 180; x++) {
+        prob[y * sz + x] = 0.30;
+      }
+    }
+    final dets = decodePPv6ProbMap(
+      prob,
+      const PPv6DetMeta(
+        srcWidth: 256,
+        srcHeight: 256,
+        newWidth: 256,
+        newHeight: 256,
+        canvasSize: sz,
+      ),
+      boxThresh: 0.45,
+      anisotropicSplit: false,
+    );
+    expect(dets.length, 1);
+    expect(dets.first.classId, 0);
+  });
 }

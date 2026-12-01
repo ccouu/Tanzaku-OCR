@@ -14,7 +14,7 @@ import Foundation
 import UIKit
 
 final class Stage4CoreMLInference {
-    static let bundleId = "stage4_l2v09_ema_2250_ppv6_lmv2_lexv3_20261128"
+    static let bundleId = "stage4_l4v9_ema_2326_ppv6_lmv3_lexv3_20261201"
     static let detectorImgSz = 960
     static let recognizerBuckets: [Int] = [64, 128, 256, 384, 512]
     static let perCropStdFloor: Float = 0.05
@@ -280,6 +280,194 @@ final class Stage4CoreMLInference {
             "logits_f32": FlutterStandardTypedData(bytes: logitsData),
             "crop_preview_png": FlutterStandardTypedData(bytes: previewPNG),
         ]
+    }
+
+    /// Batched page-level crop recognition: decodes source CGImage ONCE, rectifies all crops,
+    /// and executes single-window strips via Core ML `predictions(fromBatch:)` while preserving
+    /// exact stride-aware `valid_T` prefix slicing and multi-window (>512px) handling.
+    func recognizeCropBatch(
+        sourceImage: UIImage,
+        crops: [(polygon: [[Double]], orientationFlag: Int)]
+    ) throws -> [[String: Any]] {
+        try loadModelsIfNeeded()
+        guard let featModel = featExtractorModel,
+              let headModel = recurrentHeadModel,
+              let cg = sourceImage.cgImage else {
+            throw Stage4PluginError.inferenceFailure("Recognizer models or source CGImage unavailable.")
+        }
+        if crops.isEmpty { return [] }
+
+        var results = Array<[String: Any]>(repeating: [:], count: crops.count)
+        struct SingleWork {
+            let idx: Int
+            let validT: Int
+            let previewPNG: Data
+            let featProvider: MLDictionaryFeatureProvider
+        }
+        var singles: [SingleWork] = []
+        singles.reserveCapacity(crops.count)
+
+        for (i, item) in crops.enumerated() {
+            guard item.polygon.count >= 4 else {
+                throw Stage4PluginError.inferenceFailure("Invalid crop polygon at index \(i).")
+            }
+            let stripCG = try rectifyAndScaleToH64(cgImage: cg, polygon: item.polygon, orientationFlag: item.orientationFlag)
+            let previewPNG = UIImage(cgImage: stripCG).pngData() ?? Data()
+
+            if stripCG.width > 512 {
+                let ranges = computeWindowRanges(width: stripCG.width, maxWidth: 512, overlap: 100)
+                var windowPaths: [[Int]] = []
+                for r in ranges {
+                    let left = r[0]
+                    let right = r[1]
+                    let rect = CGRect(x: left, y: 0, width: right - left, height: stripCG.height)
+                    guard let winCG = stripCG.cropping(to: rect) else { continue }
+                    let (logitsData, validT, numClasses) = try runSplitRecognizerOnStrip(
+                        stripCG: winCG,
+                        orientationFlag: item.orientationFlag,
+                        featModel: featModel,
+                        headModel: headModel
+                    )
+                    windowPaths.append(argmaxPerFrame(logitsData: logitsData, validT: validT, classes: numClasses))
+                }
+                results[i] = [
+                    "multi_window": true,
+                    "window_count": ranges.count,
+                    "window_ranges": ranges,
+                    "window_paths": windowPaths,
+                    "valid_T": 0,
+                    "logits_f32": FlutterStandardTypedData(bytes: Data()),
+                    "crop_preview_png": FlutterStandardTypedData(bytes: previewPNG),
+                ]
+            } else {
+                let (featProvider, validT) = try buildFeatureExtractorInput(stripCG: stripCG, orientationFlag: item.orientationFlag)
+                singles.append(SingleWork(idx: i, validT: validT, previewPNG: previewPNG, featProvider: featProvider))
+            }
+        }
+
+        if !singles.isEmpty {
+            let featBatchIn = MLArrayBatchProvider(array: singles.map { $0.featProvider })
+            let featBatchOut = try featModel.predictions(fromBatch: featBatchIn)
+
+            var headProviders: [MLFeatureProvider] = []
+            headProviders.reserveCapacity(singles.count)
+            for (k, sw) in singles.enumerated() {
+                let featOut = featBatchOut.features(at: k)
+                guard let tempFeats = featOut.featureValue(for: "temporal_features")?.multiArrayValue else {
+                    throw Stage4PluginError.inferenceFailure("Missing 'temporal_features' in batch output \(k).")
+                }
+                guard tempFeats.shape.count == 3, tempFeats.shape[1].intValue == 256, tempFeats.shape[2].intValue >= sw.validT else {
+                    throw Stage4PluginError.inferenceFailure("Invalid temporal feature shape \(tempFeats.shape) for validT=\(sw.validT)")
+                }
+                let sliced = try MLMultiArray(shape: [1, 256, NSNumber(value: sw.validT)], dataType: .float32)
+                let sPtr = sliced.dataPointer.bindMemory(to: Float.self, capacity: 256 * sw.validT)
+                for c in 0..<256 {
+                    let dstRow = c * sw.validT
+                    for t in 0..<sw.validT {
+                        sPtr[dstRow + t] = tempFeats[[NSNumber(value: 0), NSNumber(value: c), NSNumber(value: t)]].floatValue
+                    }
+                }
+                let headIn = try MLDictionaryFeatureProvider(dictionary: [
+                    "valid_features": MLFeatureValue(multiArray: sliced)
+                ])
+                headProviders.append(headIn)
+            }
+
+            let headBatchIn = MLArrayBatchProvider(array: headProviders)
+            let headBatchOut = try headModel.predictions(fromBatch: headBatchIn)
+            for (k, sw) in singles.enumerated() {
+                let headOut = headBatchOut.features(at: k)
+                guard let logitsArr = headOut.featureValue(for: "logits")?.multiArrayValue else {
+                    throw Stage4PluginError.inferenceFailure("Missing 'logits' in batch output \(k).")
+                }
+                let numClasses = logitsArr.shape.count >= 3 ? logitsArr.shape[2].intValue : 2327
+                let logitsData = multiArrayToContiguousFloat32Data(logitsArr, count: sw.validT * numClasses)
+                results[sw.idx] = [
+                    "multi_window": false,
+                    "window_count": 1,
+                    "window_ranges": [],
+                    "window_paths": [],
+                    "valid_T": sw.validT,
+                    "logits_f32": FlutterStandardTypedData(bytes: logitsData),
+                    "crop_preview_png": FlutterStandardTypedData(bytes: sw.previewPNG),
+                ]
+            }
+        }
+        return results
+    }
+
+    private func buildFeatureExtractorInput(
+        stripCG: CGImage,
+        orientationFlag: Int
+    ) throws -> (MLDictionaryFeatureProvider, Int) {
+        let validW = max(1, min(512, stripCG.width))
+        let bucketW = Self.recognizerBuckets.first(where: { $0 >= validW }) ?? 512
+        let validT = max(1, (validW + 3) / 4)
+
+        let h = 64
+        var rgba = [UInt8](repeating: 255, count: h * validW * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        rgba.withUnsafeMutableBytes { ptr in
+            if let ctx = CGContext(
+                data: ptr.baseAddress,
+                width: validW,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: validW * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                ctx.interpolationQuality = .high
+                ctx.draw(stripCG, in: CGRect(x: 0, y: 0, width: validW, height: h))
+            }
+        }
+
+        let validCount = Double(h * validW)
+        var sumC = [Double](repeating: 0.0, count: 3)
+        for y in 0..<h {
+            for x in 0..<validW {
+                let base = (y * validW + x) * 4
+                sumC[0] += Double(rgba[base]) / 255.0
+                sumC[1] += Double(rgba[base + 1]) / 255.0
+                sumC[2] += Double(rgba[base + 2]) / 255.0
+            }
+        }
+        let meanC = sumC.map { $0 / validCount }
+        var varC = [Double](repeating: 0.0, count: 3)
+        for y in 0..<h {
+            for x in 0..<validW {
+                let base = (y * validW + x) * 4
+                let dr = Double(rgba[base]) / 255.0 - meanC[0]
+                let dg = Double(rgba[base + 1]) / 255.0 - meanC[1]
+                let db = Double(rgba[base + 2]) / 255.0 - meanC[2]
+                varC[0] += dr * dr
+                varC[1] += dg * dg
+                varC[2] += db * db
+            }
+        }
+        let mF = meanC.map { Float($0) }
+        let sF = varC.map { max(Float(sqrt($0 / validCount)), Self.perCropStdFloor) }
+
+        let imgArr = try MLMultiArray(shape: [1, 3, 64, NSNumber(value: bucketW)], dataType: .float32)
+        let dst = imgArr.dataPointer.bindMemory(to: Float.self, capacity: 3 * h * bucketW)
+        let plane = h * bucketW
+        for y in 0..<h {
+            for x in 0..<bucketW {
+                let srcX = min(x, validW - 1)
+                let base = (y * validW + srcX) * 4
+                let idx = y * bucketW + x
+                dst[idx] = (Float(rgba[base]) / 255.0 - mF[0]) / sF[0]
+                dst[plane + idx] = (Float(rgba[base + 1]) / 255.0 - mF[1]) / sF[1]
+                dst[2 * plane + idx] = (Float(rgba[base + 2]) / 255.0 - mF[2]) / sF[2]
+            }
+        }
+        let oriArr = try MLMultiArray(shape: [1], dataType: .float32)
+        oriArr[0] = NSNumber(value: Float(orientationFlag))
+        let provider = try MLDictionaryFeatureProvider(dictionary: [
+            "image": MLFeatureValue(multiArray: imgArr),
+            "orientation": MLFeatureValue(multiArray: oriArr),
+        ])
+        return (provider, validT)
     }
 
     private func runSplitRecognizerOnStrip(

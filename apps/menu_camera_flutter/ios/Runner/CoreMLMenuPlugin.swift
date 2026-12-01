@@ -106,6 +106,14 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 DispatchQueue.main.async { result(["stopped": true]) }
             }
 
+        case "setCameraFocusPoint":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let x = (args["x"] as? NSNumber)?.doubleValue ?? 0.5
+            let y = (args["y"] as? NSNumber)?.doubleValue ?? 0.5
+            camera.setFocusPoint(x: x, y: y) { ok in
+                DispatchQueue.main.async { result(["focused": ok]) }
+            }
+
         case "capturePreviewStreamFrame":
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
@@ -196,6 +204,36 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                         orientationFlag: ori
                     )
                     DispatchQueue.main.async { result(out) }
+                } catch let err as Stage4PluginError {
+                    DispatchQueue.main.async { result(err.flutterError) }
+                } catch {
+                    DispatchQueue.main.async { result(Stage4PluginError.inferenceFailure(error.localizedDescription).flutterError) }
+                }
+            }
+
+        case "runRecognizerBatch":
+            guard let args = call.arguments as? [String: Any],
+                  let typed = args["image_bytes"] as? FlutterStandardTypedData,
+                  let uiImg = UIImage(data: typed.data),
+                  let rawCrops = args["crops"] as? [[String: Any]] else {
+                result(Stage4PluginError.invalidArguments("Expected image_bytes and crops list for runRecognizerBatch.").flutterError)
+                return
+            }
+            var parsed: [(polygon: [[Double]], orientationFlag: Int)] = []
+            parsed.reserveCapacity(rawCrops.count)
+            for item in rawCrops {
+                guard let poly = item["polygon"] as? [[Double]],
+                      let ori = item["orientation_flag"] as? Int else {
+                    result(Stage4PluginError.invalidArguments("Invalid crop entry in runRecognizerBatch.").flutterError)
+                    return
+                }
+                parsed.append((polygon: poly, orientationFlag: ori))
+            }
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let batchOut = try self.inference.recognizeCropBatch(sourceImage: uiImg, crops: parsed)
+                    DispatchQueue.main.async { result(batchOut) }
                 } catch let err as Stage4PluginError {
                     DispatchQueue.main.async { result(err.flutterError) }
                 } catch {

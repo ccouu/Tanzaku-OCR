@@ -65,7 +65,25 @@ class IosNativeCameraController implements WebcamController {
         ),
       );
     }
-    return Texture(textureId: _textureId);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (details) {
+            final w = constraints.maxWidth;
+            final h = constraints.maxHeight;
+            if (w <= 0 || h <= 0) return;
+            final nx = (details.localPosition.dx / w).clamp(0.0, 1.0);
+            final ny = (details.localPosition.dy / h).clamp(0.0, 1.0);
+            _channel.invokeMethod<dynamic>('setCameraFocusPoint', {
+              'x': nx,
+              'y': ny,
+            }).catchError((_) {});
+          },
+          child: Texture(textureId: _textureId),
+        );
+      },
+    );
   }
 
   @override
