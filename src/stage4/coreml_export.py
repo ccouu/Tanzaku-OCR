@@ -105,32 +105,70 @@ class RecognizerFeatureExtractorWrapper(nn.Module):
 
 
 class RecognizerRecurrentHeadWrapper(nn.Module):
-    """Part 2 of exact split export: unpadded valid-prefix ResidualBiLSTM + 2,106 classifier.
+    """Part 2 of exact split export: unpadded valid-prefix sequence head (BiLSTM or Conformer) + classifier.
 
     Host MUST slice `temporal_features[:, :, :valid_T]` where `valid_T = ceil(valid_W / 4)`
-    before invoking this module, ensuring the backward LSTM starts from the exact valid end frame
-    with zero padding leakage (mathematically identical to `pack_padded_sequence`).
+    before invoking this module, ensuring zero padding leakage (mathematically identical to
+    `pack_padded_sequence` for BiLSTM and padding-masked attention/conv for Conformer).
 
     Input:
       - valid_features: float32 `[1, 256, valid_T]` (`1 <= valid_T <= 128`)
     Output:
-      - logits: float32 `[valid_T, 1, 2106]`
+      - logits: float32 `[valid_T, 1, num_classes]`
     """
 
     def __init__(self, source_model: MenuRecognizer) -> None:
         super().__init__()
         if source_model.recurrent is None:
-            raise ValueError("Source MenuRecognizer has recurrent=None; expected ResidualBiLSTM")
-        self.lstm = source_model.recurrent.lstm
-        self.output = source_model.recurrent.output
+            raise ValueError("Source MenuRecognizer has recurrent=None; expected ResidualBiLSTM or CompactConformerStack")
+        self.sequence_head = getattr(source_model, "sequence_head", "bilstm")
+        if self.sequence_head == "conformer":
+            self.conformer = source_model.recurrent
+            self.lstm = None
+            self.output = None
+        else:
+            self.conformer = None
+            self.lstm = source_model.recurrent.lstm
+            self.output = source_model.recurrent.output
         self.classifier = source_model.classifier
 
     def forward(self, valid_features: torch.Tensor) -> torch.Tensor:
+        if self.conformer is not None:
+            # valid_features is already unpadded [1, 256, valid_T]; run CoreML-safe explicit attention
+            # with 100% dynamic-T ops (no Python int T baked into torch.jit.trace!).
+            x = valid_features.transpose(1, 2)  # [1, valid_T, 256]
+            pos = torch.cumsum(torch.ones_like(x[:, :, 0]), dim=1) - 1.0  # [1, valid_T]
+            for blk in self.conformer.blocks:
+                x = x + 0.5 * blk.ffn1(blk.ffn1_norm(x))
+                h = blk.attn_norm(x)
+                qkv = blk.qkv(h).reshape(1, -1, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
+                q, k, v = qkv[0], qkv[1], qkv[2]
+                half = blk.head_dim // 2
+                inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, device=q.device, dtype=torch.float32) / float(half)))
+                freqs = pos.unsqueeze(-1) * inv_freq.reshape(1, 1, half)  # [1, valid_T, half]
+                cos = freqs.cos().unsqueeze(1).to(q.dtype)                # [1, 1, valid_T, half]
+                sin = freqs.sin().unsqueeze(1).to(q.dtype)                # [1, 1, valid_T, half]
+                q = torch.cat((q[..., :half] * cos - q[..., half:] * sin, q[..., :half] * sin + q[..., half:] * cos), dim=-1)
+                k = torch.cat((k[..., :half] * cos - k[..., half:] * sin, k[..., :half] * sin + k[..., half:] * cos), dim=-1)
+                scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5)
+                attn = torch.matmul(torch.softmax(scores, dim=-1), v)
+                attn = attn.transpose(1, 2).reshape(1, -1, blk.dim)
+                x = x + blk.attn_out(attn)
+                c_in = blk.conv_norm(x).transpose(1, 2)
+                c_pw1 = blk.conv_pw1(c_in)
+                c_a, c_b = c_pw1.chunk(2, dim=1)
+                c_in = c_a * torch.sigmoid(c_b)
+                c_in = torch.nn.functional.silu(blk.conv_dw_norm(blk.conv_dw(c_in)))
+                x = x + blk.conv_pw2(c_in).transpose(1, 2)
+                x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
+                x = blk.final_norm(x)
+            fused = x.transpose(1, 2)
+            return self.classifier(fused).permute(2, 0, 1)
         seq = valid_features.transpose(1, 2)  # [1, valid_T, 256]
         encoded, _ = self.lstm(seq)           # [1, valid_T, 256]
         residual = self.output(encoded).transpose(1, 2)  # [1, 256, valid_T]
         fused = valid_features + residual
-        return self.classifier(fused).permute(2, 0, 1)   # [valid_T, 1, 2106]
+        return self.classifier(fused).permute(2, 0, 1)   # [valid_T, 1, num_classes]
 
 
 class DetectorOBBExportWrapper(nn.Module):

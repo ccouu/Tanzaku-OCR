@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Export Lineage 4 (l4_h4_conformer2) recognizer to Core ML FP32 .mlpackage and verify Mac .predict() parity.
+
+Usage (local Windows/Linux dynamic-T trace verification):
+    python scripts/stage4/export_and_verify_l4_coreml.py \
+        --checkpoint checkpoints/l4_v8/epoch_02.pt \
+        --vocab checkpoints/l4_v8/vocab.json \
+        --out-dir outputs/stage4/l4_v8_coreml_check \
+        --trace-only
+
+Usage (macOS-15 Core ML conversion + mandatory native .predict() parity gate):
+    python scripts/stage4/export_and_verify_l4_coreml.py \
+        --checkpoint checkpoints/l4_v8/epoch_02.pt \
+        --vocab checkpoints/l4_v8/vocab.json \
+        --expected-sha256 a1993006a4ce0c2a23b44fa431ce1dea9f8607348212fa8276a3036c6f48316d \
+        --out-dir outputs/stage4/l4_v8_coreml_export
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import platform
+import sys
+from typing import Any
+
+import numpy as np
+import torch
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.recognition.bn_calibration import snapshot_bn_buffers, verify_bn_buffers_identical
+from src.recognition.checkpointing import resolve_checkpoint_state
+from src.recognition.model import ARCH_SPECS, MenuRecognizer, load_recognizer_state
+from src.stage4.coreml_export import (
+    RecognizerFeatureExtractorWrapper,
+    RecognizerRecurrentHeadWrapper,
+    compute_model_state_sha256,
+)
+
+BUCKETS: tuple[int, ...] = (64, 128, 256, 384, 512)
+BUCKET_VALID_WIDTHS: dict[int, tuple[int, ...]] = {
+    64: (4, 15, 32, 64),
+    128: (68, 100, 128),
+    256: (132, 200, 256),
+    384: (260, 320, 384),
+    512: (388, 450, 512),
+}
+
+
+def _greedy_decode(logits: np.ndarray, i2c: dict[int, str]) -> str:
+    ids = logits[:, 0, :].argmax(axis=-1).tolist()
+    out: list[str] = []
+    prev = -1
+    for idx in ids:
+        if idx != 0 and idx != prev:
+            out.append(i2c.get(idx, ""))
+        prev = idx
+    return "".join(out)
+
+
+def load_l4_recognizer(
+    checkpoint: Path,
+    vocab_path: Path,
+    *,
+    arch: str = "l4_h4_conformer2",
+    arm: str = "ema",
+    expected_sha256: str | None = None,
+) -> tuple[MenuRecognizer, dict[int, str], int, str]:
+    vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
+    chars = vocab["characters"]
+    i2c = {i + 1: c for i, c in enumerate(chars)}
+    sd, _, _, _ = resolve_checkpoint_state(
+        checkpoint,
+        arm_key=arm,
+        expected_sha256=expected_sha256 or None,
+    )
+    spec = {"temporal": True, **ARCH_SPECS[arch]}
+    model = MenuRecognizer(len(chars) + 1, use_bilstm=True, **spec)
+    load_recognizer_state(model, sd)
+    model.eval()
+    bn_count = len(snapshot_bn_buffers(model))
+    state_sha = compute_model_state_sha256(model)
+    return model, i2c, bn_count, state_sha
+
+
+def trace_wrappers(model: MenuRecognizer) -> tuple[torch.jit.ScriptModule, torch.jit.ScriptModule]:
+    feat_w = RecognizerFeatureExtractorWrapper(model).eval()
+    head_w = RecognizerRecurrentHeadWrapper(model).eval()
+    with torch.inference_mode():
+        traced_feat = torch.jit.trace(
+            feat_w,
+            (
+                torch.randn(1, 3, 64, 128, dtype=torch.float32),
+                torch.tensor([0.0], dtype=torch.float32),
+            ),
+        )
+        traced_head = torch.jit.trace(
+            head_w,
+            (torch.randn(1, 256, 32, dtype=torch.float32),),
+        )
+    return traced_feat, traced_head
+
+
+def verify_traced_parity(
+    model: MenuRecognizer,
+    traced_feat: torch.jit.ScriptModule,
+    traced_head: torch.jit.ScriptModule,
+    i2c: dict[int, str],
+    *,
+    atol: float = 1e-4,
+) -> dict[str, Any]:
+    gen = torch.Generator(device="cpu").manual_seed(20261201)
+    worst_abs = 0.0
+    mismatches = 0
+    cases = 0
+    num_classes = len(i2c) + 1
+    with torch.inference_mode():
+        for bw, vws in BUCKET_VALID_WIDTHS.items():
+            img = torch.randn((1, 3, 64, bw), generator=gen, dtype=torch.float32)
+            for ori in (0, 1):
+                ori_f = torch.tensor([float(ori)], dtype=torch.float32)
+                ori_l = torch.tensor([ori], dtype=torch.int64)
+                feats = traced_feat(img, ori_f)
+                assert tuple(feats.shape) == (1, 256, bw // 4), f"Unexpected feat shape {feats.shape}"
+                for vw in vws:
+                    vt = (vw + 3) // 4
+                    ref = model(img, ori_l, torch.tensor([vt], dtype=torch.int64))[:vt].numpy()
+                    got = traced_head(feats[:, :, :vt].contiguous()).numpy()
+                    assert ref.shape == got.shape == (vt, 1, num_classes)
+                    diff = float(np.max(np.abs(ref - got)))
+                    worst_abs = max(worst_abs, diff)
+                    if _greedy_decode(ref, i2c) != _greedy_decode(got, i2c):
+                        mismatches += 1
+                    cases += 1
+    passed = worst_abs <= atol and mismatches == 0
+    return {
+        "passed": passed,
+        "cases": cases,
+        "worst_abs_diff": worst_abs,
+        "greedy_mismatches": mismatches,
+        "atol": atol,
+    }
+
+
+def export_coreml_fp32(
+    traced_feat: torch.jit.ScriptModule,
+    traced_head: torch.jit.ScriptModule,
+    out_fp32_dir: Path,
+) -> tuple[Path, Path]:
+    import coremltools as ct  # type: ignore
+
+    out_fp32_dir.mkdir(parents=True, exist_ok=True)
+    feat_path = out_fp32_dir / "RecognizerFeatureExtractor_fp32.mlpackage"
+    head_path = out_fp32_dir / "RecognizerRecurrentHead_fp32.mlpackage"
+
+    feat_shapes = ct.EnumeratedShapes(
+        shapes=[(1, 3, 64, bw) for bw in BUCKETS],
+        default=(1, 3, 64, 128),
+    )
+    ml_feat = ct.convert(
+        traced_feat,
+        inputs=[
+            ct.TensorType(name="image", shape=feat_shapes, dtype=np.float32),
+            ct.TensorType(name="orientation", shape=(1,), dtype=np.float32),
+        ],
+        outputs=[ct.TensorType(name="temporal_features", dtype=np.float32)],
+        minimum_deployment_target=ct.target.iOS17,
+        compute_precision=ct.precision.FLOAT32,
+        convert_to="mlprogram",
+    )
+    ml_feat.save(str(feat_path))
+
+    ml_head = ct.convert(
+        traced_head,
+        inputs=[
+            ct.TensorType(
+                name="valid_features",
+                shape=(1, 256, ct.RangeDim(lower_bound=1, upper_bound=128, default=32)),
+                dtype=np.float32,
+            ),
+        ],
+        outputs=[ct.TensorType(name="logits", dtype=np.float32)],
+        minimum_deployment_target=ct.target.iOS17,
+        compute_precision=ct.precision.FLOAT32,
+        convert_to="mlprogram",
+    )
+    ml_head.save(str(head_path))
+    return feat_path, head_path
+
+
+def verify_coreml_predict_parity(
+    model: MenuRecognizer,
+    feat_path: Path,
+    head_path: Path,
+    i2c: dict[int, str],
+    *,
+    atol: float = 1e-2,
+) -> dict[str, Any]:
+    import coremltools as ct  # type: ignore
+
+    feat_ml = ct.models.MLModel(str(feat_path))
+    head_ml = ct.models.MLModel(str(head_path))
+
+    gen = torch.Generator(device="cpu").manual_seed(20261201)
+    worst_abs = 0.0
+    mismatches = 0
+    cases = 0
+    num_classes = len(i2c) + 1
+    details: list[dict[str, Any]] = []
+
+    with torch.inference_mode():
+        for bw, vws in BUCKET_VALID_WIDTHS.items():
+            img_t = torch.randn((1, 3, 64, bw), generator=gen, dtype=torch.float32)
+            img_np = img_t.numpy()
+            for ori in (0, 1):
+                feat_np = np.asarray(
+                    feat_ml.predict(
+                        {"image": img_np, "orientation": np.array([float(ori)], dtype=np.float32)}
+                    )["temporal_features"],
+                    dtype=np.float32,
+                )
+                assert feat_np.shape == (1, 256, bw // 4), f"Unexpected CoreML feat shape {feat_np.shape}"
+                for vw in vws:
+                    vt = (vw + 3) // 4
+                    ref = model(
+                        img_t,
+                        torch.tensor([ori], dtype=torch.int64),
+                        torch.tensor([vt], dtype=torch.int64),
+                    )[:vt].numpy()
+                    got = np.asarray(
+                        head_ml.predict(
+                            {"valid_features": np.ascontiguousarray(feat_np[:, :, :vt])}
+                        )["logits"],
+                        dtype=np.float32,
+                    )
+                    assert ref.shape == got.shape == (vt, 1, num_classes), (
+                        f"Shape mismatch ref={ref.shape} got={got.shape}"
+                    )
+                    diff = float(np.max(np.abs(ref - got)))
+                    worst_abs = max(worst_abs, diff)
+                    ref_s = _greedy_decode(ref, i2c)
+                    got_s = _greedy_decode(got, i2c)
+                    if ref_s != got_s:
+                        mismatches += 1
+                    cases += 1
+                    details.append(
+                        {
+                            "bucket_w": bw,
+                            "ori": ori,
+                            "valid_w": vw,
+                            "valid_T": vt,
+                            "max_abs_diff": round(diff, 7),
+                            "greedy_match": ref_s == got_s,
+                        }
+                    )
+
+    passed = worst_abs <= atol and mismatches == 0
+    return {
+        "passed": passed,
+        "cases": cases,
+        "buckets": list(BUCKETS),
+        "worst_abs_diff": worst_abs,
+        "greedy_mismatches": mismatches,
+        "atol": atol,
+        "details": details,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--checkpoint", type=Path, required=True)
+    ap.add_argument("--vocab", type=Path, required=True)
+    ap.add_argument("--arch", default="l4_h4_conformer2")
+    ap.add_argument("--arm", default="ema")
+    ap.add_argument("--expected-sha256", default="")
+    ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--trace-only", action="store_true")
+    args = ap.parse_args()
+
+    model, i2c, bn_count, state_sha = load_l4_recognizer(
+        args.checkpoint,
+        args.vocab,
+        arch=args.arch,
+        arm=args.arm,
+        expected_sha256=args.expected_sha256 or None,
+    )
+    bn_ref = snapshot_bn_buffers(model)
+    print(f"[INFO] Loaded {args.arch} ({args.arm}), classes={len(i2c)+1}, bn_buffers={bn_count}, state_sha={state_sha[:16]}")
+
+    traced_feat, traced_head = trace_wrappers(model)
+    trace_rep = verify_traced_parity(model, traced_feat, traced_head, i2c)
+    print(f"[TRACE] passed={trace_rep['passed']} cases={trace_rep['cases']} worst_abs={trace_rep['worst_abs_diff']:.3e} mismatches={trace_rep['greedy_mismatches']}")
+    if not trace_rep["passed"]:
+        raise RuntimeError(f"Traced TorchScript parity failed: {trace_rep}")
+
+    bn_after = verify_bn_buffers_identical(model, bn_ref)
+    assert bn_after == bn_count, f"BN buffers mutated: {bn_after} vs {bn_count}"
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    report: dict[str, Any] = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "platform": platform.platform(),
+        "arch": args.arch,
+        "arm": args.arm,
+        "vocab_size": len(i2c),
+        "num_classes": len(i2c) + 1,
+        "bn_buffers_frozen": bn_count,
+        "state_sha256": state_sha,
+        "trace_parity": trace_rep,
+    }
+
+    if args.trace_only:
+        out_json = args.out_dir / "l4_v8_trace_parity.json"
+        out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"[PASS] Trace-only verification complete -> {out_json}")
+        return 0
+
+    feat_path, head_path = export_coreml_fp32(traced_feat, traced_head, args.out_dir / "fp32")
+    print(f"[EXPORT] Saved {feat_path.name} and {head_path.name}")
+
+    coreml_rep = verify_coreml_predict_parity(model, feat_path, head_path, i2c)
+    report["coreml_fp32_parity"] = coreml_rep
+    out_json = args.out_dir / "l4_v8_coreml_parity_fp32.json"
+    out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(
+        f"[COREML] passed={coreml_rep['passed']} cases={coreml_rep['cases']} "
+        f"worst_abs={coreml_rep['worst_abs_diff']:.3e} mismatches={coreml_rep['greedy_mismatches']} -> {out_json}"
+    )
+    if not coreml_rep["passed"]:
+        raise RuntimeError(f"Mac Core ML .predict() parity failed: {coreml_rep}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

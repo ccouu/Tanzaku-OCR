@@ -1,0 +1,204 @@
+# Stage 4 iOS L4_v8 (Conformer-2) Core ML Export, Parity & Unsigned Release IPA Workflow
+#
+# Route: GitHub Actions macos-15 (ARM64) ->
+#   1. Downloads & SHA-256 verifies L4_v8 assets bundle (epoch_02.pt, vocab.json, CharLM v3, lexicon, DB, menu-101)
+#      + existing verified PP-OCRv6_small_det 960 Core ML .mlpackage bundle
+#   2. Exports L4_v8 (l4_h4_conformer2, EMA, 2,326 chars) to Core ML FP32 .mlpackage on macos-15
+#   3. Runs mandatory Mac Core ML .predict() parity across all 5 buckets (64..512) & valid_T (1..128)
+#   4. Compiles all 3 .mlpackage -> .mlmodelc, stages Stage4Bundle (staging CharLM v3 under char_lm_4g_hp1010_v2.json[.gz])
+#   5. Builds Flutter ARM64 iOS Release (--no-codesign), embeds Stage4Bundle, packages unsigned .ipa via ditto + SHA256SUMS.txt
+
+name: Stage 4 iOS L4_v8 Unsigned IPA (Windows Free-ID Signing)
+
+on:
+  workflow_dispatch:
+    inputs:
+      l4_assets_bundle_url:
+        description: "HTTPS URL to l4_v8_stage4_assets.tar.gz (GitHub draft release asset API URL)"
+        required: true
+        type: string
+      l4_assets_bundle_sha256:
+        description: "Expected SHA-256 of l4_v8_stage4_assets.tar.gz"
+        required: true
+        type: string
+      ppv6_mlpackages_bundle_url:
+        description: "HTTPS URL to coreml_v2_mlpackages_bundle.tar.gz containing fp32/PPOCRv6SmallDet960_fp32.mlpackage"
+        required: true
+        type: string
+      ppv6_mlpackages_bundle_sha256:
+        description: "Expected SHA-256 of coreml_v2_mlpackages_bundle.tar.gz"
+        required: true
+        type: string
+      checkpoint_sha256:
+        description: "Expected SHA-256 of L4_v8 checkpoint .pt"
+        required: true
+        default: "a1993006a4ce0c2a23b44fa431ce1dea9f8607348212fa8276a3036c6f48316d"
+        type: string
+      ipa_version_tag:
+        description: "Version label in IPA filename"
+        required: true
+        default: "L4v8-PPv6-1.2.0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stage4-ios-l4-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_l4_unsigned_ipa:
+    # Draft release assets require push-level visibility; this job never publishes releases or modifies repo content.
+    permissions:
+      contents: write
+    name: Export L4_v8 Core ML + Mac Parity + Functional Unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Log runner identity & verify Swift modules
+        run: |
+          set -euo pipefail
+          uname -a
+          sw_vers
+          xcodebuild -version
+          PBX="apps/menu_camera_flutter/ios/Runner.xcodeproj/project.pbxproj"
+          for f in CoreMLMenuPlugin.swift Stage4NativeCamera.swift Stage4CoreMLInference.swift Stage4SQLiteStore.swift; do
+            test -f "apps/menu_camera_flutter/ios/Runner/$f"
+            grep -q "$f in Sources" "$PBX"
+          done
+
+      - name: Set up Python 3.12 & Core ML export env
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Core ML export dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/coreml_venv"
+          source "$RUNNER_TEMP/coreml_venv/bin/activate"
+          pip install --upgrade pip
+          pip install -r scripts/stage4/export_requirements_macos_linux.txt
+
+      - name: Download & SHA-256 verify L4_v8 assets + PP-OCRv6 detector mlpackage
+        env:
+          L4_URL: ${{ inputs.l4_assets_bundle_url }}
+          L4_SHA: ${{ inputs.l4_assets_bundle_sha256 }}
+          PPV6_URL: ${{ inputs.ppv6_mlpackages_bundle_url }}
+          PPV6_SHA: ${{ inputs.ppv6_mlpackages_bundle_sha256 }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          download_bundle() {
+            case "$1" in
+              https://api.github.com/repos/ccouu/Tanzaku-OCR/releases/assets/*)
+                curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$1" -o "$2" ;;
+              https://*) curl -fsSL "$1" -o "$2" ;;
+              *) echo "Only HTTPS bundle URLs are supported" >&2; return 1 ;;
+            esac
+          }
+          mkdir -p "$RUNNER_TEMP/l4_assets" "$RUNNER_TEMP/ppv6_pkgs"
+
+          download_bundle "$L4_URL" "$RUNNER_TEMP/l4_assets.tar.gz"
+          GOT_L4_SHA="$(shasum -a 256 "$RUNNER_TEMP/l4_assets.tar.gz" | awk '{print $1}')"
+          if [ "$GOT_L4_SHA" != "$L4_SHA" ]; then
+            echo "L4 assets SHA-256 mismatch: expected $L4_SHA, got $GOT_L4_SHA" >&2
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/l4_assets.tar.gz" -C "$RUNNER_TEMP/l4_assets"
+
+          download_bundle "$PPV6_URL" "$RUNNER_TEMP/ppv6_pkgs.tar.gz"
+          GOT_PPV6_SHA="$(shasum -a 256 "$RUNNER_TEMP/ppv6_pkgs.tar.gz" | awk '{print $1}')"
+          if [ "$GOT_PPV6_SHA" != "$PPV6_SHA" ]; then
+            echo "PPv6 mlpackages SHA-256 mismatch: expected $PPV6_SHA, got $GOT_PPV6_SHA" >&2
+            exit 1
+          fi
+          tar -xzf "$RUNNER_TEMP/ppv6_pkgs.tar.gz" -C "$RUNNER_TEMP/ppv6_pkgs"
+          test -d "$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage"
+          ls -lh "$RUNNER_TEMP/l4_assets"
+
+      - name: Export L4_v8 to Core ML FP32 & run mandatory Mac .predict() parity gate
+        env:
+          CKPT_SHA: ${{ inputs.checkpoint_sha256 }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/coreml_venv/bin/activate"
+          python3 scripts/stage4/export_and_verify_l4_coreml.py \
+            --checkpoint "$RUNNER_TEMP/l4_assets/epoch_02.pt" \
+            --vocab "$RUNNER_TEMP/l4_assets/vocab.json" \
+            --arch l4_h4_conformer2 \
+            --arm ema \
+            --expected-sha256 "$CKPT_SHA" \
+            --out-dir "$RUNNER_TEMP/l4_coreml_out"
+
+      - name: Compile all 3 FP32 .mlpackage -> .mlmodelc & stage Stage4Bundle
+        run: |
+          set -euo pipefail
+          STAGE_RES="$RUNNER_TEMP/Stage4Bundle"
+          rm -rf "$STAGE_RES" && mkdir -p "$STAGE_RES"
+
+          xcrun coremlcompiler compile "$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage" "$STAGE_RES"
+          xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerFeatureExtractor_fp32.mlpackage" "$STAGE_RES"
+          xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerRecurrentHead_fp32.mlpackage" "$STAGE_RES"
+
+          cp "$RUNNER_TEMP/l4_assets/vocab.json" "$STAGE_RES/target_vocab_active.json"
+          # Stage CharLM v3 under the exact filename expected by Stage4CoreMLInference.swift & Dart decoder
+          cp "$RUNNER_TEMP/l4_assets/char_lm_4g_v3_2326.json.gz" "$STAGE_RES/char_lm_4g_hp1010_v2.json.gz"
+          gunzip -c "$RUNNER_TEMP/l4_assets/char_lm_4g_v3_2326.json.gz" > "$STAGE_RES/char_lm_4g_hp1010_v2.json"
+          cp "$RUNNER_TEMP/l4_assets/lexicon_index_v3_22112026.json.gz" "$STAGE_RES/lexicon_index_v3_22112026.json.gz"
+          gunzip -c "$RUNNER_TEMP/l4_assets/lexicon_index_v3_22112026.json.gz" > "$STAGE_RES/lexicon_index_v3_22112026.json"
+          cp "$RUNNER_TEMP/l4_assets/culinary_menu.db" "$STAGE_RES/culinary_menu.db"
+          cp "$RUNNER_TEMP/l4_assets/menu-101.jpg" "$STAGE_RES/menu-101.jpg"
+          ls -lh "$STAGE_RES"
+
+      - name: Set up pinned Flutter 3.50.1
+        uses: subosito/flutter-action@395322a6cded4e9ed503aebd4cc1965625f8e59a # v2.20.0
+        with:
+          flutter-version: "3.50.1"
+          channel: "stable"
+          cache: true
+
+      - name: Build ARM64 iOS Release (--no-codesign), embed Stage4Bundle & package unsigned IPA
+        working-directory: apps/menu_camera_flutter
+        env:
+          IPA_TAG: ${{ inputs.ipa_version_tag }}
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build ios --release --no-codesign
+
+          APP="build/ios/iphoneos/Runner.app"
+          test -d "$APP"
+          OUT="$RUNNER_TEMP/unsigned_l4_out"
+          rm -rf "$OUT" && mkdir -p "$OUT/Payload"
+          ditto "$APP" "$OUT/Payload/Runner.app"
+          ditto "$RUNNER_TEMP/Stage4Bundle" "$OUT/Payload/Runner.app/Stage4Bundle"
+
+          for req in PPOCRv6SmallDet960_fp32.mlmodelc RecognizerFeatureExtractor_fp32.mlmodelc RecognizerRecurrentHead_fp32.mlmodelc target_vocab_active.json char_lm_4g_hp1010_v2.json char_lm_4g_hp1010_v2.json.gz lexicon_index_v3_22112026.json lexicon_index_v3_22112026.json.gz culinary_menu.db menu-101.jpg; do
+            test -e "$OUT/Payload/Runner.app/Stage4Bundle/$req"
+          done
+
+          IPA="$OUT/MenuCameraStage4-${IPA_TAG}-unsigned-for-Windows-signing.ipa"
+          (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent Payload "$IPA")
+          shasum -a 256 "$IPA" > "$OUT/SHA256SUMS.txt"
+          ls -lh "$IPA"
+          cat "$OUT/SHA256SUMS.txt"
+
+      - name: Upload L4_v8 functional unsigned IPA + parity report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: stage4-ios-l4v8-functional-unsigned-for-Windows-signing
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/unsigned_l4_out/*.ipa
+            ${{ runner.temp }}/unsigned_l4_out/SHA256SUMS.txt
+            ${{ runner.temp }}/l4_coreml_out/l4_v8_coreml_parity_fp32.json
