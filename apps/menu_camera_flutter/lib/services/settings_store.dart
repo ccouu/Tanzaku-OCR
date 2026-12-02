@@ -8,16 +8,24 @@ class SettingsStore {
   static const _kConf = 'stage4_yolo_confidence';
   static const _kAlpha = 'stage4_charlm_alpha';
   static const _kMode = 'stage4_decode_mode';
+  static const _kLayoutPrice = 'stage4_enable_layout_grouping_price_bias';
+  static const _kCatBias = 'stage4_enable_category_bias_decoding';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final conf = prefs.getDouble(_kConf) ?? AppSettings.defaults.yoloConfidence;
     final alpha = prefs.getDouble(_kAlpha) ?? AppSettings.defaults.charLmAlpha;
     final mode = prefs.getString(_kMode) ?? AppSettings.defaults.decodeMode;
+    final layoutPrice = prefs.getBool(_kLayoutPrice) ??
+        AppSettings.defaults.enableLayoutGroupingAndPriceBias;
+    final catBias = prefs.getBool(_kCatBias) ??
+        AppSettings.defaults.enableCategoryBiasDecoding;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.90),
       charLmAlpha: alpha.clamp(0.00, 0.60),
       decodeMode: (mode == 'greedy' || mode == 'charlm_r1') ? mode : 'charlm_r1',
+      enableLayoutGroupingAndPriceBias: layoutPrice,
+      enableCategoryBiasDecoding: catBias,
     );
   }
 
@@ -26,6 +34,8 @@ class SettingsStore {
     await prefs.setDouble(_kConf, settings.yoloConfidence);
     await prefs.setDouble(_kAlpha, settings.charLmAlpha);
     await prefs.setString(_kMode, settings.decodeMode);
+    await prefs.setBool(_kLayoutPrice, settings.enableLayoutGroupingAndPriceBias);
+    await prefs.setBool(_kCatBias, settings.enableCategoryBiasDecoding);
   }
 
   Future<AppSettings> reset() async {

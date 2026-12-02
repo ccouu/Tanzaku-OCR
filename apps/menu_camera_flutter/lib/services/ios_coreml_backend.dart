@@ -20,6 +20,8 @@ import 'package:flutter/services.dart';
 import '../geometry/overlay_geometry.dart';
 import '../models/contracts.dart';
 import '../pipeline/canonical_ctc_decoder.dart';
+import '../pipeline/contextual_price_bias.dart';
+import '../pipeline/layout_grouping.dart';
 import '../pipeline/lexicon_lookup.dart';
 import '../pipeline/obb_postprocess.dart';
 import '../pipeline/ppv6_postprocess.dart';
@@ -253,6 +255,7 @@ class IosCoreMLBackend implements MenuBackend {
   CharNGramLMV2? _lm;
   LexiconV3Index? _lexiconIndex;
   LexiconV3Pipeline? _lexPipe;
+  final Map<String, CategoryPrefixTrie> _catTries = {};
   Future<void>? _textAssetsLoadFuture;
 
   final Map<String, _CachedCapture> _captures = {};
@@ -269,7 +272,7 @@ class IosCoreMLBackend implements MenuBackend {
 
   String _confKey(double conf) => conf.toStringAsFixed(2);
   String _configId(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}';
 
   @override
   Future<Map<String, dynamic>> initialize() async {
@@ -763,11 +766,18 @@ class IosCoreMLBackend implements MenuBackend {
         }
       }
 
-      // Decode + Lexicon V3 + read-only SQLite lookup for ALL crops
+      // Decode + optional Layout/Price/Category Bias + Lexicon V4 CTC-Fuzzy + SQLite lookup
       final cropsOut = <CropResult>[];
       var totalWindows = 0;
       var completed = 0;
       var failed = 0;
+
+      // Pass 1: Unbiased decode for all crops
+      final pass1Greedy = List<String?>.filled(cropOcrList.length, null);
+      final pass1Decoded = List<String?>.filled(cropOcrList.length, null);
+      final pass1Route = List<String?>.filled(cropOcrList.length, null);
+      final pass1NumDis = List<bool>.filled(cropOcrList.length, false);
+      final pass1Err = List<String?>.filled(cropOcrList.length, null);
 
       for (var i = 0; i < cropOcrList.length; i++) {
         if (_cancelledRunIds.contains(runId)) {
@@ -786,20 +796,17 @@ class IosCoreMLBackend implements MenuBackend {
         totalWindows += item.windowCount;
         try {
           final decSw = Stopwatch()..start();
-          String greedyTxt;
-          String decodedTxt;
-          String routeUsed;
-          bool numDisagree;
           if (item.multiWindow) {
             final mergedIds = mergeOwnedWindowTokens(
               item.windowPaths,
               item.windowRanges,
             );
             final rawMerged = mergedIds.map((id) => idToChar[id] ?? '').join();
-            greedyTxt = canonicalizeOcrText(rawMerged);
-            decodedTxt = greedyTxt;
-            routeUsed = 'overlap512_merged_canonical_greedy_no_joint_lm';
-            numDisagree = false;
+            final greedyTxt = canonicalizeOcrText(rawMerged);
+            pass1Greedy[i] = greedyTxt;
+            pass1Decoded[i] = greedyTxt;
+            pass1Route[i] = 'overlap512_merged_canonical_greedy_no_joint_lm';
+            pass1NumDis[i] = false;
           } else {
             final dRes = decodeWithR1Routing(
               logpTC: item.logpTC!,
@@ -808,20 +815,150 @@ class IosCoreMLBackend implements MenuBackend {
               alphaLm: settings.charLmAlpha,
               lm: _lm,
             );
-            greedyTxt = dRes.greedy;
-            decodedTxt = dRes.text;
-            routeUsed = dRes.routeUsed;
-            numDisagree = dRes.numericDisagreement;
+            pass1Greedy[i] = dRes.greedy;
+            pass1Decoded[i] = dRes.text;
+            pass1Route[i] = dRes.routeUsed;
+            pass1NumDis[i] = dRes.numericDisagreement;
           }
           decMs += decSw.elapsedMicroseconds / 1000.0;
+        } catch (e) {
+          pass1Err[i] = e.toString();
+        }
+      }
+
+      // Optional Layout Grouping (Level 1 dish<->price + 12-category section voting)
+      Map<String, CropLayoutAnnotation> layoutMap = const {};
+      final runLayout = settings.enableLayoutGroupingAndPriceBias ||
+          settings.enableCategoryBiasDecoding;
+      if (runLayout && cropOcrList.isNotEmpty) {
+        final regions = <LayoutRegion>[];
+        for (var i = 0; i < cropOcrList.length; i++) {
+          if (pass1Err[i] != null) continue;
+          final det = cropOcrList[i].detection;
+          regions.add(
+            LayoutRegion(
+              cropId: 'crop_${i + 1}',
+              text: pass1Decoded[i] ?? '',
+              polygon: det.points,
+              isVertical: det.orientationFlag == 1,
+            ),
+          );
+        }
+        layoutMap = groupMenuRegions(
+          regions,
+          termCategories: _lexiconIndex?.termCategories ?? const {},
+          computeSectionCategories: settings.enableCategoryBiasDecoding,
+        );
+      }
+
+      // Pass 2: Optional Price/Category Bias + Lexicon V4 CTC-Fuzzy + SQLite lookup
+      for (var i = 0; i < cropOcrList.length; i++) {
+        if (_cancelledRunIds.contains(runId)) {
+          _runs[runId] = _markCancelled(
+            runId,
+            cap,
+            settings,
+            isReprocess,
+            reqSw,
+            pipeSw.elapsedMicroseconds / 1000.0,
+            'cancelled',
+          );
+          return;
+        }
+        final item = cropOcrList[i];
+        final cropId = 'crop_${i + 1}';
+        if (pass1Err[i] != null) {
+          cropsOut.add(
+            CropResult(
+              cropId: cropId,
+              cropIndex: i + 1,
+              status: 'failed',
+              confidence: item.detection.confidence,
+              orientation: item.detection.orientationLabel,
+              polygon: item.detection.points,
+              windowCount: item.windowCount,
+              multiWindowFallback: item.multiWindow,
+              cropPreviewPngB64: null,
+              greedyOcr: '',
+              decodedOcr: '',
+              decoderRoute: 'failed',
+              numericDisagreement: false,
+              translation: null,
+              error: pass1Err[i],
+            ),
+          );
+          failed++;
+          firstResultMs ??= reqSw.elapsedMicroseconds / 1000.0;
+          continue;
+        }
+
+        try {
+          final greedyTxt = pass1Greedy[i] ?? '';
+          var decodedTxt = pass1Decoded[i] ?? '';
+          var routeUsed = pass1Route[i] ?? 'greedy';
+          final numDisagree = pass1NumDis[i];
+          final ann = layoutMap[cropId];
+
+          if (!item.multiWindow &&
+              item.logpTC != null &&
+              _charToId != null &&
+              ann != null) {
+            final decSw = Stopwatch()..start();
+            if (settings.enableLayoutGroupingAndPriceBias &&
+                ann.priceLayoutConfidence >= 0.65) {
+              final pRes = decodeWithPriceBias(
+                logpTC: item.logpTC!,
+                idToChar: idToChar,
+                charToId: _charToId!,
+                unbiasedText: decodedTxt,
+                pPrice: ann.priceLayoutConfidence,
+                alphaLm: settings.charLmAlpha,
+                lm: settings.decodeMode == 'greedy' ? null : _lm,
+              );
+              if (pRes.applied) {
+                decodedTxt = pRes.text;
+                routeUsed = '$routeUsed+price_bias';
+              }
+            } else if (settings.enableCategoryBiasDecoding &&
+                ann.role == 'dish' &&
+                ann.sectionCategory != null &&
+                _lexiconIndex != null) {
+              final cat = ann.sectionCategory!;
+              final catTerms = _lexiconIndex!.termsByCategory[cat];
+              if (catTerms != null && catTerms.isNotEmpty) {
+                final trie = _catTries.putIfAbsent(
+                  cat,
+                  () => CategoryPrefixTrie(catTerms),
+                );
+                final cRes = decodeWithCategoryBias(
+                  logpTC: item.logpTC!,
+                  idToChar: idToChar,
+                  charToId: _charToId!,
+                  unbiasedText: decodedTxt,
+                  trie: trie,
+                  alphaLm: settings.charLmAlpha,
+                  lm: settings.decodeMode == 'greedy' ? null : _lm,
+                );
+                if (cRes.applied) {
+                  decodedTxt = cRes.text;
+                  routeUsed = '$routeUsed+cat_bias($cat)';
+                }
+              }
+            }
+            decMs += decSw.elapsedMicroseconds / 1000.0;
+          }
 
           final lkSw = Stopwatch()..start();
-          final tr = await lexPipe.lookupAndFormat(decodedTxt);
+          final tr = await lexPipe.lookupAndFormat(
+            decodedTxt,
+            logpTC: item.multiWindow ? null : item.logpTC,
+            charToId: _charToId,
+          );
           lookMs += lkSw.elapsedMicroseconds / 1000.0;
 
           cropsOut.add(
             CropResult(
-              cropId: 'crop_${i + 1}',
+              cropId: cropId,
               cropIndex: i + 1,
               status: 'completed',
               confidence: item.detection.confidence,
@@ -836,13 +973,17 @@ class IosCoreMLBackend implements MenuBackend {
               numericDisagreement: numDisagree,
               translation: tr,
               error: null,
+              layoutRole: ann?.role,
+              linkedPrices: ann?.linkedPriceTexts ?? const [],
+              linkedDish: ann?.linkedDishText,
+              sectionCategory: ann?.sectionCategory,
             ),
           );
           completed++;
         } catch (e) {
           cropsOut.add(
             CropResult(
-              cropId: 'crop_${i + 1}',
+              cropId: cropId,
               cropIndex: i + 1,
               status: 'failed',
               confidence: item.detection.confidence,

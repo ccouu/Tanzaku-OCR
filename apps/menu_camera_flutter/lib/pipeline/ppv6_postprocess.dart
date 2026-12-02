@@ -2,7 +2,8 @@
 ///
 /// Exact Dart port of:
 ///   - Official PP-OCRv6_small_det `DBPostProcess` (`thresh=0.20`, `box_thresh=0.45`, `unclip_ratio=1.4`)
-///   - `split_packed_multiline_polygon` in `src/detection/seg_polygons.py` (anisotropic cross-axis splitting)
+///   - `split_packed_multiline_polygon` and `split_mixed_fontsize_polygon` in
+///     `src/detection/seg_polygons.py` (anisotropic cross-axis + along-axis font-size splitting)
 ///   - `ppocrv6_magazine_crops.py` filters: OBB orientation (`w/h < 0.85` -> vertical),
 ///     border-touch (`max(3.0, 0.003 * axis)`), ultra-thin long-strip (`short < 24 && long/short > 9.5`),
 ///     min size (`short >= 16, long >= 20, area >= 64`), and AABB dedup (`IoU >= 0.75`).
@@ -401,6 +402,358 @@ List<List<_Pt>> _splitPackedMultiline(
   return outPolys.length >= 2 ? outPolys : [ord.ordered];
 }
 
+double _histMedian(Int32List hist, int total) {
+  if (total <= 0) return 0.0;
+  final mid1 = (total - 1) ~/ 2;
+  final mid2 = total ~/ 2;
+  var acc = 0;
+  var v1 = 0;
+  var v2 = 0;
+  var found1 = false;
+  for (var val = 1; val < hist.length; val++) {
+    final c = hist[val];
+    if (c == 0) continue;
+    acc += c;
+    if (!found1 && acc > mid1) {
+      v1 = val;
+      found1 = true;
+    }
+    if (acc > mid2) {
+      v2 = val;
+      break;
+    }
+  }
+  return 0.5 * (v1 + v2);
+}
+
+double _histL1(Int32List hist, double center) {
+  var err = 0.0;
+  for (var val = 1; val < hist.length; val++) {
+    final c = hist[val];
+    if (c != 0) {
+      err += c * (val.toDouble() - center).abs();
+    }
+  }
+  return err;
+}
+
+/// Along-axis font-size step-change splitting on `probMap` (exact port of `split_mixed_fontsize_polygon`).
+List<List<_Pt>> _splitMixedFontSize(
+  List<_Pt> boxMap,
+  Float32List probMap,
+  PPv6DetMeta meta, {
+  int? orientationFlag,
+  double activeThresh = 0.50,
+  double colPeakThresh = 0.45,
+  double valleyThresh = 0.45,
+  double minValleyDrop = 0.15,
+  double supportThresh = 0.30,
+  double minRatio = 1.60,
+  double minSustainedAspect = 1.8,
+  double searchMarginFrac = 0.15,
+  int maxDepth = 2,
+  double padFrac = 0.10,
+  double minPadPx = 1.0,
+}) {
+  final ord = _orderObbCorners(boxMap);
+  if (maxDepth <= 0) return [ord.ordered];
+
+  final tl = ord.ordered[0];
+  final tr = ord.ordered[1];
+  final br = ord.ordered[2];
+  final bl = ord.ordered[3];
+  final wP = ord.wEst;
+  final hP = ord.hEst;
+
+  final int oriFlag;
+  if (orientationFlag != null) {
+    oriFlag = orientationFlag;
+  } else {
+    final wOrig = wP / math.max(meta.gainX, 1e-6);
+    final hOrig = hP / math.max(meta.gainY, 1e-6);
+    oriFlag = (wOrig / math.max(1.0, hOrig)) < 0.85 ? 1 : 0;
+  }
+
+  final rw = math.max(4, wP.round());
+  final rh = math.max(4, hP.round());
+  final lenU = oriFlag == 0 ? rw : rh;
+  final lenV = oriFlag == 0 ? rh : rw;
+  if (lenU < 8 || lenV < 4) return [ord.ordered];
+
+  // Bilinearly warp probMap onto [rh, rw]
+  final grid = Float32List(rh * rw);
+  for (var y = 0; y < rh; y++) {
+    final v = rh > 1 ? y / (rh - 1) : 0.0;
+    final lx = tl.x + (bl.x - tl.x) * v;
+    final ly = tl.y + (bl.y - tl.y) * v;
+    final rx = tr.x + (br.x - tr.x) * v;
+    final ry = tr.y + (br.y - tr.y) * v;
+    for (var x = 0; x < rw; x++) {
+      final u = rw > 1 ? x / (rw - 1) : 0.0;
+      final sx = lx + (rx - lx) * u;
+      final sy = ly + (ry - ly) * u;
+      grid[y * rw + x] = _sampleBilinear(
+        probMap,
+        meta.canvasSize,
+        meta.newWidth,
+        meta.newHeight,
+        sx,
+        sy,
+      );
+    }
+  }
+
+  double uvAt(int u, int v) =>
+      oriFlag == 0 ? grid[v * rw + u] : grid[u * rw + v];
+
+  final pMax = Float32List(lenU);
+  final hActive = Int32List(lenU);
+  for (var u = 0; u < lenU; u++) {
+    var colMax = 0.0;
+    for (var v = 0; v < lenV; v++) {
+      final val = uvAt(u, v);
+      if (val > colMax) colMax = val;
+    }
+    pMax[u] = colMax;
+    if (colMax < colPeakThresh) continue;
+    var vMin = -1;
+    var vMax = -1;
+    for (var v = 0; v < lenV; v++) {
+      if (uvAt(u, v) >= activeThresh) {
+        if (vMin < 0) vMin = v;
+        vMax = v;
+      }
+    }
+    if (vMin >= 0) {
+      hActive[u] = vMax - vMin + 1;
+    }
+  }
+
+  final uLo = math.max(1, (searchMarginFrac * lenU).floor());
+  final uHi = math.min(lenU - 2, ((1.0 - searchMarginFrac) * lenU).ceil());
+  if (uLo >= uHi) return [ord.ordered];
+
+  final leftHist = Int32List(lenV + 1);
+  final rightHist = Int32List(lenV + 1);
+  var leftCnt = 0;
+  var rightCnt = 0;
+  for (var u = 0; u < lenU; u++) {
+    final hv = hActive[u];
+    if (hv > 0) {
+      rightHist[hv]++;
+      rightCnt++;
+    }
+  }
+  if (rightCnt < 6) return [ord.ordered];
+
+  final hAll = _histMedian(rightHist, rightCnt);
+  final errUnsplit = _histL1(rightHist, hAll);
+
+  for (var u = 0; u < uLo; u++) {
+    final hv = hActive[u];
+    if (hv > 0) {
+      rightHist[hv]--;
+      rightCnt--;
+      leftHist[hv]++;
+      leftCnt++;
+    }
+  }
+
+  var bestU = -1;
+  var bestErr = double.infinity;
+  var bestRatio = 0.0;
+  var bestHl = 0.0;
+  var bestHr = 0.0;
+
+  for (var u = uLo; u <= uHi; u++) {
+    if (leftCnt >= 3 && rightCnt >= 3) {
+      final hL = _histMedian(leftHist, leftCnt);
+      final hR = _histMedian(rightHist, rightCnt);
+      final loH = math.min(hL, hR);
+      final hiH = math.max(hL, hR);
+      if (loH >= 1.0) {
+        final ratio = hiH / loH;
+        if (ratio >= minRatio &&
+            u.toDouble() >= minSustainedAspect * hL &&
+            (lenU - u).toDouble() >= minSustainedAspect * hR) {
+          final err = _histL1(leftHist, hL) + _histL1(rightHist, hR);
+          if (err < bestErr - 1e-6 ||
+              ((err - bestErr).abs() <= 1e-6 && ratio > bestRatio)) {
+            bestErr = err;
+            bestU = u;
+            bestRatio = ratio;
+            bestHl = hL;
+            bestHr = hR;
+          }
+        }
+      }
+    }
+    final hv = hActive[u];
+    if (hv > 0) {
+      rightHist[hv]--;
+      rightCnt--;
+      leftHist[hv]++;
+      leftCnt++;
+    }
+  }
+
+  if (bestU < 0 || (errUnsplit > 1e-6 && bestErr > 0.75 * errUnsplit)) {
+    return [ord.ordered];
+  }
+
+  // Snap bestU to the cleanest local valley of pMax(u)
+  final snapRad = math.max(3, (0.4 * math.min(bestHl, bestHr)).round());
+  final wLo = math.max(uLo, bestU - snapRad);
+  final wHi = math.min(uHi, bestU + snapRad);
+  var minP = double.infinity;
+  for (var u = wLo; u <= wHi; u++) {
+    if (pMax[u] < minP) minP = pMax[u];
+  }
+  final runs = <List<int>>[];
+  for (var u = wLo; u <= wHi; u++) {
+    if (pMax[u] <= minP + 0.02) {
+      if (runs.isEmpty || u > runs.last.last + 1) {
+        runs.add([u]);
+      } else {
+        runs.last.add(u);
+      }
+    }
+  }
+  if (runs.isEmpty) return [ord.ordered];
+  var bestRun = runs.first;
+  var bestDist = (0.5 * (bestRun.first + bestRun.last) - bestU).abs();
+  for (var k = 1; k < runs.length; k++) {
+    final d = (0.5 * (runs[k].first + runs[k].last) - bestU).abs();
+    if (d < bestDist) {
+      bestDist = d;
+      bestRun = runs[k];
+    }
+  }
+  final uStar = (0.5 * (bestRun.first + bestRun.last)).round();
+
+  // Re-verify ratio and sustained length at snapped uStar
+  final lHist = Int32List(lenV + 1);
+  final rHist = Int32List(lenV + 1);
+  var lCnt = 0;
+  var rCnt = 0;
+  for (var u = 0; u < uStar; u++) {
+    final hv = hActive[u];
+    if (hv > 0) {
+      lHist[hv]++;
+      lCnt++;
+    }
+  }
+  for (var u = uStar; u < lenU; u++) {
+    final hv = hActive[u];
+    if (hv > 0) {
+      rHist[hv]++;
+      rCnt++;
+    }
+  }
+  if (lCnt < 3 || rCnt < 3) return [ord.ordered];
+  final hL = _histMedian(lHist, lCnt);
+  final hR = _histMedian(rHist, rCnt);
+  if (math.min(hL, hR) < 1.0) return [ord.ordered];
+  if ((math.max(hL, hR) / math.min(hL, hR)) < minRatio) return [ord.ordered];
+  if (uStar.toDouble() < minSustainedAspect * hL ||
+      (lenU - uStar).toDouble() < minSustainedAspect * hR) {
+    return [ord.ordered];
+  }
+
+  // Valley guardrail: never slice through a kanji glyph
+  final pAtCut = pMax[uStar];
+  final peakWin = math.max(4, (0.8 * math.max(hL, hR)).round());
+  var peakL = 0.0;
+  for (var u = math.max(0, uStar - peakWin); u < uStar; u++) {
+    if (pMax[u] > peakL) peakL = pMax[u];
+  }
+  var peakR = 0.0;
+  for (var u = uStar + 1; u < math.min(lenU, uStar + 1 + peakWin); u++) {
+    if (pMax[u] > peakR) peakR = pMax[u];
+  }
+  final isCleanValley = pAtCut <= valleyThresh ||
+      (math.min(peakL, peakR) - pAtCut) >= minValleyDrop;
+  if (!isCleanValley) return [ord.ordered];
+
+  _Pt mapUv(double nx, double ny) {
+    final lx = tl.x + (bl.x - tl.x) * ny;
+    final ly = tl.y + (bl.y - tl.y) * ny;
+    final rx = tr.x + (br.x - tr.x) * ny;
+    final ry = tr.y + (br.y - tr.y) * ny;
+    return _Pt(lx + (rx - lx) * nx, ly + (ry - ly) * nx);
+  }
+
+  List<_Pt>? tightHalfPoly(int u0, int u1, int supU0, int supU1) {
+    if (u1 <= u0 || supU1 <= supU0) return null;
+    var vMin = -1;
+    var vMax = -1;
+    for (var v = 0; v < lenV; v++) {
+      var rowPeak = 0.0;
+      for (var u = supU0; u < supU1; u++) {
+        final val = uvAt(u, v);
+        if (val > rowPeak) rowPeak = val;
+      }
+      if (rowPeak >= supportThresh) {
+        if (vMin < 0) vMin = v;
+        vMax = v;
+      }
+    }
+    if (vMin < 0) return null;
+    final hSup = (vMax - vMin + 1).toDouble();
+    final pad = math.max(minPadPx, padFrac * hSup);
+    final v0 = math.max(0.0, vMin.toDouble() - pad);
+    final v1 = math.min((lenV - 1).toDouble(), vMax.toDouble() + pad);
+    if ((v1 - v0) < 2.0) return null;
+
+    final denomX = math.max(1.0, (rw - 1).toDouble());
+    final denomY = math.max(1.0, (rh - 1).toDouble());
+    if (oriFlag == 0) {
+      final x0 = u0 / denomX;
+      final x1 = u1 / denomX;
+      final y0 = v0 / denomY;
+      final y1 = v1 / denomY;
+      return [mapUv(x0, y0), mapUv(x1, y0), mapUv(x1, y1), mapUv(x0, y1)];
+    } else {
+      final x0 = v0 / denomX;
+      final x1 = v1 / denomX;
+      final y0 = u0 / denomY;
+      final y1 = u1 / denomY;
+      return [mapUv(x0, y0), mapUv(x1, y0), mapUv(x1, y1), mapUv(x0, y1)];
+    }
+  }
+
+  final leftPoly = tightHalfPoly(0, uStar, 0, math.max(1, uStar));
+  final rightPoly =
+      tightHalfPoly(uStar, lenU - 1, math.min(lenU - 1, uStar + 1), lenU);
+  if (leftPoly == null || rightPoly == null) return [ord.ordered];
+
+  if (maxDepth <= 1) return [leftPoly, rightPoly];
+
+  final out = <List<_Pt>>[];
+  for (final sub in [leftPoly, rightPoly]) {
+    out.addAll(
+      _splitMixedFontSize(
+        sub,
+        probMap,
+        meta,
+        orientationFlag: oriFlag,
+        activeThresh: activeThresh,
+        colPeakThresh: colPeakThresh,
+        valleyThresh: valleyThresh,
+        minValleyDrop: minValleyDrop,
+        supportThresh: supportThresh,
+        minRatio: minRatio,
+        minSustainedAspect: minSustainedAspect,
+        searchMarginFrac: searchMarginFrac,
+        maxDepth: maxDepth - 1,
+        padFrac: padFrac,
+        minPadPx: minPadPx,
+      ),
+    );
+  }
+  return out;
+}
+
 double _aabbIou(List<double> a, List<double> b) {
   final ix0 = math.max(a[0], b[0]);
   final iy0 = math.max(a[1], b[1]);
@@ -421,6 +774,7 @@ List<ObbDetection> decodePPv6ProbMap(
   double unclipRatio = 1.4,
   int maxCandidates = 3000,
   bool anisotropicSplit = true,
+  bool splitFontSizeJump = true,
   double minShortPx = 10.0,
   double minLongPx = 16.0,
   double minAreaPx = 48.0,
@@ -506,13 +860,18 @@ List<ObbDetection> decodePPv6ProbMap(
           .map((p) => _Pt(p[0], p[1]))
           .toList();
 
-      if (anisotropicSplit) {
-        final subs = _splitPackedMultiline(unclipped, probMap, meta);
+      var subs = anisotropicSplit
+          ? _splitPackedMultiline(unclipped, probMap, meta)
+          : [unclipped];
+      if (splitFontSizeJump) {
+        final expanded = <List<_Pt>>[];
         for (final sp in subs) {
-          rawCandidates.add((polyMap: sp, score: score));
+          expanded.addAll(_splitMixedFontSize(sp, probMap, meta));
         }
-      } else {
-        rawCandidates.add((polyMap: unclipped, score: score));
+        subs = expanded;
+      }
+      for (final sp in subs) {
+        rawCandidates.add((polyMap: sp, score: score));
       }
       if (rawCandidates.length >= maxCandidates) break;
     }

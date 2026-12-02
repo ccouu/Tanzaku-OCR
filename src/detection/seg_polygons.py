@@ -575,6 +575,7 @@ def split_packed_multiline_polygon(
     min_subline_px: float = 10.0,
     min_subline_frac: float = 0.20,
     profile_percentile: float = 75.0,
+    split_fontsize_jump: bool = True,
 ) -> list[np.ndarray]:
     """Split a packed multi-line DBNet polygon using an anisotropic (cross-axis) threshold on `prob_map`.
 
@@ -583,7 +584,10 @@ def split_packed_multiline_polygon(
     while cutting weak vertical bridges between tightly stacked rows.
     For vertical lines (`orientation_flag == 1`), applies the exact transpose along the horizontal axis.
 
-    Returns `[pts]` unchanged whenever no clear multi-line valley exists (preserving original curved polygons).
+    When `split_fontsize_jump=True`, also runs `split_mixed_fontsize_polygon` on each resulting
+    polygon to separate along-axis font-size step changes (e.g. large heading + smaller subtitle).
+
+    Returns `[pts]` unchanged whenever no clear multi-line or font-size valley exists (preserving original curved polygons).
     """
     pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
     if pts.shape[0] < 3 or prob_map is None or prob_map.ndim != 2 or orig_w <= 0 or orig_h <= 0:
@@ -604,9 +608,25 @@ def split_packed_multiline_polygon(
         h_orig = h_p / max(sy, 1e-6)
         orientation_flag = 1 if (w_orig / max(1.0, h_orig)) < 0.85 else 0
 
+    def _finalize(polys: list[np.ndarray]) -> list[np.ndarray]:
+        if not split_fontsize_jump:
+            return polys
+        out: list[np.ndarray] = []
+        for p in polys:
+            out.extend(
+                split_mixed_fontsize_polygon(
+                    p,
+                    prob_map,
+                    orig_w,
+                    orig_h,
+                    orientation_flag=orientation_flag,
+                )
+            )
+        return out
+
     stack_len = h_p if orientation_flag == 0 else w_p
     if stack_len < 2.0 * float(min_subline_px):
-        return [pts]
+        return _finalize([pts])
 
     rw = max(4, int(round(w_p)))
     rh = max(4, int(round(h_p)))
@@ -643,13 +663,13 @@ def split_packed_multiline_polygon(
             i += 1
 
     if len(raw_segs) <= 1:
-        return [pts]
+        return _finalize([pts])
 
     # Filter out tiny noise slivers
     min_len = max(float(min_subline_px), float(min_subline_frac) * float(axis_n))
     segs = [(a, b) for a, b in raw_segs if (b - a) >= min_len]
     if len(segs) <= 1:
-        return [pts]
+        return _finalize([pts])
 
     # Merge adjacent segments whose separating valley is too shallow
     merged: list[tuple[int, int]] = [segs[0]]
@@ -666,7 +686,7 @@ def split_packed_multiline_polygon(
             merged[-1] = (pa, b)
 
     if len(merged) <= 1:
-        return [pts]
+        return _finalize([pts])
 
     # Expand each segment cleanly to the valley midpoints so characters aren't clipped
     cuts: list[float] = [0.0]
@@ -681,7 +701,7 @@ def split_packed_multiline_polygon(
     try:
         M_inv = np.linalg.inv(M)
     except np.linalg.LinAlgError:
-        return [pts]
+        return _finalize([pts])
 
     out_polys: list[np.ndarray] = []
     for c0, c1 in zip(cuts[:-1], cuts[1:]):
@@ -703,4 +723,315 @@ def split_packed_multiline_polygon(
         ).astype(np.float32)
         out_polys.append(mapped_orig)
 
-    return out_polys if len(out_polys) >= 2 else [pts]
+    return _finalize(out_polys if len(out_polys) >= 2 else [pts])
+
+
+def _hist_median(hist: list[int], total: int) -> float:
+    """Exact median of positive integer values stored in a frequency histogram."""
+    if total <= 0:
+        return 0.0
+    mid1 = (total - 1) // 2
+    mid2 = total // 2
+    acc = 0
+    v1 = 0
+    v2 = 0
+    found1 = False
+    for val in range(1, len(hist)):
+        c = hist[val]
+        if c == 0:
+            continue
+        acc += c
+        if not found1 and acc > mid1:
+            v1 = val
+            found1 = True
+        if acc > mid2:
+            v2 = val
+            break
+    return 0.5 * float(v1 + v2)
+
+
+def _hist_l1(hist: list[int], center: float) -> float:
+    """Sum of |val - center| over positive integer values in `hist`."""
+    err = 0.0
+    for val in range(1, len(hist)):
+        c = hist[val]
+        if c:
+            err += float(c) * abs(float(val) - center)
+    return err
+
+
+def split_mixed_fontsize_polygon(
+    polygon: Any,
+    prob_map: np.ndarray,
+    orig_w: int,
+    orig_h: int,
+    *,
+    orientation_flag: int | None = None,
+    active_thresh: float = 0.50,
+    col_peak_thresh: float = 0.45,
+    valley_thresh: float = 0.45,
+    min_valley_drop: float = 0.15,
+    support_thresh: float = 0.30,
+    min_ratio: float = 1.60,
+    min_sustained_aspect: float = 1.8,
+    search_margin_frac: float = 0.15,
+    max_depth: int = 2,
+    pad_frac: float = 0.10,
+    min_pad_px: float = 1.0,
+) -> list[np.ndarray]:
+    """Split a text-line polygon along its reading axis when a sustained font-size step change occurs.
+
+    Works identically for horizontal (`orientation_flag == 0`) and vertical (`orientation_flag == 1`)
+    boxes by transforming `prob_map` into the polygon's local `(u, v)` frame where `u in [0, L)` is
+    the long reading axis and `v in [0, H)` is the short cross-axis.
+
+    Guardrails prevent false splits on single small kana (`っ`/`ゃ`), dashes, or short words:
+      1. Median active thickness ratio between non-gap columns on left vs right >= `min_ratio` (1.60).
+      2. Both halves have sustained length: `u* >= 1.8 * h_left` and `(L - u*) >= 1.8 * h_right`.
+      3. `u*` snaps to a clean local valley of `p_max(u)` (`<= valley_thresh` or clear local minimum).
+      4. Each half's cross-axis `[v_min, v_max]` is re-tightened from its own `prob_map >= support_thresh`
+         support with small DBNet-style padding.
+      5. Recursion is capped at `max_depth` (default 2).
+    """
+    pts = np.asarray(polygon, dtype=np.float32).reshape(-1, 2)
+    if (
+        max_depth <= 0
+        or pts.shape[0] < 3
+        or prob_map is None
+        or prob_map.ndim != 2
+        or orig_w <= 0
+        or orig_h <= 0
+    ):
+        return [pts]
+
+    pm_h, pm_w = prob_map.shape[:2]
+    sx = float(pm_w) / float(orig_w)
+    sy = float(pm_h) / float(orig_h)
+    pts_p = np.stack([pts[:, 0] * sx, pts[:, 1] * sy], axis=1).astype(np.float32)
+
+    rect = cv2.minAreaRect(pts_p)
+    box_p = cv2.boxPoints(rect)
+    ordered_p, w_p, h_p = _order_obb_corners(box_p)
+
+    if orientation_flag is None:
+        w_orig = w_p / max(sx, 1e-6)
+        h_orig = h_p / max(sy, 1e-6)
+        orientation_flag = 1 if (w_orig / max(1.0, h_orig)) < 0.85 else 0
+
+    rw = max(4, int(round(w_p)))
+    rh = max(4, int(round(h_p)))
+    L = rw if orientation_flag == 0 else rh
+    H = rh if orientation_flag == 0 else rw
+    if L < 8 or H < 4:
+        return [pts]
+
+    dst = np.array([[0, 0], [rw - 1, 0], [rw - 1, rh - 1], [0, rh - 1]], dtype=np.float32)
+    M = cv2.getPerspectiveTransform(ordered_p, dst)
+    warped = cv2.warpPerspective(
+        prob_map.astype(np.float32),
+        M,
+        (rw, rh),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=0.0,
+    )
+
+    # Canonical (H, L) map: axis 0 = cross-axis v, axis 1 = reading axis u
+    uv_map = warped if orientation_flag == 0 else warped.T
+
+    p_max = uv_map.max(axis=0)  # shape (L,)
+    h_active = np.zeros(L, dtype=np.int32)
+    for u in range(L):
+        if float(p_max[u]) < float(col_peak_thresh):
+            continue
+        col = uv_map[:, u]
+        vs = np.flatnonzero(col >= float(active_thresh))
+        if vs.size > 0:
+            h_active[u] = int(vs[-1] - vs[0] + 1)
+
+    u_lo = max(1, int(math.floor(float(search_margin_frac) * float(L))))
+    u_hi = min(L - 2, int(math.ceil((1.0 - float(search_margin_frac)) * float(L))))
+    if u_lo >= u_hi:
+        return [pts]
+
+    # Build full histogram for O(L * H) exact median + L1 step-function change-point search
+    left_hist = [0] * (H + 1)
+    right_hist = [0] * (H + 1)
+    left_cnt = 0
+    right_cnt = 0
+    for u in range(L):
+        hv = int(h_active[u])
+        if hv > 0:
+            right_hist[hv] += 1
+            right_cnt += 1
+
+    if right_cnt < 6:
+        return [pts]
+
+    h_all = _hist_median(right_hist, right_cnt)
+    err_unsplit = _hist_l1(right_hist, h_all)
+
+    # Advance up to u_lo
+    for u in range(u_lo):
+        hv = int(h_active[u])
+        if hv > 0:
+            right_hist[hv] -= 1
+            right_cnt -= 1
+            left_hist[hv] += 1
+            left_cnt += 1
+
+    best_u = -1
+    best_err = float("inf")
+    best_ratio = 0.0
+    best_hl = 0.0
+    best_hr = 0.0
+
+    for u in range(u_lo, u_hi + 1):
+        if left_cnt >= 3 and right_cnt >= 3:
+            h_l = _hist_median(left_hist, left_cnt)
+            h_r = _hist_median(right_hist, right_cnt)
+            lo_h = min(h_l, h_r)
+            hi_h = max(h_l, h_r)
+            if lo_h >= 1.0:
+                ratio = hi_h / lo_h
+                if (
+                    ratio >= float(min_ratio)
+                    and float(u) >= float(min_sustained_aspect) * h_l
+                    and float(L - u) >= float(min_sustained_aspect) * h_r
+                ):
+                    err = _hist_l1(left_hist, h_l) + _hist_l1(right_hist, h_r)
+                    if err < best_err - 1e-6 or (
+                        abs(err - best_err) <= 1e-6 and ratio > best_ratio
+                    ):
+                        best_err = err
+                        best_u = u
+                        best_ratio = ratio
+                        best_hl = h_l
+                        best_hr = h_r
+        hv = int(h_active[u])
+        if hv > 0:
+            right_hist[hv] -= 1
+            right_cnt -= 1
+            left_hist[hv] += 1
+            left_cnt += 1
+
+    if best_u < 0 or (err_unsplit > 1e-6 and best_err > 0.75 * err_unsplit):
+        return [pts]
+
+    # Snap best_u to the cleanest local valley of p_max(u)
+    snap_rad = max(3, int(round(0.4 * min(best_hl, best_hr))))
+    w_lo = max(u_lo, best_u - snap_rad)
+    w_hi = min(u_hi, best_u + snap_rad)
+    window_p = p_max[w_lo : w_hi + 1]
+    min_p = float(window_p.min())
+    near_min = [w_lo + idx for idx, val in enumerate(window_p) if float(val) <= min_p + 0.02]
+    # Pick the valley column closest to best_u (or midpoint of the closest contiguous valley run)
+    runs: list[list[int]] = []
+    for idx in near_min:
+        if not runs or idx > runs[-1][-1] + 1:
+            runs.append([idx])
+        else:
+            runs[-1].append(idx)
+    best_run = min(runs, key=lambda r: abs(0.5 * (r[0] + r[-1]) - best_u))
+    u_star = int(round(0.5 * (best_run[0] + best_run[-1])))
+
+    # Re-verify ratio and sustained length at snapped u_star
+    left_active = h_active[:u_star]
+    left_active = left_active[left_active > 0]
+    right_active = h_active[u_star:]
+    right_active = right_active[right_active > 0]
+    if left_active.size < 3 or right_active.size < 3:
+        return [pts]
+    h_l = float(np.median(left_active))
+    h_r = float(np.median(right_active))
+    if min(h_l, h_r) < 1.0:
+        return [pts]
+    if (max(h_l, h_r) / min(h_l, h_r)) < float(min_ratio):
+        return [pts]
+    if float(u_star) < float(min_sustained_aspect) * h_l or float(L - u_star) < float(min_sustained_aspect) * h_r:
+        return [pts]
+
+    # Guardrail: require clean local valley so we never slice through a kanji glyph
+    p_at_cut = float(p_max[u_star])
+    peak_win = max(4, int(round(0.8 * max(h_l, h_r))))
+    peak_l = float(p_max[max(0, u_star - peak_win) : u_star].max()) if u_star > 0 else 0.0
+    peak_r = float(p_max[u_star + 1 : min(L, u_star + 1 + peak_win)].max()) if u_star + 1 < L else 0.0
+    is_clean_valley = (p_at_cut <= float(valley_thresh)) or (
+        (min(peak_l, peak_r) - p_at_cut) >= float(min_valley_drop)
+    )
+    if not is_clean_valley:
+        return [pts]
+
+    try:
+        M_inv = np.linalg.inv(M)
+    except np.linalg.LinAlgError:
+        return [pts]
+
+    def _tight_half_poly(u0: int, u1: int, sup_u0: int, sup_u1: int) -> np.ndarray | None:
+        if u1 <= u0 or sup_u1 <= sup_u0:
+            return None
+        sub_slice = uv_map[:, sup_u0:sup_u1]
+        row_peaks = sub_slice.max(axis=1)
+        vs = np.flatnonzero(row_peaks >= float(support_thresh))
+        if vs.size == 0:
+            return None
+        v_min = int(vs[0])
+        v_max = int(vs[-1])
+        h_sup = float(v_max - v_min + 1)
+        pad = max(float(min_pad_px), float(pad_frac) * h_sup)
+        v0 = max(0.0, float(v_min) - pad)
+        v1 = min(float(H - 1), float(v_max) + pad)
+        if (v1 - v0) < 2.0:
+            return None
+        if orientation_flag == 0:
+            sub_rect = np.array(
+                [[float(u0), v0], [float(u1), v0], [float(u1), v1], [float(u0), v1]],
+                dtype=np.float32,
+            )
+        else:
+            sub_rect = np.array(
+                [[v0, float(u0)], [v1, float(u0)], [v1, float(u1)], [v0, float(u1)]],
+                dtype=np.float32,
+            )
+        sub_h = np.hstack([sub_rect, np.ones((4, 1), dtype=np.float32)])
+        mapped_p = sub_h @ M_inv.T
+        mapped_p = mapped_p[:, :2] / np.maximum(mapped_p[:, 2:3], 1e-6)
+        return np.stack(
+            [
+                np.clip(mapped_p[:, 0] / sx, 0.0, float(orig_w - 1)),
+                np.clip(mapped_p[:, 1] / sy, 0.0, float(orig_h - 1)),
+            ],
+            axis=1,
+        ).astype(np.float32)
+
+    left_poly = _tight_half_poly(0, u_star, 0, max(1, u_star))
+    right_poly = _tight_half_poly(u_star, L - 1, min(L - 1, u_star + 1), L)
+    if left_poly is None or right_poly is None:
+        return [pts]
+
+    if max_depth <= 1:
+        return [left_poly, right_poly]
+
+    out: list[np.ndarray] = []
+    for sub in (left_poly, right_poly):
+        out.extend(
+            split_mixed_fontsize_polygon(
+                sub,
+                prob_map,
+                orig_w,
+                orig_h,
+                orientation_flag=orientation_flag,
+                active_thresh=active_thresh,
+                col_peak_thresh=col_peak_thresh,
+                valley_thresh=valley_thresh,
+                min_valley_drop=min_valley_drop,
+                support_thresh=support_thresh,
+                min_ratio=min_ratio,
+                min_sustained_aspect=min_sustained_aspect,
+                search_margin_frac=search_margin_frac,
+                max_depth=max_depth - 1,
+                pad_frac=pad_frac,
+                min_pad_px=min_pad_px,
+            )
+        )
+    return out

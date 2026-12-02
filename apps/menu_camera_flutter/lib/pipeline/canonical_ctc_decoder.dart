@@ -235,6 +235,8 @@ class _BeamState {
 }
 
 /// True CTC prefix beam search matching `ctc_beam_decode_stateless` in `char_lm_beam.py`.
+/// Optional [prefixBonusFn] adds a bounded contextual prefix bonus (e.g. category trie)
+/// to beam ranking without altering the underlying visual or CharLM scores.
 String ctcPrefixBeamDecode(
   List<List<double>> logpTC,
   Map<int, String> idToChar, {
@@ -243,6 +245,7 @@ String ctcPrefixBeamDecode(
   int beamWidth = 5,
   int topkT = 6,
   bool digitNeutral = true,
+  double Function(String prefix)? prefixBonusFn,
 }) {
   final useLm = lm != null && alphaLm > 0.0;
   var beams = <String, _BeamState>{'': _BeamState(0.0, _negInf, 0.0)};
@@ -318,9 +321,11 @@ String ctcPrefixBeamDecode(
     final ranked = nextBeams.entries.toList()
       ..sort((a, b) {
         final sa = _logSumExp2(a.value.pb, a.value.pnb) +
-            (useLm ? alphaLm * a.value.lms : 0.0);
+            (useLm ? alphaLm * a.value.lms : 0.0) +
+            (prefixBonusFn != null ? prefixBonusFn(a.key) : 0.0);
         final sb = _logSumExp2(b.value.pb, b.value.pnb) +
-            (useLm ? alphaLm * b.value.lms : 0.0);
+            (useLm ? alphaLm * b.value.lms : 0.0) +
+            (prefixBonusFn != null ? prefixBonusFn(b.key) : 0.0);
         return sb.compareTo(sa);
       });
     beams = {
@@ -332,7 +337,8 @@ String ctcPrefixBeamDecode(
   var bestScore = _negInf;
   for (final e in beams.entries) {
     final s = _logSumExp2(e.value.pb, e.value.pnb) +
-        (useLm ? alphaLm * e.value.lms : 0.0);
+        (useLm ? alphaLm * e.value.lms : 0.0) +
+        (prefixBonusFn != null ? prefixBonusFn(e.key) : 0.0);
     if (s > bestScore) {
       bestScore = s;
       bestPref = e.key;
@@ -462,4 +468,116 @@ List<int> mergeOwnedWindowTokens(
     }
   }
   return merged;
+}
+
+/// Exact CTC Forward Log-Probability `log P(targetIds | logpTC)` (blank = 0).
+double ctcForwardLogProb(
+  List<List<double>> logpTC,
+  List<int> targetIds,
+) {
+  final tLen = logpTC.length;
+  if (tLen == 0) return _negInf;
+  if (targetIds.isEmpty) {
+    var acc = 0.0;
+    for (var t = 0; t < tLen; t++) {
+      acc += logpTC[t][0];
+    }
+    return acc;
+  }
+  final sLen = 2 * targetIds.length + 1;
+  final ext = List<int>.filled(sLen, 0);
+  for (var i = 0; i < targetIds.length; i++) {
+    ext[2 * i + 1] = targetIds[i];
+  }
+  var prev = List<double>.filled(sLen, _negInf);
+  prev[0] = logpTC[0][0];
+  if (sLen > 1) {
+    final cid = ext[1];
+    prev[1] = (cid >= 0 && cid < logpTC[0].length) ? logpTC[0][cid] : _negInf;
+  }
+  for (var t = 1; t < tLen; t++) {
+    final frame = logpTC[t];
+    final cur = List<double>.filled(sLen, _negInf);
+    for (var s = 0; s < sLen; s++) {
+      var val = prev[s];
+      if (s >= 1) {
+        val = _logSumExp2(val, prev[s - 1]);
+      }
+      if (s >= 2 && ext[s] != 0 && ext[s] != ext[s - 2]) {
+        val = _logSumExp2(val, prev[s - 2]);
+      }
+      final cid = ext[s];
+      final emit = (cid >= 0 && cid < frame.length) ? frame[cid] : _negInf;
+      cur[s] = val + emit;
+    }
+    prev = cur;
+  }
+  if (sLen == 1) return prev[0];
+  return _logSumExp2(prev[sLen - 1], prev[sLen - 2]);
+}
+
+/// Helper to encode a Unicode string into vocab IDs; returns `null` if any char is OOV.
+List<int>? encodeTextToVocabIds(String text, Map<String, int> charToId) {
+  final ids = <int>[];
+  for (final cp in text.runes) {
+    final id = charToId[String.fromCharCode(cp)];
+    if (id == null || id <= 0) return null;
+    ids.add(id);
+  }
+  return ids;
+}
+
+class VisualConfidence {
+  const VisualConfidence({
+    required this.meanPeakProb,
+    required this.minMargin,
+    required this.nonBlankPeaks,
+  });
+
+  final double meanPeakProb;
+  final double minMargin;
+  final int nonBlankPeaks;
+}
+
+/// Compute visual confidence across non-blank peak frames of `[T, C]` log-probs.
+VisualConfidence computeVisualConfidence(List<List<double>> logpTC) {
+  var sumProb = 0.0;
+  var minMargin = double.infinity;
+  var count = 0;
+  var prevBest = 0;
+  for (final frame in logpTC) {
+    if (frame.length < 2) continue;
+    var bestIdx = 0;
+    var bestVal = frame[0];
+    var secondVal = _negInf;
+    for (var i = 1; i < frame.length; i++) {
+      final v = frame[i];
+      if (v > bestVal) {
+        secondVal = bestVal;
+        bestVal = v;
+        bestIdx = i;
+      } else if (v > secondVal) {
+        secondVal = v;
+      }
+    }
+    if (bestIdx != 0 && bestIdx != prevBest) {
+      sumProb += math.exp(bestVal);
+      final margin = bestVal - secondVal;
+      if (margin < minMargin) minMargin = margin;
+      count++;
+    }
+    prevBest = bestIdx;
+  }
+  if (count == 0) {
+    return const VisualConfidence(
+      meanPeakProb: 0.0,
+      minMargin: 0.0,
+      nonBlankPeaks: 0,
+    );
+  }
+  return VisualConfidence(
+    meanPeakProb: sumProb / count,
+    minMargin: minMargin.isFinite ? minMargin : 0.0,
+    nonBlankPeaks: count,
+  );
 }

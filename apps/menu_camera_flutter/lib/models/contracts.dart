@@ -6,6 +6,8 @@ class AppSettings {
     this.yoloConfidence = 0.35,
     this.charLmAlpha = 0.30,
     this.decodeMode = 'charlm_r1',
+    this.enableLayoutGroupingAndPriceBias = false,
+    this.enableCategoryBiasDecoding = false,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -13,16 +15,24 @@ class AppSettings {
   final double yoloConfidence;
   final double charLmAlpha;
   final String decodeMode; // 'charlm_r1' | 'greedy'
+  final bool enableLayoutGroupingAndPriceBias;
+  final bool enableCategoryBiasDecoding;
 
   AppSettings copyWith({
     double? yoloConfidence,
     double? charLmAlpha,
     String? decodeMode,
+    bool? enableLayoutGroupingAndPriceBias,
+    bool? enableCategoryBiasDecoding,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
       charLmAlpha: charLmAlpha ?? this.charLmAlpha,
       decodeMode: decodeMode ?? this.decodeMode,
+      enableLayoutGroupingAndPriceBias:
+          enableLayoutGroupingAndPriceBias ?? this.enableLayoutGroupingAndPriceBias,
+      enableCategoryBiasDecoding:
+          enableCategoryBiasDecoding ?? this.enableCategoryBiasDecoding,
     );
   }
 
@@ -31,13 +41,17 @@ class AppSettings {
       other is AppSettings &&
       (other.yoloConfidence - yoloConfidence).abs() < 1e-6 &&
       (other.charLmAlpha - charLmAlpha).abs() < 1e-6 &&
-      other.decodeMode == decodeMode;
+      other.decodeMode == decodeMode &&
+      other.enableLayoutGroupingAndPriceBias == enableLayoutGroupingAndPriceBias &&
+      other.enableCategoryBiasDecoding == enableCategoryBiasDecoding;
 
   @override
   int get hashCode => Object.hash(
         (yoloConfidence * 100).round(),
         (charLmAlpha * 100).round(),
         decodeMode,
+        enableLayoutGroupingAndPriceBias,
+        enableCategoryBiasDecoding,
       );
 }
 
@@ -262,6 +276,10 @@ class CropResult {
     required this.numericDisagreement,
     required this.translation,
     required this.error,
+    this.layoutRole,
+    this.linkedPrices = const [],
+    this.linkedDish,
+    this.sectionCategory,
   });
 
   final String cropId;
@@ -279,6 +297,10 @@ class CropResult {
   final bool numericDisagreement;
   final CropTranslation? translation;
   final String? error;
+  final String? layoutRole;
+  final List<String> linkedPrices;
+  final String? linkedDish;
+  final String? sectionCategory;
 
   factory CropResult.fromJson(Map<String, dynamic> j) => CropResult(
         cropId: j['crop_id'] as String? ?? '',

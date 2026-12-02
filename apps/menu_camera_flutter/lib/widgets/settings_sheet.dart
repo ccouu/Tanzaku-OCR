@@ -25,6 +25,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late double _conf;
   late double _alpha;
   late String _mode;
+  late bool _enableLayoutPrice;
+  late bool _enableCategoryBias;
 
   @override
   void initState() {
@@ -32,13 +34,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _conf = widget.initial.yoloConfidence;
     _alpha = widget.initial.charLmAlpha;
     _mode = widget.initial.decodeMode;
+    _enableLayoutPrice = widget.initial.enableLayoutGroupingAndPriceBias;
+    _enableCategoryBias = widget.initial.enableCategoryBiasDecoding;
   }
 
   @override
   Widget build(BuildContext context) {
     final isGreedy = _mode == 'greedy';
     return SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -58,6 +62,10 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       _conf = AppSettings.defaults.yoloConfidence;
                       _alpha = AppSettings.defaults.charLmAlpha;
                       _mode = AppSettings.defaults.decodeMode;
+                      _enableLayoutPrice =
+                          AppSettings.defaults.enableLayoutGroupingAndPriceBias;
+                      _enableCategoryBias =
+                          AppSettings.defaults.enableCategoryBiasDecoding;
                     });
                     widget.onReset();
                   },
@@ -121,6 +129,35 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ? null
                   : (v) => setState(() => _alpha = (v * 20).round() / 20.0),
             ),
+            const SizedBox(height: 12),
+            const Divider(),
+            const SizedBox(height: 4),
+            const Text(
+              'Optional Layout & Contextual Decoding',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            SwitchListTile(
+              key: const Key('settings_layout_price_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Level 1 Grouping & Price-Column Bias'),
+              subtitle: const Text(
+                'Links dishes ↔ prices and boosts ¥/円/digits in aligned price columns.',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _enableLayoutPrice,
+              onChanged: (v) => setState(() => _enableLayoutPrice = v),
+            ),
+            SwitchListTile(
+              key: const Key('settings_category_bias_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Category-Biased Decoding & Section Voting'),
+              subtitle: const Text(
+                'Votes 12 menu categories per section and biases uncertain dish names (experimental).',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _enableCategoryBias,
+              onChanged: (v) => setState(() => _enableCategoryBias = v),
+            ),
             const SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
@@ -131,6 +168,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     yoloConfidence: _conf,
                     charLmAlpha: _alpha,
                     decodeMode: _mode,
+                    enableLayoutGroupingAndPriceBias: _enableLayoutPrice,
+                    enableCategoryBiasDecoding: _enableCategoryBias,
                   ));
                   Navigator.of(context).pop();
                 },

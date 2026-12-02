@@ -81,6 +81,56 @@ class CropDetailPopup extends StatelessWidget {
                 style:
                     const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
               ),
+              if (crop.linkedPrices.isNotEmpty ||
+                  crop.linkedDish != null ||
+                  crop.sectionCategory != null) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (crop.linkedPrices.isNotEmpty)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        backgroundColor: Colors.green.shade50,
+                        label: Text(
+                          'Price: ${crop.linkedPrices.join(" / ")}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.green.shade900,
+                          ),
+                        ),
+                      ),
+                    if (crop.linkedDish != null && crop.linkedDish!.isNotEmpty)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        backgroundColor: Colors.indigo.shade50,
+                        label: Text(
+                          'Dish: ${crop.linkedDish}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.indigo.shade900,
+                          ),
+                        ),
+                      ),
+                    if (crop.sectionCategory != null &&
+                        crop.sectionCategory!.isNotEmpty)
+                      Chip(
+                        visualDensity: VisualDensity.compact,
+                        backgroundColor: Colors.orange.shade50,
+                        label: Text(
+                          'Section: ${crop.sectionCategory}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.orange.shade900,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               if (crop.numericDisagreement) ...[
                 const SizedBox(height: 6),
                 Container(

@@ -161,4 +161,151 @@ void main() {
     expect(dets.length, 1);
     expect(dets.first.classId, 0);
   });
+
+  test('decodePPv6ProbMap splits horizontal 20px (40%) + 10px (60%) mixed-font box cleanly', () {
+    const sz = 256;
+    final prob = Float32List(sz * sz);
+    // Left 40% (80px): 20px tall
+    for (var y = 100; y < 120; y++) {
+      for (var x = 30; x < 110; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+    }
+    // Weak bridge / valley (4px): above thresh=0.20, below valleyThresh=0.45
+    for (var y = 105; y < 115; y++) {
+      for (var x = 110; x < 114; x++) {
+        prob[y * sz + x] = 0.25;
+      }
+    }
+    // Right 60% (120px): 10px tall
+    for (var y = 105; y < 115; y++) {
+      for (var x = 114; x < 234; x++) {
+        prob[y * sz + x] = 0.86;
+      }
+    }
+
+    const meta = PPv6DetMeta(
+      srcWidth: 256,
+      srcHeight: 256,
+      newWidth: 256,
+      newHeight: 256,
+      canvasSize: sz,
+    );
+    final splitDets = decodePPv6ProbMap(prob, meta, splitFontSizeJump: true)
+      ..sort((a, b) => a.xywhrSrc[0].compareTo(b.xywhrSrc[0]));
+    expect(splitDets.length, 2);
+    expect(splitDets[0].classId, 0);
+    expect(splitDets[1].classId, 0);
+    expect(splitDets[0].xywhrSrc[3], inInclusiveRange(18.0, 26.0));
+    expect(splitDets[1].xywhrSrc[3], inInclusiveRange(10.0, 15.0));
+
+    final unsplitDets = decodePPv6ProbMap(prob, meta, splitFontSizeJump: false);
+    expect(unsplitDets.length, 1);
+  });
+
+  test('decodePPv6ProbMap splits vertical (ori=1) mixed-font box top/bottom', () {
+    const sz = 256;
+    final prob = Float32List(sz * sz);
+    // Top 40% (80px): 22px wide
+    for (var y = 30; y < 110; y++) {
+      for (var x = 100; x < 122; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+    }
+    // Weak bridge / valley (4px)
+    for (var y = 110; y < 114; y++) {
+      for (var x = 106; x < 116; x++) {
+        prob[y * sz + x] = 0.25;
+      }
+    }
+    // Bottom 60% (120px): 10px wide
+    for (var y = 114; y < 234; y++) {
+      for (var x = 106; x < 116; x++) {
+        prob[y * sz + x] = 0.86;
+      }
+    }
+
+    const meta = PPv6DetMeta(
+      srcWidth: 256,
+      srcHeight: 256,
+      newWidth: 256,
+      newHeight: 256,
+      canvasSize: sz,
+    );
+    final dets = decodePPv6ProbMap(prob, meta, splitFontSizeJump: true)
+      ..sort((a, b) => a.xywhrSrc[1].compareTo(b.xywhrSrc[1]));
+    expect(dets.length, 2);
+    expect(dets[0].classId, 1);
+    expect(dets[1].classId, 1);
+    expect(dets[0].xywhrSrc[2], inInclusiveRange(20.0, 28.0));
+    expect(dets[1].xywhrSrc[2], inInclusiveRange(10.0, 15.0));
+  });
+
+  test('decodePPv6ProbMap does not false-split uniform box with small kana/dash dip', () {
+    const sz = 256;
+    final prob = Float32List(sz * sz);
+    for (var y = 100; y < 120; y++) {
+      for (var x = 30; x < 110; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+      for (var x = 126; x < 206; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+    }
+    // Brief 6px-tall dash / small kana dip in middle
+    for (var y = 107; y < 113; y++) {
+      for (var x = 110; x < 126; x++) {
+        prob[y * sz + x] = 0.85;
+      }
+    }
+
+    final dets = decodePPv6ProbMap(
+      prob,
+      const PPv6DetMeta(
+        srcWidth: 256,
+        srcHeight: 256,
+        newWidth: 256,
+        newHeight: 256,
+        canvasSize: sz,
+      ),
+      splitFontSizeJump: true,
+    );
+    expect(dets.length, 1);
+  });
+
+  test('decodePPv6ProbMap does not false-split very short mixed-font box', () {
+    const sz = 256;
+    final prob = Float32List(sz * sz);
+    // Left: 20px tall, only 18px wide (< 1.8 * 20)
+    for (var y = 100; y < 120; y++) {
+      for (var x = 80; x < 98; x++) {
+        prob[y * sz + x] = 0.88;
+      }
+    }
+    // Gap
+    for (var y = 105; y < 115; y++) {
+      for (var x = 98; x < 102; x++) {
+        prob[y * sz + x] = 0.25;
+      }
+    }
+    // Right: 10px tall, 18px wide
+    for (var y = 105; y < 115; y++) {
+      for (var x = 102; x < 120; x++) {
+        prob[y * sz + x] = 0.86;
+      }
+    }
+
+    final dets = decodePPv6ProbMap(
+      prob,
+      const PPv6DetMeta(
+        srcWidth: 256,
+        srcHeight: 256,
+        newWidth: 256,
+        newHeight: 256,
+        canvasSize: sz,
+      ),
+      splitFontSizeJump: true,
+    );
+    expect(dets.length, 1);
+  });
 }
