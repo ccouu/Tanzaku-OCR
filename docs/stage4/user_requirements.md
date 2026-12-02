@@ -6,7 +6,7 @@ Date:2026-11-23. **Implementation authorized:** shared Flutter UI, working Windo
 
 Point the camera at a Japanese menu, press a shutter button, and process the captured whole menu. Show detected text-line boxes on the resulting still image; tap one to read Japanese and English. Measure whole-page latency rather than only a selected crop.
 
-Foundation: **Flutter UI + Core ML inference on iPhone15**, Japanese-to-English and on-device. Windows runs the same Flutter interaction with a local Python reference backend; desktop speed is not iPhone speed. Pin exact iOS/Xcode versions during compatibility checks. Android comes later. Use the [core experiment Step1000 RAW2105 candidate](../stage3_recognition/preferred_checkpoint.md); it is not production-promoted.
+Foundation: **Flutter UI + Core ML inference on iPhone15**, Japanese-to-English and on-device. Windows runs the same Flutter interaction with a local Python reference backend; desktop speed is not iPhone speed. Pin exact iOS/Xcode versions during compatibility checks. Android comes later. Use the active model resolved via `src/recognition/current_model.json` (see [L2_v01–L2_v09 lineage record](../stage3_recognition/l2_v01_v09_dataset_training_summary.md)).
 
 ## Main screen and interaction
 

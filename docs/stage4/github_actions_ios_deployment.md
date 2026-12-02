@@ -1,5 +1,12 @@
 # Stage 4 GitHub Actions macOS Core ML Parity & iOS IPA Deployment Guide
 
+## Next Deployment Checklist Notes (2026-12-01)
+
+Before triggering the next iOS IPA build, apply these three items (full details in [implementation_plan.md](implementation_plan.md) and [native_tensor_integration_runbook.md](native_tensor_integration_runbook.md)):
+1. **Crop tolerance ([ppv6_postprocess.dart](../../apps/menu_camera_flutter/lib/pipeline/ppv6_postprocess.dart)):** Keep detector score thresholds (`thresh = 0.20`, `boxThresh = 0.45`) unchanged, while allowing much longer and thinner crop ratios (relax/remove lines 549–552 `shortSide < 24.0 && longSide / shortSide > 9.5` and lower `minShortPx = 16.0`).
+2. **Batched crop inference ([ios_coreml_backend.dart](../../apps/menu_camera_flutter/lib/services/ios_coreml_backend.dart), [Stage4CoreMLInference.swift](../../apps/menu_camera_flutter/ios/Runner/Stage4CoreMLInference.swift)):** Cache `CGImage` per capture in Swift, batch all crop polygons in one `MethodChannel` call, and use Core ML `predictions(fromBatch:)` (plus optional dynamic-batch `RecognizerFeatureExtractor_fp32` bucket batching).
+3. **Camera auto-focus & macro ([Stage4NativeCamera.swift](../../apps/menu_camera_flutter/ios/Runner/Stage4NativeCamera.swift)):** Prefer `.builtInTripleCamera` → `.builtInDualWideCamera` → `.builtInWideAngleCamera`, configure `.continuousAutoFocus` + `autoFocusRangeRestriction = .near` + `.continuousAutoExposure`, and add tap-to-focus.
+
 ## Current functional-build update — 2026-11-23
 
 The unsigned compile-only iOS build passed. Actual Mac Core ML runtime parity in run 45235938635 passed FP32; FP16 failed strict logit and long-line parity, so the first functional IPA ships FP32 models with matching filenames and runtime metadata. FP32 parity remains mandatory before packaging; FP16 runs only as an explicitly unshipped diagnostic. Asset delivery uses owner-approved unpublished draft releases; only the functional job has contents-write permission for draft visibility, and checkout does not persist credentials. No release is published. Earlier investigation notes below are historical, including claims that native implementation/publication remained unfinished. On-device behavior and speed still require physical iPhone testing.

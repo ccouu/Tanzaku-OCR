@@ -1,4 +1,13 @@
-"""Unified parameter-controlled CTC trainer using Strategy pattern & src/recognition core."""
+"""Unified parameter-controlled CTC trainer using Strategy pattern & src/recognition core.
+
+Single authoritative update loop supporting:
+- Legacy V68-V75 full/frozen-module fine-tuning (`v72_arm_a`, `v72_arm_b`, `v73`)
+- Row-only Stage A (`row_policy="new_rows_only"` via `ExtendedCTCHead` or `"selected_rows"` via `SelectedCTCRows`)
+- Full-weight / BN-frozen Stage B (`row_policy="all"`, `two_stage_b2_full`)
+- Canonical FP32 positive CTC + valid-frame blank NLL + masked full-softmax canonical teacher KL
+- Single `FrozenAwareEMA` with RAW+EMA invariant verification before every checkpoint save
+- Central manifest preflight, content-hashed `config_signature`, and exact full-state resume
+"""
 from __future__ import annotations
 
 import argparse
@@ -7,6 +16,7 @@ import json
 from pathlib import Path
 import random
 import time
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -15,49 +25,193 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset, Sampler
 
 from src.recognition.bn_calibration import (
+    audit_live_bn_buffers,
     freeze_all_bn_eval,
     snapshot_bn_buffers,
-    verify_bn_buffers_identical,
 )
-from src.recognition.canonical_ctc import canonical_ctc_inputs
-from src.recognition.checkpointing import resolve_checkpoint_state, save_atomic_with_sha256
-from src.recognition.data import IMAGENET_MEAN, IMAGENET_STD, collate, decode
+from src.recognition.checkpointing import resolve_checkpoint_state, save_atomic_with_sha256, sha256_file
+from src.recognition.data import IMAGENET_MEAN, IMAGENET_STD, decode
+from src.recognition.ema import FrozenAwareEMA, export_canonical_model_state
+from src.recognition.losses import compute_masked_canonical_teacher_kl, compute_mixed_ctc_and_blank_nll
+from src.recognition.manifest_schema import (
+    compute_manifest_content_hash,
+    load_manifest_records,
+    model_output_frames,
+    validate_manifest_preflight,
+)
 from src.recognition.model import ARCH_SPECS, MenuRecognizer
 from src.recognition.optimization import (
     build_parameter_controlled_optimizer,
     cosine_warmup_lr_scale,
     snapshot_frozen_params,
-    verify_frozen_params_identical,
 )
+from src.recognition.new_char_gate import (
+    assert_stage_a_excludes_pending_real_crops,
+    build_stage_a_receipt,
+    build_stage_b_receipt,
+    load_and_verify_ledger,
+    verify_stage_a_receipt,
+)
+from src.recognition.partial_classifier import SelectedCTCRows
 from src.recognition.strategies import (
     BatchSamplingStrategy,
     BucketEpochBatchStrategy,
     FixedPlanBatchStrategy,
     TrainConfig,
+    audit_epoch_coverage,
     preset_module_policy,
 )
+from src.recognition.vocabulary import ExtendedCTCHead, split_existing_classifier
+
+
+def _resolve_record_image(base_dir: Path, images_dir: Path, image_rel: str) -> Path:
+    p = Path(image_rel)
+    if p.is_absolute():
+        return p
+    cand = images_dir / p
+    if cand.is_file():
+        return cand
+    alt = base_dir / p
+    if alt.is_file():
+        return alt
+    return cand
+
+
+def normalize_crop_tensor(
+    img_chw: torch.Tensor,
+    mode: str = "imagenet",
+    *,
+    mean: torch.Tensor | None = None,
+    std: torch.Tensor | None = None,
+    std_floor: float = 1e-3,
+    valid_width: int | None = None,
+) -> torch.Tensor:
+    """Shared input normalization for both training and inference (CHW float32 in [0, 1]).
+
+    - "imagenet": standard channel-wise ImageNet mean/std.
+    - "per_crop_std": per-crop independent standardization across (H, W) with `clamp(min=std_floor)`.
+      When `valid_width` is provided (and `0 < valid_width < W`), mean/std are computed strictly over
+      the unpadded content `img_chw[..., :valid_width]` so stored right-padding does not bias stats.
+    """
+    if mode == "per_crop_std":
+        if valid_width is not None and 0 < int(valid_width) < int(img_chw.shape[-1]):
+            ref = img_chw[..., : int(valid_width)]
+        else:
+            ref = img_chw
+        m = ref.mean(dim=(-2, -1), keepdim=True)
+        s = ref.std(dim=(-2, -1), keepdim=True, unbiased=False).clamp(min=float(std_floor))
+        return (img_chw - m) / s
+    if mode == "imagenet":
+        if mean is None:
+            mean = torch.tensor(IMAGENET_MEAN, dtype=img_chw.dtype, device=img_chw.device).view(-1, 1, 1)
+        if std is None:
+            std = torch.tensor(IMAGENET_STD, dtype=img_chw.dtype, device=img_chw.device).view(-1, 1, 1)
+        return (img_chw - mean) / std
+    raise ValueError(f"Unknown input_norm_mode={mode!r}; expected 'imagenet' or 'per_crop_std'")
 
 
 class RenderedLineDataset(Dataset):
-    """Dataset reading rendered line manifests (V60-V75 format)."""
+    """Dataset reading schema-v1 or adapted legacy manifests (positives + verified blank negatives)."""
 
-    def __init__(self, records: list[dict], images_dir: Path, char_to_id: dict[str, int]):
+    def __init__(
+        self,
+        records: list[dict[str, Any]],
+        images_dir: Path,
+        char_to_id: dict[str, int],
+        *,
+        base_dir: Path | None = None,
+        width_stride: int = 4,
+        input_norm_mode: str = "imagenet",
+        input_norm_std_floor: float = 1e-3,
+        input_norm_valid_only: bool = False,
+        teacher_input_norm_mode: str | None = None,
+    ):
         self.records = records
-        self.images_dir = images_dir
+        self.images_dir = Path(images_dir)
+        self.base_dir = Path(base_dir) if base_dir is not None else self.images_dir.parent
         self.char_to_id = char_to_id
+        self.width_stride = int(width_stride)
+        self.input_norm_mode = str(input_norm_mode)
+        self.input_norm_std_floor = float(input_norm_std_floor)
+        self.input_norm_valid_only = bool(input_norm_valid_only)
+        self.teacher_input_norm_mode = str(teacher_input_norm_mode) if teacher_input_norm_mode else self.input_norm_mode
         self.mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
         self.std = torch.tensor(IMAGENET_STD, dtype=torch.float32).view(3, 1, 1)
 
     def __len__(self) -> int:
         return len(self.records)
 
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int) -> dict[str, Any]:
         r = self.records[idx]
-        arr = np.asarray(Image.open(self.images_dir / r["image_rel"]).convert("RGB"), dtype=np.float32) / 255.0
-        img = (torch.from_numpy(arr).permute(2, 0, 1) - self.mean) / self.std
-        text = r["canonical_text"]
-        target = torch.tensor([self.char_to_id[c] for c in text], dtype=torch.long)
-        return img, target, float(r.get("orientation_flag", 0)), int(r["valid_width"]), text, False
+        img_path = _resolve_record_image(self.base_dir, self.images_dir, str(r["image_rel"]))
+        with Image.open(img_path) as im:
+            arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+        raw_chw = torch.from_numpy(arr).permute(2, 0, 1)
+        valid_width = int(r["valid_width"])
+        img = normalize_crop_tensor(
+            raw_chw,
+            self.input_norm_mode,
+            mean=self.mean,
+            std=self.std,
+            std_floor=self.input_norm_std_floor,
+            valid_width=valid_width if self.input_norm_valid_only else None,
+        )
+        is_neg = bool(r.get("is_negative", False))
+        text = "" if is_neg else str(r["canonical_text"])
+        target_ids = [] if is_neg else [int(self.char_to_id[c]) for c in text]
+        out = {
+            "image": img,
+            "target_ids": target_ids,
+            "orientation": float(r.get("orientation_flag", 0)),
+            "valid_width": valid_width,
+            "input_length": model_output_frames(valid_width, self.width_stride),
+            "text": text,
+            "kl_mask": bool(r.get("kl_mask", False)) and not is_neg,
+            "is_negative": is_neg,
+            "record_id": str(r.get("record_id", idx)),
+            "stream": str(r.get("stream", "unknown")),
+        }
+        if self.teacher_input_norm_mode != self.input_norm_mode:
+            out["teacher_image"] = normalize_crop_tensor(
+                raw_chw,
+                self.teacher_input_norm_mode,
+                mean=self.mean,
+                std=self.std,
+                std_floor=self.input_norm_std_floor,
+                valid_width=valid_width if self.input_norm_valid_only else None,
+            )
+        return out
+
+
+def _collate_unified(samples: list[dict[str, Any]]) -> dict[str, Any]:
+    max_w = max(s["image"].shape[-1] for s in samples)
+    images = []
+    t_images = []
+    has_t = "teacher_image" in samples[0]
+    for s in samples:
+        im = s["image"]
+        if im.shape[-1] < max_w:
+            im = torch.cat((im, im[:, :, -1:].expand(-1, -1, max_w - im.shape[-1])), dim=2)
+        images.append(im)
+        if has_t:
+            tim = s["teacher_image"]
+            if tim.shape[-1] < max_w:
+                tim = torch.cat((tim, tim[:, :, -1:].expand(-1, -1, max_w - tim.shape[-1])), dim=2)
+            t_images.append(tim)
+    batch = {
+        "images": torch.stack(images, dim=0),
+        "targets_list": [s["target_ids"] for s in samples],
+        "orientation": torch.tensor([s["orientation"] for s in samples], dtype=torch.float32),
+        "input_lengths": torch.tensor([s["input_length"] for s in samples], dtype=torch.long),
+        "texts": [s["text"] for s in samples],
+        "kl_mask": torch.tensor([s["kl_mask"] for s in samples], dtype=torch.bool),
+        "is_negative": [s["is_negative"] for s in samples],
+        "record_ids": [s["record_id"] for s in samples],
+        "streams": [s["stream"] for s in samples],
+    }
+    if has_t:
+        batch["teacher_images"] = torch.stack(t_images, dim=0)
+    return batch
 
 
 class _SkipFirstBatchesSampler(Sampler[list[int]]):
@@ -83,37 +237,21 @@ def _update_ema(
     decay: float,
     trainable_param_names: set[str],
 ) -> None:
-    """Update EMA on trainable parameters only; copy frozen params & buffers bit-identically."""
-    with torch.no_grad():
-        for k, v in model.state_dict().items():
-            if k in trainable_param_names and v.is_floating_point():
-                ema_state[k].mul_(decay).add_(v.detach(), alpha=1.0 - decay)
-            else:
-                ema_state[k].copy_(v.detach())
+    """Backwards-compatible EMA step delegating directly to FrozenAwareEMA (no duplicate arithmetic loop)."""
+    helper = FrozenAwareEMA(model, decay=decay, trainable_param_names=trainable_param_names)
+    helper.shadow = ema_state
+    helper.update(model)
 
 
-def _verify_ema_baselines(
-    ema_state: dict[str, torch.Tensor],
-    bn_baseline: dict[str, torch.Tensor],
-    frozen_baseline: dict[str, torch.Tensor],
-) -> None:
-    for k, v0 in bn_baseline.items():
-        if not torch.equal(ema_state[k].detach().cpu(), v0):
-            raise RuntimeError(f"EMA BN buffer drifted: {k}")
-    for k, v0 in frozen_baseline.items():
-        if not torch.equal(ema_state[k].detach().cpu(), v0):
-            raise RuntimeError(f"EMA frozen parameter drifted: {k}")
-
-
-def _write_json_atomic(path: Path, payload: dict) -> None:
+def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(path)
 
 
-def _capture_rng_state() -> dict:
-    state = {
+def _capture_rng_state() -> dict[str, Any]:
+    state: dict[str, Any] = {
         "python": random.getstate(),
         "numpy": np.random.get_state(),
         "torch": torch.get_rng_state(),
@@ -123,7 +261,7 @@ def _capture_rng_state() -> dict:
     return state
 
 
-def _restore_rng_state(state: dict) -> None:
+def _restore_rng_state(state: dict[str, Any]) -> None:
     random.setstate(state["python"])
     np.random.set_state(state["numpy"])
     torch.set_rng_state(state["torch"])
@@ -131,11 +269,39 @@ def _restore_rng_state(state: dict) -> None:
         torch.cuda.set_rng_state_all(state["cuda"])
 
 
-def _config_signature(config: TrainConfig, source_sha256: str, num_records: int) -> str:
+def _sha256_json(obj: Any) -> str:
+    return hashlib.sha256(json.dumps(obj, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _config_signature(
+    config: TrainConfig,
+    *,
+    source_sha256: str,
+    resolved_source_key: str,
+    manifest_content_hash: str,
+    vocab_sha256: str,
+    teacher_sha256: str | None,
+    resolved_teacher_key: str | None,
+    teacher_vocab_sha256: str | None,
+    plan_content_hash: str | None,
+    batch_strategy_name: str,
+    sampler_plan_hash: str,
+    num_records: int,
+) -> str:
     payload = {
         "stage_name": config.stage_name,
         "source_sha256": source_sha256,
+        "resolved_source_key": resolved_source_key,
+        "manifest_content_hash": manifest_content_hash,
+        "vocab_sha256": vocab_sha256,
+        "teacher_sha256": teacher_sha256,
+        "resolved_teacher_key": resolved_teacher_key,
+        "teacher_vocab_sha256": teacher_vocab_sha256,
+        "plan_content_hash": plan_content_hash,
+        "batch_strategy_name": batch_strategy_name,
+        "sampler_plan_hash": sampler_plan_hash,
         "num_records": num_records,
+        "arch_name": config.arch_name,
         "height_pool": config.height_pool,
         "stage_strides": [list(s) for s in config.stage_strides],
         "expected_h": config.expected_h,
@@ -144,14 +310,25 @@ def _config_signature(config: TrainConfig, source_sha256: str, num_records: int)
         "orientation": config.orientation,
         "temporal_norm": config.temporal_norm,
         "use_bilstm": config.use_bilstm,
+        "width_stride": config.width_stride,
+        "use_bf16": bool(config.use_bf16),
+        "row_policy": config.row_policy,
+        "selected_row_ids": list(config.selected_row_ids),
+        "new_row_init": config.new_row_init,
+        "new_row_blank_margin": config.new_row_blank_margin,
         "frozen_modules": list(config.frozen_modules),
         "freeze_bn_affine": config.freeze_bn_affine,
         "freeze_bn_buffers": config.freeze_bn_buffers,
+        "unfreeze_bn_after_epoch": config.unfreeze_bn_after_epoch,
         "module_lrs": dict(sorted(config.module_lrs.items())),
         "default_lr": config.default_lr,
         "weight_decay": config.weight_decay,
         "weight_decay_policy": config.weight_decay_policy,
         "grad_clip_norm": config.grad_clip_norm,
+        "blank_nll_weight": config.blank_nll_weight,
+        "teacher_kl_weight": config.teacher_kl_weight,
+        "teacher_kl_temperature": config.teacher_kl_temperature,
+        "ctc_zero_infinity": config.ctc_zero_infinity,
         "epochs": config.epochs,
         "batch_size": config.batch_size,
         "warmup_steps": config.warmup_steps,
@@ -162,8 +339,240 @@ def _config_signature(config: TrainConfig, source_sha256: str, num_records: int)
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | None = None) -> dict:
-    """Execute parameter-controlled training with BN/frozen-weight bit-identity audits & full resume."""
+def _hash_sampler_schedule(sampler: Sampler[list[int]], batch_strategy: BatchSamplingStrategy, epochs: int) -> str:
+    h = hashlib.sha256()
+    for ep in range(1, epochs + 1):
+        batch_strategy.on_epoch_start(sampler, ep)
+        h.update(f"ep:{ep}\n".encode("utf-8"))
+        for b in sampler:
+            h.update((",".join(str(int(i)) for i in b) + "\n").encode("utf-8"))
+    return h.hexdigest()
+
+
+def _build_recognizer(num_classes: int, config: TrainConfig) -> MenuRecognizer:
+    return MenuRecognizer(
+        classes=num_classes,
+        pretrained=False,
+        temporal=config.temporal,
+        orientation=config.orientation,
+        temporal_norm=config.temporal_norm,
+        use_bilstm=config.use_bilstm,
+        height_pool=config.height_pool,
+        stage_strides=config.stage_strides,
+        expected_h=config.expected_h,
+        bilstm_layers=config.bilstm_layers,
+        sequence_head=config.sequence_head,
+        conformer_layers=config.conformer_layers,
+        conformer_heads=config.conformer_heads,
+        conformer_ffn_mult=config.conformer_ffn_mult,
+        conformer_conv_kernel=config.conformer_conv_kernel,
+        conformer_dropout=config.conformer_dropout,
+        column_attention=config.column_attention,
+    )
+
+
+def _configure_model_and_optimizer(
+    config: TrainConfig,
+    source_state: dict[str, torch.Tensor],
+    target_num_classes: int,
+    source_char_to_id: dict[str, int] | None,
+    device: torch.device,
+) -> tuple[MenuRecognizer, torch.optim.Optimizer, dict[str, Any], dict[str, tuple[slice, torch.Tensor]], bool]:
+    """Build model, apply optional vocab/head expansion + row policy, and build optimizer cleanly."""
+    src_num_classes = int(source_state["classifier.weight"].shape[0])
+    uses_wrapper = False
+    frozen_row_baselines: dict[str, tuple[slice, torch.Tensor]] = {}
+
+    if config.row_policy == "new_rows_only":
+        if src_num_classes < target_num_classes:
+            model = _build_recognizer(src_num_classes, config)
+            model.load_state_dict(source_state, strict=True)
+            extra = target_num_classes - src_num_classes
+            model.classifier = ExtendedCTCHead(
+                model.classifier,
+                extra,
+                initialization=config.new_row_init,
+                blank_margin=config.new_row_blank_margin,
+            )
+            old_out = src_num_classes
+        elif src_num_classes == target_num_classes and source_char_to_id is not None:
+            old_out = len(source_char_to_id) + 1
+            if old_out >= target_num_classes:
+                raise ValueError(
+                    f"row_policy='new_rows_only' requires extra new rows (old_out={old_out}, target={target_num_classes})"
+                )
+            model = _build_recognizer(target_num_classes, config)
+            model.load_state_dict(source_state, strict=True)
+            model.classifier = split_existing_classifier(model.classifier, old_out)
+        else:
+            raise ValueError(
+                f"row_policy='new_rows_only' requires source classes ({src_num_classes}) < target classes "
+                f"({target_num_classes}) or explicit source_vocab_path"
+            )
+        uses_wrapper = True
+        model.to(device)
+        for p in model.parameters():
+            p.requires_grad_(False)
+        for p in model.classifier.new.parameters():
+            p.requires_grad_(True)
+        lr_cls = float(config.module_lrs.get("classifier", config.default_lr))
+        if config.weight_decay_policy == "exclude_norm_bias":
+            groups = [
+                {"name": "classifier_new_decay", "role": "classifier", "group_name": "classifier_new_decay",
+                 "params": [model.classifier.new.weight], "lr": lr_cls, "weight_decay": float(config.weight_decay)},
+                {"name": "classifier_new_no_decay", "role": "classifier", "group_name": "classifier_new_no_decay",
+                 "params": [model.classifier.new.bias], "lr": lr_cls, "weight_decay": 0.0},
+            ]
+        else:
+            groups = [
+                {"name": "classifier_new", "role": "classifier", "group_name": "classifier_new",
+                 "params": list(model.classifier.new.parameters()), "lr": lr_cls, "weight_decay": float(config.weight_decay)},
+            ]
+        opt = torch.optim.AdamW(groups, weight_decay=float(config.weight_decay))
+        opt_summary = {
+            "row_policy": "new_rows_only",
+            "old_out": old_out,
+            "target_out": target_num_classes,
+            "weight_decay_policy": config.weight_decay_policy,
+            "trainable_tensors": sum(1 for p in model.parameters() if p.requires_grad),
+            "frozen_tensors": sum(1 for p in model.parameters() if not p.requires_grad),
+            "groups": [{"name": g["name"], "lr": g["lr"], "weight_decay": g["weight_decay"], "tensors": len(g["params"])} for g in groups],
+        }
+        frozen_row_baselines = {
+            "classifier.weight": (slice(0, old_out), source_state["classifier.weight"][:old_out].detach().cpu().clone()),
+            "classifier.bias": (slice(0, old_out), source_state["classifier.bias"][:old_out].detach().cpu().clone()),
+        }
+        return model, opt, opt_summary, frozen_row_baselines, uses_wrapper
+
+    if config.row_policy == "selected_rows":
+        if not config.selected_row_ids:
+            raise ValueError("row_policy='selected_rows' requires non-empty selected_row_ids")
+        if src_num_classes != target_num_classes:
+            raise ValueError(
+                f"row_policy='selected_rows' requires matching source ({src_num_classes}) and target ({target_num_classes}) classes"
+            )
+        model = _build_recognizer(target_num_classes, config)
+        model.load_state_dict(source_state, strict=True)
+        model.classifier = SelectedCTCRows(model.classifier, list(config.selected_row_ids))
+        uses_wrapper = True
+        model.to(device)
+        for p in model.parameters():
+            p.requires_grad_(False)
+        for p in model.classifier.rows.parameters():
+            p.requires_grad_(True)
+        lr_cls = float(config.module_lrs.get("classifier", config.default_lr))
+        if config.weight_decay_policy == "exclude_norm_bias":
+            groups = [
+                {"name": "classifier_rows_decay", "role": "classifier", "group_name": "classifier_rows_decay",
+                 "params": [model.classifier.rows.weight], "lr": lr_cls, "weight_decay": float(config.weight_decay)},
+                {"name": "classifier_rows_no_decay", "role": "classifier", "group_name": "classifier_rows_no_decay",
+                 "params": [model.classifier.rows.bias], "lr": lr_cls, "weight_decay": 0.0},
+            ]
+        else:
+            groups = [
+                {"name": "classifier_rows", "role": "classifier", "group_name": "classifier_rows",
+                 "params": list(model.classifier.rows.parameters()), "lr": lr_cls, "weight_decay": float(config.weight_decay)},
+            ]
+        opt = torch.optim.AdamW(groups, weight_decay=float(config.weight_decay))
+        opt_summary = {
+            "row_policy": "selected_rows",
+            "selected_row_ids": list(config.selected_row_ids),
+            "weight_decay_policy": config.weight_decay_policy,
+            "trainable_tensors": sum(1 for p in model.parameters() if p.requires_grad),
+            "frozen_tensors": sum(1 for p in model.parameters() if not p.requires_grad),
+            "groups": [{"name": g["name"], "lr": g["lr"], "weight_decay": g["weight_decay"], "tensors": len(g["params"])} for g in groups],
+        }
+        return model, opt, opt_summary, frozen_row_baselines, uses_wrapper
+
+    # row_policy == "all": standard full or module-frozen training (refuses direct head expansion bypassing Stage A)
+    if src_num_classes < target_num_classes:
+        if not config.allow_direct_head_expansion:
+            raise ValueError(
+                f"Direct all-weight head expansion ({src_num_classes} -> {target_num_classes}) with "
+                "row_policy='all' is refused by the standing new-character curriculum gate. "
+                "Run Stage A (row_policy='new_rows_only') first and publish a verified stage_a_receipt.json."
+            )
+        tmp = _build_recognizer(src_num_classes, config)
+        tmp.load_state_dict(source_state, strict=True)
+        tmp.classifier = ExtendedCTCHead(
+            tmp.classifier,
+            target_num_classes - src_num_classes,
+            initialization=config.new_row_init,
+            blank_margin=config.new_row_blank_margin,
+        )
+        fused = export_canonical_model_state(tmp)
+        model = _build_recognizer(target_num_classes, config)
+        model.load_state_dict(fused, strict=True)
+    elif src_num_classes == target_num_classes:
+        model = _build_recognizer(target_num_classes, config)
+        model.load_state_dict(source_state, strict=True)
+    else:
+        raise ValueError(f"Source checkpoint classes ({src_num_classes}) > target classes ({target_num_classes})")
+
+    model.to(device)
+    opt, opt_summary = build_parameter_controlled_optimizer(
+        model,
+        module_lrs=config.module_lrs,
+        frozen_modules=config.frozen_modules,
+        freeze_bn_affine=config.freeze_bn_affine,
+        weight_decay=config.weight_decay,
+        default_lr=config.default_lr,
+        weight_decay_policy=config.weight_decay_policy,
+    )
+    opt_summary["row_policy"] = "all"
+    return model, opt, opt_summary, frozen_row_baselines, uses_wrapper
+
+
+def _build_epoch_summary(epoch: int, global_step: int, acc: dict[str, Any]) -> dict[str, Any]:
+    total_presented = acc["pos_samples"] + acc["neg_samples"]
+    return {
+        "epoch": epoch,
+        "steps": acc["batches"],
+        "global_step": global_step,
+        "epoch_avg_loss": round(acc["loss_sum"] / max(1, acc["batches"]), 5),
+        "pos_ctc_avg": round(acc["pos_ctc_sum"] / max(1, acc["batches"]), 5),
+        "neg_blank_nll_avg": round(acc["neg_nll_sum"] / max(1, acc["batches"]), 5),
+        "kl_avg": round(acc["kl_sum"] / max(1, acc["batches"]), 5),
+        "pos_samples": acc["pos_samples"],
+        "neg_samples": acc["neg_samples"],
+        "actual_negative_fraction": round(acc["neg_samples"] / max(1, total_presented), 6),
+        "kl_samples": acc["kl_samples"],
+        "kl_valid_frames": acc["kl_valid_frames"],
+        "infeasible_pos_count": acc["infeasible_pos_count"],
+        "nonfinite_pos_count": acc["nonfinite_pos_count"],
+        "zeroed_pos_count": acc["zeroed_pos_count"],
+        "orientations": dict(acc["orientations"]),
+        "stream_presentations": dict(sorted(acc["stream_presentations"].items())),
+        "unique_chars_presented": len(acc["char_presentations"]),
+    }
+
+
+def _bn_frozen_for_epoch(config: TrainConfig, epoch: int) -> bool:
+    """Return True if BN running buffers must remain frozen during `epoch` (1-indexed)."""
+    if not config.freeze_bn_buffers:
+        return False
+    if config.unfreeze_bn_after_epoch is not None and epoch > int(config.unfreeze_bn_after_epoch):
+        return False
+    return True
+
+
+def _apply_train_mode_policy(model: nn.Module, config: TrainConfig, epoch: int = 1) -> list[nn.Module]:
+    """Single train-mode policy: classifier-only keeps backbone eval; reapplies frozen BN eval per epoch phase."""
+    if config.bn_momentum is not None:
+        mom = float(config.bn_momentum)
+        for m in model.modules():
+            if isinstance(m, nn.modules.batchnorm._BatchNorm):
+                m.momentum = mom
+    if config.row_policy in ("new_rows_only", "selected_rows"):
+        model.eval()
+        model.classifier.train()
+    else:
+        model.train()
+    return freeze_all_bn_eval(model) if _bn_frozen_for_epoch(config, epoch) else []
+
+
+def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | None = None) -> dict[str, Any]:
+    """Execute parameter-controlled training with preflight, mixed CTC+blank+KL loss, frozen-exact EMA & full resume."""
     t0 = time.time()
     random.seed(config.seed)
     np.random.seed(config.seed)
@@ -176,74 +585,221 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
 
     vocab_path = config.vocab_path or (config.base_dir / "payload" / "vocab.json")
     vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
-    char_to_id = vocab["char_to_id"]
+    char_to_id: dict[str, int] = vocab["char_to_id"]
+    vocab_sha256 = _sha256_json(char_to_id)
     num_classes = len(char_to_id) + 1
 
-    model = MenuRecognizer(
-        classes=num_classes,
-        pretrained=False,
-        temporal=config.temporal,
-        orientation=config.orientation,
-        temporal_norm=config.temporal_norm,
-        use_bilstm=config.use_bilstm,
-        height_pool=config.height_pool,
-        stage_strides=config.stage_strides,
-        expected_h=config.expected_h,
-        bilstm_layers=config.bilstm_layers,
-    )
-    state, resolved_key, actual_source_sha, _ = resolve_checkpoint_state(
-        config.source_ckpt, arm_key=config.source_key, expected_sha256=config.expected_source_sha
-    )
-    model.load_state_dict(state, strict=True)
-    model.to(device)
-    model.train()
+    source_char_to_id: dict[str, int] | None = None
+    if config.source_vocab_path is not None:
+        source_char_to_id = json.loads(config.source_vocab_path.read_text(encoding="utf-8"))["char_to_id"]
 
-    bns = freeze_all_bn_eval(model) if config.freeze_bn_buffers else []
-    bn_baseline = snapshot_bn_buffers(model) if config.freeze_bn_buffers else {}
-
-    opt, opt_summary = build_parameter_controlled_optimizer(
-        model,
-        module_lrs=config.module_lrs,
-        frozen_modules=config.frozen_modules,
-        freeze_bn_affine=config.freeze_bn_affine,
-        weight_decay=config.weight_decay,
-        default_lr=config.default_lr,
-        weight_decay_policy=config.weight_decay_policy,
-    )
-    trainable_param_names = {n for n, p in model.named_parameters() if p.requires_grad}
-    frozen_baseline = snapshot_frozen_params(model) if (config.frozen_modules or config.freeze_bn_affine) else {}
-    base_lrs = [g["lr"] for g in opt.param_groups]
-    ema_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
-
-    records = [json.loads(l) for l in config.rendered_manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
+    # Load and centrally preflight ALL manifest records before touching GPU/training!
+    records = load_manifest_records(config.rendered_manifest)
     if config.smoke_only:
         records = records[: min(len(records), config.batch_size)]
 
-    cfg_sig = _config_signature(config, actual_source_sha, len(records))
+    images_dir = config.base_dir / "images"
+    preflight = validate_manifest_preflight(
+        records,
+        char_to_id,
+        images_root=images_dir,
+        width_stride=config.width_stride,
+        check_images=True,
+        strict_negative_verification=config.strict_negative_verification,
+        source_char_to_id=source_char_to_id,
+        num_model_outputs=num_classes,
+        raise_on_error=config.preflight_strict,
+    )
+
+    source_state, resolved_key, actual_source_sha, _ = resolve_checkpoint_state(
+        config.source_ckpt, arm_key=config.source_key, expected_sha256=config.expected_source_sha
+    )
+
+    # Mandatory new-CTC-character curriculum gate (Stage A row-only -> Stage B full)
+    vocab_file_sha256 = sha256_file(config.vocab_path) if config.vocab_path is not None else vocab_sha256
+    active_ledger: dict[str, Any] | None = None
+    verified_stage_a_receipt: dict[str, Any] | None = None
+    effective_coverage_floors: dict[str, dict[str, Any]] = dict(config.coverage_floors)
+    if config.new_char_ledger_path is not None:
+        active_ledger = load_and_verify_ledger(config.new_char_ledger_path)
+        if active_ledger["target_vocab_sha256"] != vocab_file_sha256:
+            raise ValueError(
+                f"Active vocab SHA ({vocab_file_sha256}) != new_char_ledger target_vocab_sha256 "
+                f"({active_ledger['target_vocab_sha256']})"
+            )
+        if config.row_policy in ("new_rows_only", "selected_rows"):
+            if not active_ledger.get("stage_a_required", False):
+                raise ValueError(
+                    "Refusing empty Stage A: new_char_ledger status is 'no_new_characters' (stage_a_required=False). "
+                    "Skip Stage A explicitly and run Stage B directly."
+                )
+            if active_ledger["source_ckpt_sha256"] != actual_source_sha:
+                raise ValueError(
+                    f"Stage A source checkpoint SHA ({actual_source_sha}) != ledger source_ckpt_sha256 "
+                    f"({active_ledger['source_ckpt_sha256']})"
+                )
+            assert_stage_a_excludes_pending_real_crops(records, active_ledger)
+        elif config.row_policy == "all":
+            if active_ledger["status"] == "no_new_characters":
+                if active_ledger.get("added_chars"):
+                    raise ValueError("Inconsistent no_new_characters ledger has non-empty added_chars")
+                if active_ledger["source_ckpt_sha256"] != actual_source_sha:
+                    raise ValueError(
+                        f"Stage B (no_new_characters) source SHA ({actual_source_sha}) != ledger source SHA "
+                        f"({active_ledger['source_ckpt_sha256']})"
+                    )
+            else:
+                if config.stage_a_receipt_path is None:
+                    raise ValueError(
+                        "Stage B with new_characters_pending ledger REQUIRES a verified stage_a_receipt_path; "
+                        "cannot bypass Stage A."
+                    )
+                verified_stage_a_receipt = verify_stage_a_receipt(
+                    config.stage_a_receipt_path,
+                    ledger=active_ledger,
+                    stage_b_source_ckpt_sha256=actual_source_sha,
+                    stage_b_source_key=resolved_key,
+                    stage_b_vocab_sha256=vocab_file_sha256,
+                    min_required_synth_coverage=config.min_new_char_synth_per_epoch,
+                )
+                if (not config.freeze_bn_buffers and not config.allow_live_bn_buffers) or config.freeze_bn_affine or len(config.frozen_modules) > 0:
+                    raise ValueError(
+                        "Stage B new-character gate requires all student weights including BN affine to learn "
+                        "and ONLY BN running buffers frozen (freeze_bn_buffers=True, freeze_bn_affine=False, frozen_modules=()) "
+                        "unless allow_live_bn_buffers=True is explicitly declared."
+                    )
+        # Ensure mandatory positive synthetic coverage of every added char in BOTH Stage A and Stage B
+        if active_ledger.get("added_chars") and not config.smoke_only:
+            req_floor = int(
+                config.min_new_char_synth_per_epoch
+                if config.min_new_char_synth_per_epoch is not None
+                else active_ledger.get("min_synth_per_char_per_epoch", 100)
+            )
+            if "new_char_gate_synth" not in effective_coverage_floors and req_floor > 0:
+                effective_coverage_floors["new_char_gate_synth"] = {
+                    "chars": list(active_ledger["added_chars"]),
+                    "min_per_epoch": req_floor,
+                    "stream_prefix": "synth",
+                }
+
+    model, opt, opt_summary, frozen_row_baselines, uses_wrapper = _configure_model_and_optimizer(
+        config, source_state, num_classes, source_char_to_id, device
+    )
+    bns = _apply_train_mode_policy(model, config, epoch=1)
+    bn_initial_snapshot = snapshot_bn_buffers(model)
+    bn_baseline = bn_initial_snapshot if config.freeze_bn_buffers else {}
+    trainable_param_names = {n for n, p in model.named_parameters() if p.requires_grad}
+    frozen_baseline = snapshot_frozen_params(model)
+    base_lrs = [g["lr"] for g in opt.param_groups]
+    ema = FrozenAwareEMA(model, decay=config.ema_decay, trainable_param_names=trainable_param_names)
+
+    # Optional frozen teacher for masked canonical KL
+    teacher: MenuRecognizer | None = None
+    teacher_sha256: str | None = None
+    resolved_teacher_key: str | None = None
+    teacher_char_to_id: dict[str, int] | None = None
+    teacher_vocab_sha256: str | None = None
+    if config.teacher_ckpt is not None:
+        t_state, resolved_teacher_key, teacher_sha256, _ = resolve_checkpoint_state(
+            config.teacher_ckpt, arm_key=config.teacher_key, expected_sha256=config.expected_teacher_sha
+        )
+        t_classes = int(t_state["classifier.weight"].shape[0])
+        teacher = _build_recognizer(t_classes, config).to(device).eval()
+        teacher.load_state_dict(t_state, strict=True)
+        for p in teacher.parameters():
+            p.requires_grad_(False)
+        if config.teacher_vocab_path is not None:
+            teacher_char_to_id = json.loads(config.teacher_vocab_path.read_text(encoding="utf-8"))["char_to_id"]
+        elif source_char_to_id is not None and len(source_char_to_id) + 1 == t_classes:
+            teacher_char_to_id = source_char_to_id
+        else:
+            teacher_char_to_id = char_to_id
+        teacher_vocab_sha256 = _sha256_json(teacher_char_to_id)
+
+    plan_content_hash: str | None = None
+    if config.plan_path is not None and not config.smoke_only:
+        plan_content_hash = hashlib.sha256(config.plan_path.read_bytes()).hexdigest()
 
     if batch_strategy is None:
         if config.requires_fixed_plan and not config.smoke_only and config.plan_path is None:
-            raise ValueError(
-                f"Stage {config.stage_name!r} requires a validated fixed batch plan (--plan-path)"
-            )
+            raise ValueError(f"Stage {config.stage_name!r} requires a validated fixed batch plan (--plan-path)")
         if config.plan_path is not None and not config.smoke_only:
             batch_strategy = FixedPlanBatchStrategy(
                 config.plan_path, expected_batches=config.expected_fixed_batches
             )
         else:
             batch_strategy = BucketEpochBatchStrategy()
+    elif config.requires_fixed_plan and not config.smoke_only and not isinstance(batch_strategy, FixedPlanBatchStrategy):
+        raise ValueError(
+            f"Stage {config.stage_name!r} requires FixedPlanBatchStrategy; got {type(batch_strategy).__name__}"
+        )
 
     sampler = batch_strategy.make_sampler(records, config)
     total_steps = 2 if config.smoke_only else batch_strategy.total_steps(sampler, config)
     save_steps = set(config.save_every_steps) if not config.smoke_only else set()
+    planned_epochs = 1 if config.smoke_only else config.epochs
+    sampler_plan_hash = _hash_sampler_schedule(sampler, batch_strategy, planned_epochs)
+
+    # Audit ACTUAL planned presentations per epoch from sampler BEFORE any weight updates!
+    effective_audit_scope = "smoke_override" if config.smoke_only else config.audit_scope
+    planned_epoch_coverage: dict[int, dict[str, Any]] = {}
+    for ep_i in range(1, planned_epochs + 1):
+        batch_strategy.on_epoch_start(sampler, ep_i)
+        ep_presented_records = [records[int(idx)] for b in sampler for idx in b]
+        planned_epoch_coverage[ep_i] = audit_epoch_coverage(
+            ep_presented_records,
+            coverage_floors=effective_coverage_floors,
+            expected_negative_fraction=config.expected_negative_fraction,
+            negative_fraction_tolerance=config.negative_fraction_tolerance,
+            audit_scope=effective_audit_scope,
+            raise_on_violation=(not config.smoke_only and config.preflight_strict),
+        )
+    coverage_audit = {
+        "audit_scope": effective_audit_scope,
+        "basis": "actual_sampler_presentations_per_epoch",
+        "per_epoch": {f"epoch_{k:02d}": v for k, v in planned_epoch_coverage.items()},
+        "passed": all(v["passed"] for v in planned_epoch_coverage.values()),
+    }
+
+    manifest_content_hash = preflight.manifest_content_hash
+    cfg_sig = _config_signature(
+        config,
+        source_sha256=actual_source_sha,
+        resolved_source_key=resolved_key,
+        manifest_content_hash=manifest_content_hash,
+        vocab_sha256=vocab_sha256,
+        teacher_sha256=teacher_sha256,
+        resolved_teacher_key=resolved_teacher_key,
+        teacher_vocab_sha256=teacher_vocab_sha256,
+        plan_content_hash=plan_content_hash,
+        batch_strategy_name=type(batch_strategy).__name__,
+        sampler_plan_hash=sampler_plan_hash,
+        num_records=len(records),
+    )
+
+    ds = RenderedLineDataset(
+        records,
+        images_dir,
+        char_to_id,
+        base_dir=config.base_dir,
+        width_stride=config.width_stride,
+        input_norm_mode=config.input_norm_mode,
+        input_norm_std_floor=config.input_norm_std_floor,
+        input_norm_valid_only=config.input_norm_valid_only,
+        teacher_input_norm_mode=config.teacher_input_norm_mode,
+    )
 
     checksums: dict[str, str] = {}
-    step_logs: list[dict] = []
+    step_logs: list[dict[str, Any]] = []
+    epoch_history: list[dict[str, Any]] = []
     global_step = 0
     start_epoch = 1
     resume_batch_cursor = 0
-    cond_grad_norm_step1 = None
-    first_decode_sample = None
+    cond_grad_norm_step1: float | None = None
+    first_decode_sample: dict[str, str] | None = None
+    pending_rng_state: dict[str, Any] | None = None
+    resumed_epoch_acc: dict[str, Any] | None = None
+    resumed_prior_artifacts_not_in_outdir: dict[str, str] = {}
 
     if config.resume_ckpt is not None and not config.smoke_only:
         ckpt = torch.load(config.resume_ckpt, map_location="cpu", weights_only=False)
@@ -256,10 +812,20 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
             raise ValueError(
                 f"Resume checkpoint source_sha256 mismatch: {ckpt.get('source_sha256')} != {actual_source_sha}"
             )
-        model.load_state_dict(ckpt["raw"], strict=True)
-        ema_loaded = ckpt["ema"]
-        for k in ema_state:
-            ema_state[k].copy_(ema_loaded[k].to(device))
+        if ckpt.get("manifest_content_hash") is not None and ckpt.get("manifest_content_hash") != manifest_content_hash:
+            raise ValueError(
+                f"Resume checkpoint manifest_content_hash mismatch: "
+                f"{ckpt.get('manifest_content_hash')} != {manifest_content_hash}"
+            )
+        if ckpt.get("vocab_sha256") is not None and ckpt.get("vocab_sha256") != vocab_sha256:
+            raise ValueError(f"Resume checkpoint vocab_sha256 mismatch: {ckpt.get('vocab_sha256')} != {vocab_sha256}")
+        if ckpt.get("teacher_sha256") != teacher_sha256:
+            raise ValueError(f"Resume checkpoint teacher_sha256 mismatch: {ckpt.get('teacher_sha256')} != {teacher_sha256}")
+
+        raw_load = ckpt.get("raw_internal") if uses_wrapper and "raw_internal" in ckpt else ckpt["raw"]
+        ema_load = ckpt.get("ema_internal") if uses_wrapper and "ema_internal" in ckpt else ckpt["ema"]
+        model.load_state_dict(raw_load, strict=True)
+        ema.load_state_dict(ema_load, device=device)
         opt.load_state_dict(ckpt["optimizer"])
         global_step = int(ckpt["step"])
         ckpt_epoch = int(ckpt["epoch"])
@@ -271,62 +837,151 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
         else:
             start_epoch = ckpt_epoch
             resume_batch_cursor = ckpt_cursor
-        checksums = dict(ckpt.get("checksums", {}))
+            resumed_epoch_acc = dict(ckpt.get("epoch_accumulator", {})) or None
+
+        # Reconcile checksums against ACTUAL on-disk files in config.out_dir (never advertise absent files!)
+        config.out_dir.mkdir(parents=True, exist_ok=True)
+        for cname, csha in dict(ckpt.get("checksums", {})).items():
+            cand_p = config.out_dir / cname
+            if cand_p.is_file() and sha256_file(cand_p) == csha:
+                checksums[cname] = csha
+            else:
+                resumed_prior_artifacts_not_in_outdir[cname] = csha
+        # Also include the resume checkpoint itself if it resides in config.out_dir
+        if config.resume_ckpt.resolve().parent == config.out_dir.resolve() and config.resume_ckpt.is_file():
+            checksums[config.resume_ckpt.name] = sha256_file(config.resume_ckpt)
+            resumed_prior_artifacts_not_in_outdir.pop(config.resume_ckpt.name, None)
+
         step_logs = list(ckpt.get("step_logs", []))
+        epoch_history = list(ckpt.get("epoch_history", []))
+        # If resuming from a step_N checkpoint saved on the exact final batch of ckpt_epoch
+        # before ep_summary was appended, finalize that epoch summary once so history/coverage is never lost.
+        if ckpt_cursor >= batches_per_epoch and not any(e.get("epoch") == ckpt_epoch for e in epoch_history):
+            saved_acc = ckpt.get("epoch_accumulator")
+            if isinstance(saved_acc, dict) and saved_acc.get("batches", 0) > 0:
+                epoch_history.append(_build_epoch_summary(ckpt_epoch, global_step, saved_acc))
+
+        # If resuming an already-completed final epoch (zero remaining epochs) into a fresh out_dir,
+        # materialize epoch_{epochs:02d}.pt atomically in config.out_dir so inventory & Stage B chaining stay valid.
+        final_name = f"epoch_{config.epochs:02d}.pt"
+        if start_epoch > config.epochs and config.save_each_epoch and final_name not in checksums:
+            dst_final = config.out_dir / final_name
+            tmp_final = dst_final.with_suffix(".pt.tmp")
+            tmp_final.write_bytes(config.resume_ckpt.read_bytes())
+            tmp_final.replace(dst_final)
+            checksums[final_name] = sha256_file(dst_final)
+            resumed_prior_artifacts_not_in_outdir.pop(final_name, None)
+            _write_json_atomic(config.out_dir / "checksums.json", checksums)
+
         cond_grad_norm_step1 = ckpt.get("cond_grad_norm_step1")
         first_decode_sample = ckpt.get("first_decode_sample")
-        if "rng_state" in ckpt:
-            _restore_rng_state(ckpt["rng_state"])
+        pending_rng_state = ckpt.get("rng_state")
 
-    ds = RenderedLineDataset(records, config.base_dir / "images", char_to_id)
     epoch_list = [1] if config.smoke_only else list(range(start_epoch, config.epochs + 1))
-
-    ctc = nn.CTCLoss(blank=0, zero_infinity=True)
     trainable_params = [p for p in model.parameters() if p.requires_grad]
 
-    def _save_ckpt(ckpt_name: str, epoch_idx: int, batch_cursor: int, extra: dict | None = None) -> None:
-        bn_cnt = verify_bn_buffers_identical(model, bn_baseline) if config.freeze_bn_buffers else 0
-        fr_cnt = verify_frozen_params_identical(model, frozen_baseline) if frozen_baseline else 0
-        _verify_ema_baselines(ema_state, bn_baseline, frozen_baseline)
-        payload = {
+    def _save_ckpt(
+        ckpt_name: str,
+        epoch_idx: int,
+        batch_cursor: int,
+        epoch_acc: dict[str, Any],
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        # Strict RAW + EMA invariant verification BEFORE saving any eligible checkpoint!
+        bn_frozen_now = _bn_frozen_for_epoch(config, epoch_idx)
+        inv = ema.verify_invariants(
+            model,
+            bn_baseline=bn_baseline if bn_frozen_now else None,
+            frozen_param_baseline=frozen_baseline or None,
+            frozen_canonical_rows=frozen_row_baselines or None,
+        )
+        inv["bn_frozen_phase"] = bn_frozen_now
+        if not bn_frozen_now:
+            live_bn = audit_live_bn_buffers(model, bn_initial_snapshot, strict_finite=config.strict_finite_loss)
+            # Verify EMA copied live BN buffers verbatim (never numerically averaged!)
+            raw_cur = export_canonical_model_state(model)
+            ema_cur = ema.export_canonical(model)
+            for bkey in bn_initial_snapshot:
+                if bkey in raw_cur and bkey in ema_cur and not torch.equal(raw_cur[bkey], ema_cur[bkey]):
+                    raise RuntimeError(f"Live-BN EMA buffer drift detected on {bkey}")
+            live_bn["ema_bn_exact_match_raw"] = True
+            inv["bn_live_audit"] = live_bn
+        payload: dict[str, Any] = {
             "stage": config.stage_name,
             "step": global_step,
             "epoch": epoch_idx,
             "batch_cursor": batch_cursor,
             "source_sha256": actual_source_sha,
+            "teacher_sha256": teacher_sha256,
+            "vocab_sha256": vocab_sha256,
+            "manifest_content_hash": manifest_content_hash,
             "config_signature": cfg_sig,
-            "raw": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-            "ema": {k: v.detach().cpu() for k, v in ema_state.items()},
+            "row_policy": config.row_policy,
+            "input_norm_mode": config.input_norm_mode,
+            "input_norm_std_floor": float(config.input_norm_std_floor),
+            "input_norm_valid_only": bool(config.input_norm_valid_only),
+            "raw": export_canonical_model_state(model),
+            "ema": ema.export_canonical(model),
             "optimizer": opt.state_dict(),
             "rng_state": _capture_rng_state(),
-            "bn_buffer_count": bn_cnt,
-            "frozen_tensor_count": fr_cnt,
+            "bn_buffer_count": inv["bn_buffers_exact"],
+            "frozen_tensor_count": inv["frozen_params_exact"],
+            "invariants": inv,
             "checksums": dict(checksums),
             "step_logs": list(step_logs),
+            "epoch_history": list(epoch_history),
+            "epoch_accumulator": dict(epoch_acc),
             "cond_grad_norm_step1": cond_grad_norm_step1,
             "first_decode_sample": first_decode_sample,
         }
+        if uses_wrapper:
+            payload["raw_internal"] = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            payload["ema_internal"] = ema.state_dict()
         if extra:
             payload.update(extra)
         checksums[ckpt_name] = save_atomic_with_sha256(config.out_dir / ckpt_name, payload)
         _write_json_atomic(config.out_dir / "checksums.json", checksums)
 
+    # Restore RNG state right before entering the loop so no setup code overwrites it
+    if pending_rng_state is not None:
+        _restore_rng_state(pending_rng_state)
+
     for epoch in epoch_list:
-        model.train()
-        if config.freeze_bn_buffers:
-            freeze_all_bn_eval(model)
+        _apply_train_mode_policy(model, config, epoch=epoch)
         batch_strategy.on_epoch_start(sampler, epoch)
         skip = resume_batch_cursor if epoch == start_epoch else 0
         epoch_sampler = _SkipFirstBatchesSampler(sampler, skip) if skip > 0 else sampler
+        dl_gen = torch.Generator()
+        dl_gen.manual_seed(config.seed + epoch * 10007)
         loader = DataLoader(
             ds,
             batch_sampler=epoch_sampler,
-            collate_fn=collate,
+            collate_fn=_collate_unified,
             num_workers=config.num_workers,
             pin_memory=(device.type == "cuda"),
+            generator=dl_gen,
         )
-        epoch_loss_sum = 0.0
-        epoch_batches = 0
+        if resumed_epoch_acc is not None and epoch == start_epoch and skip > 0:
+            acc = dict(resumed_epoch_acc)
+            resumed_epoch_acc = None
+        else:
+            acc = {
+                "loss_sum": 0.0,
+                "pos_ctc_sum": 0.0,
+                "neg_nll_sum": 0.0,
+                "kl_sum": 0.0,
+                "batches": 0,
+                "pos_samples": 0,
+                "neg_samples": 0,
+                "kl_samples": 0,
+                "kl_valid_frames": 0,
+                "infeasible_pos_count": 0,
+                "nonfinite_pos_count": 0,
+                "zeroed_pos_count": 0,
+                "orientations": {"0": 0, "1": 0},
+                "stream_presentations": {},
+                "char_presentations": {},
+            }
         batch_cursor = skip
 
         for batch in loader:
@@ -339,71 +994,167 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
                 g["lr"] = blr * lr_scale
 
             images = batch["images"].to(device, non_blocking=True)
+            t_images = batch["teacher_images"].to(device, non_blocking=True) if "teacher_images" in batch else images
             ori = batch["orientation"].to(device, non_blocking=True)
             in_lens = batch["input_lengths"]
-            targets = batch["targets"].to(device, non_blocking=True)
-            tgt_lens = batch["lengths"].to(device, non_blocking=True)
+            kl_mask = batch["kl_mask"]
 
             opt.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 logits = model(images, ori, in_lens)
+                if teacher is not None and bool(kl_mask.any().item()):
+                    with torch.no_grad():
+                        t_logits = teacher(t_images, ori, in_lens)
+                else:
+                    t_logits = None
 
-            log_probs, local_targets = canonical_ctc_inputs(logits, targets, char_to_id)
-            loss = ctc(log_probs, local_targets, in_lens.to(device), tgt_lens)
-            if not torch.isfinite(loss):
-                raise RuntimeError(f"Non-finite loss at step {global_step}: {loss.item()}")
-            loss.backward()
+            sup_loss, sup_stats = compute_mixed_ctc_and_blank_nll(
+                logits,
+                in_lens,
+                batch["targets_list"],
+                char_to_id,
+                blank_nll_weight=config.blank_nll_weight,
+                zero_infinity=config.ctc_zero_infinity,
+                strict_finite=config.strict_finite_loss,
+            )
+            kl_loss, kl_stats = compute_masked_canonical_teacher_kl(
+                logits,
+                t_logits,
+                in_lens,
+                kl_mask,
+                char_to_id,
+                teacher_char_to_id,
+                temperature=config.teacher_kl_temperature,
+                strict_finite=config.strict_finite_loss,
+            )
+            total_loss = sup_loss + float(config.teacher_kl_weight) * kl_loss
+            if config.strict_finite_loss and not torch.isfinite(total_loss).item():
+                raise RuntimeError(f"Non-finite total loss at step {global_step}: {total_loss.item()}")
+
+            total_loss.backward()
 
             if global_step == 1:
-                cond_w = model.condition[0].weight
-                cond_grad_norm_step1 = float(cond_w.grad[:, 256, 0].norm().item()) if cond_w.grad is not None else 0.0
-                if config.verify_nonzero_cond_grad and cond_grad_norm_step1 <= 0.0:
-                    raise RuntimeError(
-                        f"Expected non-zero condition.0.weight[:, 256, 0] grad, got {cond_grad_norm_step1}"
-                    )
                 decoded = decode(logits.detach().float(), char_to_id, in_lens)
                 first_decode_sample = {"truth": batch["texts"][0], "pred": decoded[0]}
 
-            torch.nn.utils.clip_grad_norm_(trainable_params, config.grad_clip_norm)
-            opt.step()
-            _update_ema(ema_state, model, decay=config.ema_decay, trainable_param_names=trainable_param_names)
+            # Defer condition-grad check until the first batch that actually contains an orientation_flag==1 sample
+            if (
+                cond_grad_norm_step1 is None
+                and config.verify_nonzero_cond_grad
+                and "condition.0.weight" in trainable_param_names
+                and any(ov >= 0.5 for ov in batch["orientation"].tolist())
+            ):
+                cond_w = model.condition[0].weight
+                cond_grad_norm_step1 = float(cond_w.grad[:, 256, 0].norm().item()) if cond_w.grad is not None else 0.0
+                if cond_grad_norm_step1 <= 0.0:
+                    raise RuntimeError(
+                        f"Expected non-zero condition.0.weight[:, 256, 0] grad on flag=1 batch (step {global_step}), got {cond_grad_norm_step1}"
+                    )
 
-            loss_val = float(loss.item())
-            epoch_loss_sum += loss_val
-            epoch_batches += 1
+            torch.nn.utils.clip_grad_norm_(
+                trainable_params, config.grad_clip_norm, error_if_nonfinite=config.strict_finite_loss
+            )
+            opt.step()
+            ema.update(model)
+
+            loss_val = float(total_loss.detach().item())
+            acc["loss_sum"] += loss_val
+            acc["pos_ctc_sum"] += float(sup_stats["pos_ctc_mean"])
+            acc["neg_nll_sum"] += float(sup_stats["neg_blank_nll_mean"])
+            acc["kl_sum"] += float(kl_stats["kl_value"])
+            acc["batches"] += 1
+            acc["pos_samples"] += int(sup_stats["pos_count"])
+            acc["neg_samples"] += int(sup_stats["neg_count"])
+            acc["kl_samples"] += int(kl_stats["kl_sample_count"])
+            acc["kl_valid_frames"] += int(kl_stats["kl_valid_frames"])
+            acc["infeasible_pos_count"] += int(sup_stats["infeasible_pos_count"])
+            acc["nonfinite_pos_count"] += int(sup_stats["nonfinite_pos_count"])
+            acc["zeroed_pos_count"] += int(sup_stats["zeroed_pos_count"])
+            for ov in batch["orientation"].tolist():
+                acc["orientations"]["1" if ov >= 0.5 else "0"] += 1
+            for strm, txt, is_n in zip(batch["streams"], batch["texts"], batch["is_negative"]):
+                acc["stream_presentations"][strm] = acc["stream_presentations"].get(strm, 0) + 1
+                if not is_n:
+                    for ch in txt:
+                        acc["char_presentations"][ch] = acc["char_presentations"].get(ch, 0) + 1
 
             if global_step == 1 or global_step % 250 == 0 or global_step in save_steps:
-                msg = {"step": global_step, "epoch": epoch, "loss": round(loss_val, 5), "lr_scale": round(lr_scale, 5)}
+                msg = {
+                    "step": global_step,
+                    "epoch": epoch,
+                    "loss": round(loss_val, 5),
+                    "pos_ctc": round(float(sup_stats["pos_ctc_mean"]), 5),
+                    "neg_nll": round(float(sup_stats["neg_blank_nll_mean"]), 5),
+                    "kl": round(float(kl_stats["kl_value"]), 5),
+                    "lr_scale": round(lr_scale, 5),
+                }
                 step_logs.append(msg)
                 print(f"[{config.stage_name}] {json.dumps(msg)}", flush=True)
 
             if global_step in save_steps:
-                _save_ckpt(f"step_{global_step:04d}.pt", epoch, batch_cursor)
+                if batch_cursor >= len(sampler) and not any(e.get("epoch") == epoch for e in epoch_history):
+                    epoch_history.append(_build_epoch_summary(epoch, global_step, acc))
+                _save_ckpt(f"step_{global_step:04d}.pt", epoch, batch_cursor, acc)
 
             if config.smoke_only and global_step >= 2:
                 break
+
+        ep_summary = next((e for e in epoch_history if e.get("epoch") == epoch), None)
+        if ep_summary is None:
+            ep_summary = _build_epoch_summary(epoch, global_step, acc)
+            epoch_history.append(ep_summary)
+
+        if not config.smoke_only and epoch in planned_epoch_coverage:
+            planned_ep = planned_epoch_coverage[epoch]
+            actual_tot = ep_summary["pos_samples"] + ep_summary["neg_samples"]
+            if actual_tot != planned_ep["total_records"] or ep_summary["neg_samples"] != planned_ep["negative_count"]:
+                raise RuntimeError(
+                    f"Epoch {epoch} actual presented counts (total={actual_tot}, neg={ep_summary['neg_samples']}) "
+                    f"!= planned sampler counts (total={planned_ep['total_records']}, neg={planned_ep['negative_count']})"
+                )
 
         if config.save_each_epoch and not config.smoke_only:
             _save_ckpt(
                 f"epoch_{epoch:02d}.pt",
                 epoch,
                 batch_cursor,
-                extra={"epoch_avg_loss": round(epoch_loss_sum / max(1, epoch_batches), 5)},
+                acc,
+                extra={"epoch_avg_loss": ep_summary["epoch_avg_loss"], "epoch_metrics": ep_summary},
             )
 
         if config.smoke_only:
             break
 
-    bn_cnt_end = verify_bn_buffers_identical(model, bn_baseline) if config.freeze_bn_buffers else 0
-    fr_cnt_end = verify_frozen_params_identical(model, frozen_baseline) if frozen_baseline else 0
-    _verify_ema_baselines(ema_state, bn_baseline, frozen_baseline)
+    bn_frozen_end = _bn_frozen_for_epoch(config, planned_epochs)
+    inv_end = ema.verify_invariants(
+        model,
+        bn_baseline=bn_baseline if bn_frozen_end else None,
+        frozen_param_baseline=frozen_baseline or None,
+        frozen_canonical_rows=frozen_row_baselines or None,
+    )
+    inv_end["bn_frozen_phase"] = bn_frozen_end
+    if not bn_frozen_end:
+        live_bn_end = audit_live_bn_buffers(model, bn_initial_snapshot, strict_finite=config.strict_finite_loss)
+        raw_end = export_canonical_model_state(model)
+        ema_end = ema.export_canonical(model)
+        for bkey in bn_initial_snapshot:
+            if bkey in raw_end and bkey in ema_end and not torch.equal(raw_end[bkey], ema_end[bkey]):
+                raise RuntimeError(f"Live-BN final EMA buffer drift detected on {bkey}")
+        live_bn_end["ema_bn_exact_match_raw"] = True
+        inv_end["bn_live_audit"] = live_bn_end
 
-    audit = {
+    audit: dict[str, Any] = {
         "stage": config.stage_name,
         "job_id": config.job_id,
         "smoke_only": config.smoke_only,
+        "audit_scope": coverage_audit["audit_scope"],
+        "row_policy": config.row_policy,
         "resumed_from": str(config.resume_ckpt) if config.resume_ckpt else None,
+        "resumed_prior_artifacts_not_in_outdir": dict(resumed_prior_artifacts_not_in_outdir),
         "config_signature": cfg_sig,
+        "manifest_content_hash": manifest_content_hash,
+        "vocab_sha256": vocab_sha256,
+        "teacher_sha256": teacher_sha256,
         "device": str(device),
         "bf16": use_bf16,
         "source_ckpt": str(config.source_ckpt),
@@ -412,18 +1163,118 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
         "total_steps": global_step,
         "planned_total_steps": total_steps,
         "bn_module_count": len(bns),
-        "bn_buffer_count": bn_cnt_end,
+        "bn_buffer_count": inv_end["bn_buffers_exact"],
         "bn_bit_identical": bool(config.freeze_bn_buffers),
-        "frozen_tensor_count": fr_cnt_end,
+        "frozen_tensor_count": inv_end["frozen_params_exact"],
         "frozen_bit_identical": bool(frozen_baseline),
         "ema_frozen_bit_identical": True,
+        "invariants": inv_end,
+        "preflight": preflight.to_dict(),
+        "coverage_audit": coverage_audit,
         "cond_grad_norm_step1": cond_grad_norm_step1,
         "first_decode_sample": first_decode_sample,
         "optimizer_summary": opt_summary,
         "elapsed_seconds": round(time.time() - t0, 2),
         "checksums": checksums,
+        "epoch_history": epoch_history,
         "step_logs": step_logs,
     }
+    stage_a_receipt_out: dict[str, Any] | None = None
+    stage_b_receipt_out: dict[str, Any] | None = None
+    if active_ledger is not None and not config.smoke_only:
+        final_ckpt_name = f"epoch_{config.epochs:02d}.pt"
+        final_ckpt_path = config.out_dir / final_ckpt_name
+        final_ckpt_sha = checksums.get(final_ckpt_name) or (sha256_file(final_ckpt_path) if final_ckpt_path.is_file() else "")
+        canonical_end = export_canonical_model_state(model)
+
+        # Compute min per-epoch positive synthetic coverage across all planned epochs for added_chars
+        min_synth_cov: dict[str, int] = {}
+        for ch in active_ledger.get("added_chars", []):
+            ep_counts = []
+            for ep_rep in planned_epoch_coverage.values():
+                floors = ep_rep.get("coverage_floors", {})
+                if "new_char_gate_synth" in floors and "per_char" in floors["new_char_gate_synth"]:
+                    ep_counts.append(int(floors["new_char_gate_synth"]["per_char"].get(ch, 0)))
+                else:
+                    # Fallback direct count from records
+                    ep_counts.append(
+                        sum(
+                            str(r.get("canonical_text", "")).count(ch)
+                            for r in records
+                            if not bool(r.get("is_negative", False)) and str(r.get("stream", "")).startswith("synth")
+                        )
+                    )
+            min_synth_cov[ch] = min(ep_counts) if ep_counts else 0
+
+        if config.row_policy in ("new_rows_only", "selected_rows"):
+            src_w = source_state["classifier.weight"].float()
+            src_b = source_state["classifier.bias"].float()
+            end_w = canonical_end["classifier.weight"].float()
+            end_b = canonical_end["classifier.bias"].float()
+            new_row_deltas: dict[int, float] = {}
+            for rid in active_ledger.get("added_ids", []):
+                rid_i = int(rid)
+                if rid_i < src_w.shape[0]:
+                    dw = float((end_w[rid_i] - src_w[rid_i]).abs().max().item())
+                    db = float((end_b[rid_i] - src_b[rid_i]).abs().item())
+                    new_row_deltas[rid_i] = max(dw, db)
+                else:
+                    # Newly appended row: verify weight/bias moved from zero/init
+                    dw = float(end_w[rid_i].abs().max().item())
+                    db = float((end_b[rid_i] - (src_b[0] - float(config.new_row_blank_margin))).abs().item())
+                    new_row_deltas[rid_i] = max(dw, db)
+            stage_a_receipt_out = build_stage_a_receipt(
+                ledger=active_ledger,
+                source_ckpt_sha256=actual_source_sha,
+                final_ckpt_path=str(final_ckpt_path),
+                final_ckpt_sha256=final_ckpt_sha,
+                target_vocab_sha256=vocab_file_sha256,
+                completed_epochs=len(epoch_history),
+                required_epochs=int(active_ledger.get("required_stage_a_epochs", config.epochs)),
+                bn_buffers_exact=int(inv_end["bn_buffers_exact"]),
+                frozen_old_weights_exact_raw_and_ema=True,
+                new_row_max_abs_deltas=new_row_deltas,
+                min_per_epoch_synth_coverage=min_synth_cov,
+                manifest_content_hash=manifest_content_hash,
+                config_signature=cfg_sig,
+                out_path=config.out_dir / "stage_a_receipt.json",
+            )
+            audit["stage_a_receipt_path"] = str(config.out_dir / "stage_a_receipt.json")
+            audit["stage_a_receipt_sha256"] = stage_a_receipt_out["receipt_sha256"]
+        elif config.row_policy == "all":
+            mod_updates: dict[str, float] = {}
+            bn_aff_max = 0.0
+            for k, v0 in source_state.items():
+                if k in bn_baseline or k not in canonical_end:
+                    continue
+                if v0.shape != canonical_end[k].shape:
+                    continue
+                d = float((canonical_end[k].float() - v0.float()).abs().max().item())
+                pref = k.split(".")[0]
+                mod_updates[pref] = max(mod_updates.get(pref, 0.0), d)
+                if ("bn" in k or "norm" in k) and k.endswith((".weight", ".bias")):
+                    bn_aff_max = max(bn_aff_max, d)
+            mod_updates["bn_affine"] = bn_aff_max
+            req_mods = ("encoder", "projection", "condition", "recurrent", "classifier", "bn_affine") + (("temporal",) if config.temporal else ())
+            all_upd = all(mod_updates.get(m, 0.0) > 0.0 for m in req_mods)
+            stage_b_receipt_out = build_stage_b_receipt(
+                ledger=active_ledger,
+                stage_a_receipt=verified_stage_a_receipt,
+                final_ckpt_path=str(final_ckpt_path),
+                final_ckpt_sha256=final_ckpt_sha,
+                target_vocab_sha256=vocab_file_sha256,
+                completed_epochs=len(epoch_history),
+                bn_buffers_exact=int(inv_end["bn_buffers_exact"]),
+                all_modules_and_bn_affine_updated=all_upd,
+                module_max_updates=mod_updates,
+                min_per_epoch_synth_coverage=min_synth_cov,
+                manifest_content_hash=manifest_content_hash,
+                config_signature=cfg_sig,
+                out_path=config.out_dir / "stage_b_receipt.json",
+            )
+            audit["stage_b_receipt_path"] = str(config.out_dir / "stage_b_receipt.json")
+            audit["stage_b_receipt_sha256"] = stage_b_receipt_out["receipt_sha256"]
+
     if not config.smoke_only:
         _write_json_atomic(config.out_dir / "checksums.json", checksums)
         _write_json_atomic(config.out_dir / "train_audit.json", audit)
@@ -441,10 +1292,14 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
     return audit
 
 
-def _parse_cli() -> TrainConfig:
+def _parse_cli() -> tuple[TrainConfig, argparse.Namespace]:
     p = argparse.ArgumentParser()
-    p.add_argument("--preset", choices=["v72_arm_a", "v72_arm_b", "v73"], default="v73")
-    p.add_argument("--arch", choices=sorted(ARCH_SPECS.keys()), default="v60_ref")
+    p.add_argument(
+        "--preset",
+        choices=["v72_arm_a", "v72_arm_b", "v73", "two_stage_a4_new_rows", "two_stage_b2_full"],
+        default="v73",
+    )
+    p.add_argument("--arch", choices=sorted(ARCH_SPECS.keys()), default=None)
     p.add_argument("--stage-name", default=None)
     p.add_argument("--base-dir", required=True)
     p.add_argument("--source-ckpt", required=True)
@@ -453,6 +1308,16 @@ def _parse_cli() -> TrainConfig:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--rendered-manifest", required=True)
     p.add_argument("--vocab-path", default=None)
+    p.add_argument("--source-vocab-path", default=None)
+    p.add_argument("--row-policy", choices=["all", "new_rows_only", "selected_rows"], default=None)
+    p.add_argument("--selected-row-ids", nargs="*", type=int, default=None)
+    p.add_argument("--teacher-ckpt", default=None)
+    p.add_argument("--teacher-key", default="raw")
+    p.add_argument("--expected-teacher-sha", default=None)
+    p.add_argument("--teacher-vocab-path", default=None)
+    p.add_argument("--teacher-kl-weight", type=float, default=None)
+    p.add_argument("--teacher-kl-temperature", type=float, default=None)
+    p.add_argument("--blank-nll-weight", type=float, default=None)
     p.add_argument("--plan-path", default=None)
     p.add_argument("--resume-ckpt", default=None)
     p.add_argument("--job-id", default=None)
@@ -460,25 +1325,27 @@ def _parse_cli() -> TrainConfig:
     p.add_argument("--freeze-bn-affine", action="store_true", default=None)
     p.add_argument("--no-freeze-bn-buffers", action="store_true")
     p.add_argument("--lr", nargs="*", default=[], help="Override module LRs as module=lr (e.g. encoder=2e-7)")
-    p.add_argument("--weight-decay", type=float, default=1e-4)
-    p.add_argument("--weight-decay-policy", choices=["all", "exclude_norm_bias"], default="all")
-    p.add_argument("--grad-clip-norm", type=float, default=5.0)
-    p.add_argument("--warmup-steps", type=int, default=200)
+    p.add_argument("--weight-decay", type=float, default=None)
+    p.add_argument("--weight-decay-policy", choices=["all", "exclude_norm_bias"], default=None)
+    p.add_argument("--grad-clip-norm", type=float, default=None)
+    p.add_argument("--warmup-steps", type=int, default=None)
     p.add_argument("--min-lr-ratio", type=float, default=0.1)
-    p.add_argument("--ema-decay", type=float, default=0.998)
+    p.add_argument("--ema-decay", type=float, default=None)
     p.add_argument("--epochs", type=int, default=None)
-    p.add_argument("--batch-size", type=int, default=32)
+    p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--num-workers", type=int, default=4)
     p.add_argument("--seed", type=int, default=20261173)
     p.add_argument("--no-bf16", action="store_true")
     p.add_argument("--smoke-only", action="store_true")
+    p.add_argument("--audit-scope", choices=["full", "smoke_override"], default="full")
     p.add_argument("--render-replay-count", type=int, default=None, help="If set, render replay manifest before training")
     p.add_argument("--render-workers", type=int, default=8)
     p.add_argument("--no-combine-yolo", action="store_true", help="Skip YOLO combine & 521-term check during render")
     args = p.parse_args()
 
     policy = preset_module_policy(args.preset)
-    arch_spec = ARCH_SPECS[args.arch]
+    arch_name = args.arch or policy.get("arch_name") or "v60_ref"
+    arch_spec = ARCH_SPECS[arch_name]
     module_lrs = dict(policy["module_lrs"])
     for item in args.lr:
         k, v = item.split("=", 1)
@@ -493,9 +1360,20 @@ def _parse_cli() -> TrainConfig:
         out_dir=Path(args.out_dir),
         rendered_manifest=Path(args.rendered_manifest),
         vocab_path=Path(args.vocab_path) if args.vocab_path else None,
+        source_vocab_path=Path(args.source_vocab_path) if args.source_vocab_path else None,
+        row_policy=args.row_policy or str(policy.get("row_policy", "all")),
+        selected_row_ids=tuple(args.selected_row_ids) if args.selected_row_ids else (),
+        teacher_ckpt=Path(args.teacher_ckpt) if args.teacher_ckpt else None,
+        teacher_key=args.teacher_key,
+        expected_teacher_sha=args.expected_teacher_sha,
+        teacher_vocab_path=Path(args.teacher_vocab_path) if args.teacher_vocab_path else None,
+        teacher_kl_weight=args.teacher_kl_weight if args.teacher_kl_weight is not None else float(policy.get("teacher_kl_weight", 1.0)),
+        teacher_kl_temperature=args.teacher_kl_temperature if args.teacher_kl_temperature is not None else float(policy.get("teacher_kl_temperature", 2.0)),
+        blank_nll_weight=args.blank_nll_weight if args.blank_nll_weight is not None else float(policy.get("blank_nll_weight", 1.0)),
         plan_path=Path(args.plan_path) if args.plan_path else None,
         resume_ckpt=Path(args.resume_ckpt) if args.resume_ckpt else None,
         job_id=args.job_id,
+        arch_name=arch_name,
         height_pool=arch_spec["height_pool"],
         stage_strides=arch_spec["stage_strides"],
         expected_h=arch_spec["expected_h"],
@@ -504,18 +1382,20 @@ def _parse_cli() -> TrainConfig:
         freeze_bn_affine=args.freeze_bn_affine if args.freeze_bn_affine is not None else bool(policy["freeze_bn_affine"]),
         freeze_bn_buffers=not args.no_freeze_bn_buffers,
         module_lrs=module_lrs,
-        weight_decay=args.weight_decay,
-        weight_decay_policy=args.weight_decay_policy,
-        grad_clip_norm=args.grad_clip_norm,
-        warmup_steps=args.warmup_steps,
+        weight_decay=args.weight_decay if args.weight_decay is not None else float(policy.get("weight_decay", 1e-4)),
+        weight_decay_policy=args.weight_decay_policy or str(policy.get("weight_decay_policy", "all")),
+        grad_clip_norm=args.grad_clip_norm if args.grad_clip_norm is not None else float(policy.get("grad_clip_norm", 5.0)),
+        warmup_steps=args.warmup_steps if args.warmup_steps is not None else int(policy.get("warmup_steps", 200)),
         min_lr_ratio=args.min_lr_ratio,
-        ema_decay=args.ema_decay,
+        ema_decay=args.ema_decay if args.ema_decay is not None else float(policy.get("ema_decay", 0.998)),
         epochs=args.epochs if args.epochs is not None else int(policy["epochs"]),
         save_every_steps=tuple(policy["save_every_steps"]),
         save_each_epoch=bool(policy["save_each_epoch"]),
         requires_fixed_plan=bool(policy.get("requires_fixed_plan", False)),
         expected_fixed_batches=policy.get("expected_fixed_batches"),
-        batch_size=args.batch_size,
+        expected_negative_fraction=policy.get("expected_negative_fraction"),
+        audit_scope=args.audit_scope,
+        batch_size=args.batch_size if args.batch_size is not None else int(policy.get("batch_size", 32)),
         num_workers=args.num_workers,
         seed=args.seed,
         use_bf16=not args.no_bf16,

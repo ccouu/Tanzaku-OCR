@@ -23,11 +23,50 @@ _PREPARATION_END = re.compile(r"(?:焼き|炭火|直火|塩|醤油|たれ|タレ
 _BOUNDARY = frozenset(" \t\u3000、。！？!?()（）")
 
 
+def _has_exact_word_ending_at(text: str, pos: int, index: LexiconIndex, config: LookupConfig) -> bool:
+    for start in range(max(0, pos - config.max_span_length), pos - 1):
+        node = index.root
+        for idx in range(start, pos):
+            node = node.children.get(text[idx])
+            if node is None:
+                break
+        if node is not None and node.entry_ids:
+            if any(
+                index.tier_allowed(
+                    index.get_entry(i).source_tier,
+                    include_context_phrases=config.include_context_phrases,
+                    include_expanded_culinary=config.include_expanded_culinary,
+                )
+                for i in node.entry_ids
+            ):
+                return True
+    return False
+
+
+def _has_exact_word_starting_at(text: str, pos: int, index: LexiconIndex, config: LookupConfig) -> bool:
+    node = index.root
+    for end in range(pos, min(len(text), pos + config.max_span_length)):
+        node = node.children.get(text[end])
+        if node is None:
+            break
+        if end - pos + 1 >= 2 and node.entry_ids:
+            if any(
+                index.tier_allowed(
+                    index.get_entry(i).source_tier,
+                    include_context_phrases=config.include_context_phrases,
+                    include_expanded_culinary=config.include_expanded_culinary,
+                )
+                for i in node.entry_ids
+            ):
+                return True
+    return False
+
+
 def probable_particles(text: str, index: LexiconIndex, config: LookupConfig) -> tuple[dict, ...]:
     """Return probable one-character particles with canonical offsets/reasons.
 
     An exact multi-character lexical match containing a suspected particle
-    vetoes the rule: e.g. ウニを食べる must not protect the ニ as a particle.
+    vetoes the rule: e.g. ウニを食べる or 幕の内 must not split inside a word.
     It is a conservative fallback and intentionally misses ambiguous contexts.
     """
     found = []
@@ -38,11 +77,18 @@ def probable_particles(text: str, index: LexiconIndex, config: LookupConfig) -> 
         action = bool(_ACTIONS.match(right))
         terminal_de = ch == "で" and (not right or right[0] in _BOUNDARY) and bool(
             _PREPARATION_END.search(text[:pos].rstrip()))
-        if not (action or terminal_de):
+        between_terms = (
+            ch in ("の", "と")
+            and pos >= 2
+            and pos + 2 <= len(text)
+            and _has_exact_word_ending_at(text, pos, index, config)
+            and _has_exact_word_starting_at(text, pos + 1, index, config)
+        )
+        if not (action or terminal_de or between_terms):
             continue
         inside_word = False
         # Independent exact traversal: fuzzy search exhaustion must not decide
-        # whether おでん/うに is considered a word. Respect enabled source tiers.
+        # whether おでん/うに/幕の内 is considered a word. Respect enabled source tiers.
         for start in range(max(0, pos - config.max_span_length + 1), pos + 1):
             node = index.root
             for end in range(start, min(len(text), start + config.max_span_length)):
@@ -63,9 +109,10 @@ def probable_particles(text: str, index: LexiconIndex, config: LookupConfig) -> 
             clause_start = max((text.rfind(c, 0, pos) for c in separators), default=-1) + 1
             next_boundaries = [text.find(c, pos + 1) for c in separators]
             clause_end = min((p for p in next_boundaries if p >= 0), default=len(text))
+            reason = "menu_action_context" if action else ("trailing_preparation_de" if terminal_de else "between_exact_lexicon_terms")
             found.append({"start": pos, "end": pos + 1, "text": ch,
                           "clause_start": clause_start, "clause_end": clause_end,
-                          "reason": "menu_action_context" if action else "trailing_preparation_de"})
+                          "reason": reason})
     return tuple(found)
 
 

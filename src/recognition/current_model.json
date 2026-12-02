@@ -1,39 +1,33 @@
 {
-  "version": "L2_v06",
-  "checkpoint": "checkpoints/l2_v06/epoch_02.pt",
-  "sha256": "d1592d6b29e81476b82235072eb2efd7c84bd4a4ce5bf9f964b6407741948349",
+  "version": "L2_v14",
+  "checkpoint": "checkpoints/l2_v14/epoch_02.pt",
+  "sha256": "abafc02f7210cbc2b82d6f916bccb3c0ac13e0558b52db72694723f1b196b7aa",
   "state_key": "ema",
   "arm": "ema",
   "epoch": 2,
   "architecture": "h4_k41",
-  "vocabulary": "checkpoints/l2_v06/vocab.json",
-  "vocab_sha256": "40d532789de881c88edf12f6ce857120159a85f568325036b5ea89378e6e7bc9",
-  "characters": 1779,
+  "vocabulary": "checkpoints/l2_v14/vocab.json",
+  "vocab_sha256": "1c55b87c1c4465bd09174b138a84ca064992f51aacbdf649425b5cabb2243cb6",
+  "characters": 2326,
   "blank_id": 0,
   "normalization": {
-    "mean": [
-      0.485,
-      0.456,
-      0.406
-    ],
-    "std": [
-      0.229,
-      0.224,
-      0.225
-    ]
+    "mode": "per_crop_std",
+    "std_floor": 0.05,
+    "valid_only": true
   },
   "label_normalization": "Full-width decimal digits to ASCII; pool ASCII/full-width parentheses probability mass before canonical CTC decoding.",
   "inference": {
     "height": 64,
     "channels": "RGB",
     "width_buckets": [
+      64,
       128,
       256,
       384,
       512
     ],
     "padding": "replicated edge",
-    "valid_lengths": "ceil(valid_width/4)",
+    "valid_lengths": "floor(valid_width/4)",
     "blank_logit_penalty": 0,
     "use_bilstm": true,
     "orientation_flag": "0 horizontal;1 vertical rotated CCW",
@@ -46,27 +40,35 @@
   "metrics": {
     "precision": "FP32",
     "decoder": "canonical_greedy",
-    "val10": {
-      "crops": 129,
-      "menus": 10,
-      "cer": 0.057103,
-      "exact": 107
-    },
-    "test5": {
-      "crops": 62,
-      "menus": 5,
-      "cer": 0.07837,
-      "exact": 50,
-      "reused_development_set": true
-    }
+    "long_line_routing": "overlap512 (max_width=512, overlap=100)",
+    "hfr_overall_cer": 0.02677,
+    "hfr_len1_cer": 0.0433,
+    "hfr_len2_cer": 0.0305,
+    "genai_101_130_cer": 0.00927,
+    "genai_101_130_exact": 0.953,
+    "blk25_fpr": 0.0,
+    "bdr_blk200_fpr": 0.08,
+    "prior_rating5_std_4088_cer": 0.1627,
+    "prior_rating5_std_4088_exact": 0.5394,
+    "batch6_3582_heldout_cer": 0.3023,
+    "batch6_rating5_std_975_cer": 0.1557,
+    "combined_13414_heldout_cer": 0.2687,
+    "combined_13414_heldout_exact": 0.405,
+    "combined_13414_le512_cer": 0.2715,
+    "combined_13414_gt512_cer": 0.2469,
+    "combined_rating5_std_5063_cer": 0.1612,
+    "combined_rating5_std_5063_exact": 0.522,
+    "oov76_heldout_cer": 0.4071,
+    "oov76_heldout_recall": 0.2353,
+    "bn_buffers_frozen_identical": 147
   },
   "predecessor": {
-    "version": "V43",
-    "checkpoint": "checkpoints/menu_recognizer_v43.pt",
-    "sha256": "41823c3d508967e50273834fabe2f27a85ea88137b7df3d2539cce735d9986a1",
-    "architecture": "mean",
-    "state_key": "model",
-    "registry_backup": "checkpoints/l2_v06/previous_registry_v43.json"
+    "version": "L2_v13",
+    "checkpoint": "checkpoints/l2_v13/epoch_02.pt",
+    "sha256": "8f56b5a53b49a576ca1305743d1c95ad3ce93d23681846aaa7e7453926db30ae",
+    "architecture": "h4_k41",
+    "state_key": "ema",
+    "registry_backup": "checkpoints/l2_v14/previous_registry_l2_v13.json"
   },
-  "promotion_record": "checkpoints/l2_v06/promotion.json"
+  "promotion_record": "checkpoints/l2_v14/promotion.json"
 }

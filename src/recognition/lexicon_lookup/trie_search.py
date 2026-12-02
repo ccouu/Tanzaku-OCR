@@ -289,6 +289,53 @@ def search_line_substrings(
     all_hits: list[RawTrieHit] = []
     seen: set[tuple[int, int, int]] = set()
 
+    # Fast O(L * max_span_length) exact-match pass FIRST so exact dictionary hits anywhere
+    # in the line are never starved if fuzzy DFS hits `max_trie_node_visits` earlier in the line.
+    for start in range(n):
+        if blocked_mask[start]:
+            continue
+        node = index.root
+        max_end = min(n, start + config.max_span_length)
+        for pos in range(start, max_end):
+            if blocked_mask[pos]:
+                break
+            node = node.children.get(text[pos])
+            if node is None:
+                break
+            if node.entry_ids:
+                end = pos + 1
+                q_span = text[start:end]
+                for eid in node.entry_ids:
+                    key = (start, end, eid)
+                    if key in seen:
+                        continue
+                    entry = index.get_entry(eid)
+                    if not index.tier_allowed(
+                        entry.source_tier,
+                        include_context_phrases=config.include_context_phrases,
+                        include_expanded_culinary=config.include_expanded_culinary,
+                    ):
+                        continue
+                    h_exact, w_cost, ops = align_edit_ops(
+                        q_span,
+                        entry.canonical_term,
+                        use_confusion_weights=config.use_confusion_weights,
+                        confusion_sub_cost=config.confusion_sub_cost,
+                        ordinary_confusion_sub_cost=config.ordinary_confusion_sub_cost,
+                    )
+                    if h_exact == 0:
+                        seen.add(key)
+                        all_hits.append(
+                            RawTrieHit(
+                                entry=entry,
+                                start=start,
+                                end=end,
+                                hard_edits=0,
+                                weighted_edit_cost=w_cost,
+                                edit_ops=ops,
+                            )
+                        )
+
     for start in range(n):
         if blocked_mask[start]:
             continue

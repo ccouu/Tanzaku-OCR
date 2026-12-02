@@ -402,7 +402,7 @@ def build_vlm_prompt(canvas_name: str, items: Sequence[Dict], include_hints: boo
                 hint_lines.append(f"- Candidate strings from {src}: " + " / ".join(hints))
 
     prompt = [
-        f"Inspect every numbered YOLO crop proposal [01] through [{n:02d}] in `{canvas_name}` and transcribe only text actually visible inside it.",
+        f"Inspect every numbered proposed text region [01] through [{n:02d}] in `{canvas_name}` and transcribe only text actually visible inside it.",
         "",
         "Rules:",
         f"1. Output exactly {n} lines, one for each ID from [01] to [{n:02d}] in numerical order.",
@@ -416,6 +416,8 @@ def build_vlm_prompt(canvas_name: str, items: Sequence[Dict], include_hints: boo
         "8. If text is visibly present but unreadable/ambiguous, or overlapping lines cannot be separated confidently, use status `UNCERTAIN`; transcribe only confidently readable characters or leave text empty. Do not guess, and do not call unreadable text a blank background.",
         "9. Mark `OK` only when the full visible line is confidently readable without cut-off glyphs. Class labels and detection confidence are not evidence that text exists; never transcribe contact-sheet badges or headers.",
         "10. Source-page quality/context eligibility is tracked separately in stable-ID sidecars (`non_menu_content`, `severe_distortion`, `excessive_roll`, `source_quality_review`). Keep the four transcription statuses strictly as `OK`, `TRUNCATED`, `NOISE`, or `UNCERTAIN`: do NOT label readable non-menu or banner text as `NOISE` (`NOISE` means no visible text). Do not infer original page tilt from a rectified crop, and do not reject genuine vertical writing.",
+        "11. Orientation mismatch safeguard: if text inside a crop is visibly sideways, upside-down, or runs in an unexpected reading direction relative to its slot (horizontal row vs upright top-to-bottom vertical column), mark status `UNCERTAIN` within the existing four-status schema (`OK`, `TRUNCATED`, `NOISE`, `UNCERTAIN`) and record a separate sidecar orientation review (`crop_quality.jsonl` / `orientation_review`). Do NOT invent a fifth status and do NOT treat the three-column pipe transcript as correcting page/crop orientation.",
+        "12. Strict certainty & anti-hallucination rule (prefer UNCERTAIN over guessing): mark `OK` ONLY if you can clearly read EVERY single character stroke-by-stroke with high certainty. If a crop is blurry, heavily stylized/cursive handwritten, contains multiple stacked lines (or a vertical slice cutting across horizontal rows), or makes you uncertain about even 1-2 characters, you MUST mark status `UNCERTAIN` (dropping uncertain crops is strongly preferred over guessing). NEVER invent or autocomplete plausible Japanese menu boilerplate (e.g. 仕入れ状況により…, 天然素材…, モーニング…, デザインが変更…) from vague or partially legible strokes.",
     ]
     flagged = [f"[{i:02d}]" for i, item in enumerate(items, 1) if item.get('review_required')]
     minor_flagged = [f"[{i:02d}]" for i, item in enumerate(items, 1) if item.get('minor_overlap_allowed')]
@@ -492,7 +494,7 @@ def pack_canvases(
                         "image": item["ctc_crop"],
                         "obb_polygon": item["obb_polygon"],
                         "padded_polygon": item.get("padded_polygon", item["obb_polygon"]),
-                        **{k:item[k] for k in ('valid_width','canvas','input_length','scaled_height','ctc_sha256','source_ids','padding_scale','review_required','legacy_review_required','overlap_severity','minor_overlap_allowed','minor_overlap_policy_version','overlap_source_ids') if k in item},
+                        **{k:item[k] for k in ('valid_width','canvas','input_length','scaled_height','ctc_sha256','source_ids','padding_scale','review_required','legacy_review_required','overlap_severity','minor_overlap_allowed','minor_overlap_policy_version','overlap_source_ids','source_id','source_sha256','photo_sha256','oriented_image_rel','oriented_sha256','rotation_correction_cw_degrees','source_frame_core_polygon','source_frame_crop_polygon','cache_key','provider','collection_name','batch_id','restaurant_id','photo_id','namespaced_id','split','source_repo_rel','group_id','domain_type','detector_profile','raw_polygon','display_sha256') if k in item},
                     }
                 )
             canvas_entries.append(

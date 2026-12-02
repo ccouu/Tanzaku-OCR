@@ -1,5 +1,8 @@
 # AGY operating guide: delegated OCR experiments on Colab
 
+**Required VLM token-saving policy (2026-11-26):** follow docs/data/vlm_token_efficiency.md. Use content/prompt/model/geometry/split-validated caches; deduplicate before paid calls (near-duplicates are review-only); transcribe numbered crop canvases once, then deduplicate accepted TRAIN text for image-free term extraction/splitting/translation; repair only unresolved crops; screen source pages coarsely and zoom only ambiguous cases. Keep exact source/crop provenance and frozen splits. Use the shared implementation, not ID-only cache reuse or whole-canvas reruns for a few missing slots.
+
+
 This guide lets the user instruct AGY directly when Sol6/Codex is unavailable.
 It also documents the Herdr handoff developed from V53 through V77. Current model/data status is in [Stage3 current status](stage3_recognition/current_status.md). Command examples were
 checked against installed Herdr0.9.5 and `colab` CLI help on this project machine;
@@ -14,7 +17,7 @@ Project root: `D:\profolio\japanese_translation`.
 ## Current implementation and reliability corrections
 
 - Read [current status](stage3_recognition/current_status.md) and the current recognition/Colab skills before configuring another job. No generic default overrides an explicit approved experiment.
-- The reusable Strategy refactor is under [request-changes review](../outputs/recognition/review/refactor_v68_v73_review/REVIEW.md): model parity passed, trainer/runner integration did not. Fix and verify the gate before using them. Existing validated experiments use narrow adapters; do not copy per-version trainer/model bodies or silently modify protected src to get a job running.
+- The [unified render/training core](stage3_recognition/unified_training_pipeline.md) passed local acceptance on 2026-11-22: 142 tests, including actual H4 render→A→B, exact resume and unpacked-bundle smoke, plus mocked Colab lifecycle checks. Evidence: [root review](../outputs/recognition/refactor/unified_render_train_20261122/root_review.json). This resolves the historical request-changes gate; it is not live Colab validation or permission for a new run. Future jobs supply JSON/manifests to `src.recognition.pipeline` and launch via `src.recognition.colab_runner --config`; never copy another worker/controller. Actual job assets still need their own tiny-budget packaged smoke and remote CUDA/first-update verification.
 - `colab sessions` inventories runtimes; `colab ls` lists files within a runtime. Distinguish legitimate empty inventory from auth/network errors. Use `colab new -s <owned-name> --gpu A100`, never `--name`. Check existing owner/job before creating or restarting.
 - Require AGY to **code** controller launch/completion/failure notifications to a discovered `agent == "agy"` recipient: `herdr session list`, then `herdr --session <name> agent list`, then session-scoped `agent prompt` without `--wait`. Match the experiment workspace and re-resolve the pane before sending; no hardcoded IDs or controller-to-Codex fallback. Persist/retry undelivered events. AGY can forward user-requested reports to the coordinator separately. See the Colab skill for routing tests and failure handling. The installed CLI does not support the shorthand `herdr sessions`.
 - Match record IDs, numeric render seeds, producer/consumer manifest paths and helper signatures in an actual unpacked-bundle test. Imports/py_compile alone miss runtime contracts. ProcessPool smoke must use real old/new/synthetic records and both orientation flags. Assert the actual smoke batch count, not two updates when only one batch exists.
@@ -24,6 +27,10 @@ Project root: `D:\profolio\japanese_translation`.
 - Save full model/EMA/optimizer/scheduler/RNG/sampler cursor/config/manifest hashes. Publish atomic checksums after every checkpoint, verify job-owned DONE/PID and expected full artifact inventory before terminating the runtime. Stale DONE files cannot complete a new job. Evaluate locally after retrieval; an evaluator exception does not authorize rerunning training.
 - True heldout font status requires file hashes against the training pool, not a folder name. Verified local Windows fonts are recorded in the existing synthetic-holdout audit. A train-font fallback is not heldout. Keep new priority probes' post-training construction disclosed.
 - Distinguish corrected native splitting from historical letterboxed evaluation, 1920 short-paired versus2400 all-length H/V probes, collection-qualified menu IDs, eligible selected versus experimental continuation, and source/final raw/EMA. Menu-disjoint development sets repeatedly inspected are not fresh blind production tests.
+
+## Required menu-collection workflow
+
+Follow [the required scraping-to-evaluation contract](data/automated_menu_collection_training_pipeline.md#required-scraping-to-evaluation-workflow-2026-11-26): at least7 distinct decoded images/restaurant before VLM menu filtering; PP-OCRv6 mobile poly960 crops after page normalization; numbered VLM canvases for full labels once and image-free enrichment of deduplicated TRAIN text for terms/splits/translations; explicit CTC additions for Stage A (skip if none); required Char-LM/lexicon dictionary candidates; A100-to-L4 retry; and selected Retty (“Betty” in the user request) evaluation with frozen splits.
 
 ## 1. Who does what
 
@@ -94,6 +101,22 @@ generation or training launch. A timeout does not prove non-delivery: read agent
 state/output before retrying. Never blindly dispatch duplicate GPU jobs.
 
 ### Notifications, not conversation polling
+
+#### Direct callbacks: never leave text in the input box
+
+User requirement, verified against the installed Herdr CLI on2026-11-22: **AGY must send results directly to the coordinator without human Enter.** The observed failure was an AGY command using `herdr pane send-text w2:p1 ...`; it pasted a draft instead of submitting a message. This was not a Colab failure. The controller notifier already uses `agent prompt`; the forwarding hop must obey the same submission requirement.
+
+1. Discover `herdr session list`, then `herdr --session <origin-session> agent list`. Resolve the original coordinator's live agent by its saved identity and workspace/cwd (currently usually `agent=codex`, not a permanently assumed `w2:p1`). Reject ambiguity or wrong-workspace matches. Controller events still target `agent=agy`; do not change that route to Codex.
+2. **AGY→coordinator:** submit a short status/artifact message with `herdr --session <origin-session> agent prompt <verified-coordinator> "<message>"`. `agent prompt` sends text followed by encoded Enter as one ordered submission; it handles Windows Codex bracketed paste. Use structured subprocess arguments for literal/multiline messages. Do not use pane `send-text`/`send-keys`, clipboard paste, shell keystrokes or an AGY final answer as a substitute. Do not repair future callbacks by asking the user to press Enter.
+3. An optional bounded `--wait --until working --timeout 15000` checks activation from an idle receiver, not task completion. Nonblocking submission is suitable for controllers. If the receiver is already working, the message can be queued; do not claim its content was processed merely because Herdr returned success. On timeout/blocked/error preserve the message and inspect receiver state before retrying; no duplicate training or endless prompt retries.
+4. For a new/fixed forwarding path, send one harmless unique-token probe and request a receiver acknowledgement or an audit receipt file. Verify the receiver actually saw it **without keyboard/user intervention**. Save submitted-command/result/recipient identity and receipt status. Mark a pasted draft, API-only submission or missing receipt as unconfirmed rather than delivered-and-processed.
+5. Failed delivery belongs in a bounded persistent outbox and is distinct from failed training. No focus changes, main-server restart, session replacement, GPU interruption or arbitrary Enter keys are authorized by a callback test. Continue already-authorized healthy work while awaiting coordinator acknowledgement.
+
+**Correct:** `herdr --session <session> agent prompt <verified-codex-agent> "JOB_COMPLETE: report=<path>"`.
+
+**Wrong:** `herdr pane send-text <pane> "JOB_COMPLETE..."` (paste only, user must press Enter).
+
+**Live verification2026-11-22:** probe `herdr_direct_submission_20261122_01` was sent by AGY using session-scoped `agent prompt --wait --until working --timeout 15000` to the discovered coordinator while it was working. It arrived as an actual incoming conversation message and interrupted the coordinator's short verification wait; Sol6 wrote `outputs/recognition/notifications/herdr_direct_submission_20261122_01/receiver_receipt.json`. `sender_submission.json` records the exact command/result. No pane-paste or keyboard-Enter workaround was used. This verifies the forwarding path; it does not turn lifecycle/API acknowledgement into a general per-message consumption guarantee.
 
 Require these notifications:
 
@@ -172,7 +195,7 @@ Keep architecture changes separate from a data experiment unless requested.
 The old vision skill describes a different generic ViT layout; it must not
 override an explicit MobileNetV4/CTC run plan.
 
-## 5. Colab CLI and a real A100
+## 5. Colab CLI: prefer A100, retry on L4
 
 The installed package is colab-cli, but its executable here is **`colab`**.
 Do not assume the command is named `colab-cli`. Start with local help:
@@ -196,10 +219,12 @@ colab exec -s <run-session> -f <local-probe-or-launch-script.py>
 colab download -s <run-session> /content/<run>/manifests/metrics.jsonl <local-download-path>
 ```
 
-Verify in remote code: CUDA available, actual GPU name contains A100, memory
+If A100 allocation is unavailable, use bounded recorded retries then retry with --gpu L4; do not loop indefinitely. Check runtime inventory/ownership first and queue at concurrency limits. Record requested/actual GPU and fallback reason; never duplicate a live job after an ambiguous disconnect.
+
+Verify in remote code: CUDA available, actual GPU name matches the allocated A100 or L4, memory
 bytes, BF16 support and library versions. Report GB/GiB units accurately.
-An accepted session request or a successful upload does not prove A100 training.
-Do not silently substitute local GPU/CPU or another accelerator. Do not stop or
+An accepted session request or successful upload does not prove training; require the actual first optimizer update.
+Record the A100-to-L4 fallback explicitly; do not silently substitute local GPU/CPU or other accelerators. Do not stop or
 reuse another experiment's session. Use existing CLI authentication; if interactive
 authentication is needed, request that specific user action without reading or
 printing credential files.
@@ -474,7 +499,7 @@ The user can give AGY this message, replacing the bracketed fields:
 
 > Read `docs/agy_colab_training_workflow.md`, AGENTS.md and the approved
 > `[experiment-root]/WORK_PLAN.md` read-only. You are responsible for implementing,
-> validating, generating data remotely, launching the authorized Colab A100 job,
+> validating, generating data remotely, launching the authorized Colab job (A100 preferred, L4 retry if unavailable),
 > preserving/retrieving checkpoints and writing the final HANDOVER.md. Sol6 is
 > unavailable: do not wait for it or turn the job into repeated planning messages.
 > Writes are restricted to `[experiment-root]`; do not change docs/, existing
@@ -482,7 +507,7 @@ The user can give AGY this message, replacing the bracketed fields:
 > Markdown documents. Follow the approved initialization, BN policy, dataset,
 > preprocessing, budgets and numeric pilot gates exactly. If the pilot passes
 > and continuation is authorized, execute the continuation automatically; if not,
-> stop and report. Use the installed `colab` CLI, a verified A100, detached
+> stop and report. Use the installed `colab` CLI, a verified A100 or recorded L4 fallback, detached
 > execution and checksum-verified persistence/retrieval. Send one verified launch
 > acknowledgement and one terminal result in this session; also use
 > `[verified-Herdr-callback]` if available, without waiting for a reply. Do not

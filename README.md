@@ -6,8 +6,8 @@ A staged pipeline for handwritten Japanese menu detection, recognition, and mobi
 | --- | --- |
 | 1 — Data preparation | Lexicon, synthetic datasets, photo collection and augmentation delivered; reviewed real text crops and hybrid assembly pending. |
 | 2 — Text detection | Reviewed annotations and YOLO11n-OBB training delivered; accuracy gates unmet and fresh-photo inspection pending. |
-| 3 — Recognition | V27 is the active implementation:4.48% seen-font /5.27% held-out-font CER. GenAI-menu retention gate failed; reviewed real-menu validation pending. Older experiments are archived. |
-| 4 — Mobile export | Not started. |
+| 3 — Recognition | Production registry: L2_v06 epoch02 EMA. Core experiment candidate: Step1000 RAW2105; see the preferred checkpoint record for metrics and remaining retention failures. |
+| 4 — Mobile app | Flutter UI + iPhone Core ML foundation and Windows demo authorized; shutter-triggered full-menu processing. See Stage4 docs for actual implementation/verification status. |
 
 Use Python 3.12. Stage 1 dependencies are in `requirements-stage1.txt`; Stage 2 local proposal dependencies are in `requirements-stage2.txt`. Colab training pins its own Ultralytics version; see the training guide. Existing `python -m scripts...` commands remain supported.
 
@@ -27,7 +27,8 @@ Open the review editor at http://localhost:7860. No training or remote session s
 | `data/annotations/menu_obb/` | Review images, proposals, reviewed labels, provenance and backups |
 | `data/datasets/detection/` | Frozen reviewed v1/v2 training snapshots and archives |
 | `outputs/detection/` | Training runs, recovery files, evaluation and inference outputs |
-| `src/recognition/`, `docs/stage3_recognition/` | Active V27 recognition implementation and guide |
+| `src/recognition/`, `docs/stage3_recognition/` | Shared recognition pipeline, experiment history and core candidate pointer |
+| `docs/stage4/` | Minimal iPhone camera-app requirements and deployment plan |
 | `archive/stage3_legacy_20261111/` | Superseded Stage3 experiments, code, docs and data; reversible move manifest |
 | `checkpoints/` | Selected detector weights and model provenance |
 | `.cache/` | Local test scratch and runtime settings |
@@ -35,6 +36,8 @@ Open the review editor at http://localhost:7860. No training or remote session s
 [Workflow](WORKFLOW.md) · [Overview and handoffs](docs/overview.md) · [Stage 1 guide](docs/stage1_data/README.md) · [Stage 2 guide](docs/stage2_detection/README.md) · [Stage 3 guide](docs/stage3_recognition/README.md) · [Migration notes](docs/reorganization.md)
 
 Generated menu prompt text and detector proposals are unverified. Reviewed detector boxes do not establish OCR transcription ground truth. Source notices and licensing metadata remain with their assets.
+
+[Core experiment candidate](docs/stage3_recognition/preferred_checkpoint.md) · [Stage4 user requirements](docs/stage4/user_requirements.md) · [Stage4 implementation plan](docs/stage4/implementation_plan.md)
 
 ## Repository contents
 

@@ -367,8 +367,8 @@ def run_crawler(output_dir=None, target=10, start_url=START_URL, delay=2,
                 pages_fetched += 1
                 listing = TabelogHTML(listing_url)
                 listing.feed(client.get(listing_url).text)
-                if listing.next_url and listing.next_url not in listings:
-                    listing_queue.insert(0, listing.next_url)
+                if listing.next_url and listing.next_url not in listings and listing.next_url not in listing_queue:
+                    listing_queue.append(listing.next_url)
                 current_listing_url = listing_queue[0] if listing_queue else None
                 restaurants = listing.restaurants()
                 if rng:rng.shuffle(restaurants)
@@ -480,6 +480,7 @@ def run_crawler(output_dir=None, target=10, start_url=START_URL, delay=2,
                                     crop_totals[ck] = crop_totals.get(ck, 0) + int(ev['counts'].get(ck, 0))
 
                                 row = dict(**restaurant, **info_saved, gallery_url=gallery_url,
+                                    source_listing_url=listing_url,
                                     photo_id=photo['photo_id'], source_caption=photo['alt'],
                                     photo_candidate_index=photo_idx,
                                     collected_at_utc=datetime.now(timezone.utc).isoformat(), source='real_web_photo',

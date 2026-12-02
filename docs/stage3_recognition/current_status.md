@@ -1,5 +1,7 @@
 # Stage 3 current implementation and reviewed status
 
+**Current implementation pointer (2026-11-27):** this page preserves historical architecture/experiment evidence; use [the root plan](../implementation_plan.md) and [shared training contract](unified_training_pipeline.md) for current PP cropping, VLM efficiency, normalization and launch behavior. Runtime assets are pinned separately from research checkpoints.
+
 > **2026-11-21 checkpoint update:** [L2_menu1901_digit_recovery](preferred_checkpoint.md) is the descriptive name for preferred **Stage A epoch 3 RAW**, 1901 characters; not gate-eligible or promoted. Registry remains **L2_v06 epoch 2 EMA**; inspector override is **Dishlex50 epoch 5 RAW**, both 1779 characters. See [extended L2 training history](l2_v01_v02_dataset_training_summary.md). Original-lineage sections below are historical snapshots and do not override these roles.
 
 > **2026-11-19 explicit registry promotion:** current recognizer is **L2_v06 epoch2 EMA (H4)**, verified vocabulary and weights. V43 is preserved for rollback. See [promotion details](l2_v06_promotion.md) and [Char-LM validation](char_lm_validation.md). Decoder/R1 patches remain unapplied review candidates; the original-lineage snapshot below does not override this update.
@@ -81,7 +83,7 @@ Random V60/V68 training updated all parameters and BN statistics. Current adapta
 
 V74–V77 adaptation uses encoder LR `2e-7`, other modules `1e-6`, fresh AdamW, matrix-weight decay 0.01 and zero normalization/bias decay, gradient clip 1, batch 32, BF16 forward/FP32 CTC, EMA 0.998 and the declared actual-update warmup/cosine horizon. Historical V72/V73 code instead used weight decay `1e-4` on all groups and clip 5; record actual-versus-intended policy rather than claiming exact reproduction.
 
-The reusable Strategy-pattern refactor is **not cleared for long training**. The 56-test review still found a failing trainer import (`IMAGENET_MEAN`/`STD`), incomplete resume, stale-job ownership, late checksum publication/incomplete retrieval, frozen-EMA drift and missing matched-plan enforcement. Model compatibility passed; trainer/runner readiness did not. No reviewed fix acknowledgement exists in this snapshot. See [review findings](../../outputs/recognition/review/refactor_v68_v73_review/REVIEW.md) and [training skill](../../.agents/skills/recognition-training-pipeline/SKILL.md). Reuse existing validated experiment functionality through narrow configuration/adapters under an approved plan; do not duplicate trainers or launch the blocked core blindly.
+**Refactor gate update, 2026-11-27:** the earlier 56-test request-changes snapshot is superseded by the 2026-11-22 shared-core acceptance recorded in [the unified pipeline guide](unified_training_pipeline.md). Actual shared render/trainer/runner use, full-state resume, curriculum receipts and per-job packaged smoke/remote first-update checks are the maintained path; do not copy historical workers to bypass failures. The [root implementation plan](../implementation_plan.md) and [PP crop guide](../data/ppocrv6_crop_canvas_pipeline.md) document the current offline PP/Rule12 pipeline. Historical V74–V77 settings above remain evidence for those runs, not new-recipe defaults.
 
 ## Review and source records
 

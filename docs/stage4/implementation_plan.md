@@ -1,6 +1,37 @@
 # Stage4 part1 — iPhone camera MVP implementation plan
 
-Date:2026-11-23. **Implementation now authorized:** Flutter desktop demo plus Flutter/iOS Core ML integration foundation. Export/device verification remains pending. See [user requirements](user_requirements.md).
+Date:2026-11-23. **Implementation authorized:** Flutter desktop demo and Flutter/iOS Core ML integration. The functional FP32 IPA and diagnostic build 1.0.1 (2) passed macOS CI; the user subsequently confirmed working iPhone OCR. Detailed on-device accuracy, native preprocessing parity and performance remain to be measured. See [user requirements](user_requirements.md).
+
+**Required reading for AGY before changing native inference:** [Native tensor integration and recovery runbook](native_tensor_integration_runbook.md). Preserve alignment-safe MethodChannel Float32 decoding, stride-aware Core ML tensor reads, valid-prefix BiLSTM slicing, independent detector diagnostics and visible stage errors. Follow [device diagnostic instructions](iphone_detector_diagnostics.md) when investigating empty overlays.
+
+## Next Deployment Requirements (2026-12-01)
+
+### A. Relaxed Crop Aspect-Ratio & Thin-Line Tolerance
+- **User Directive:** Keep detector score thresholds unchanged (`thresh = 0.20`, `boxThresh = 0.45`), but **relax the inference crop geometry tolerance to allow much longer and thinner aspect ratios** (e.g., long horizontal/vertical menu lines and narrow tanzaku strips).
+- **Exact Code Locations (`apps/menu_camera_flutter/lib/pipeline/ppv6_postprocess.dart`):**
+  1. **Keep detector score unchanged:** `thresh = 0.20`, `boxThresh = 0.45` (`decodePPv6ProbMap`, lines 419–420 & 496).
+  2. **Relax/remove the ultra-thin long-strip rejection (lines 549–552):** currently drops boxes with `shortSide < 24.0 && (longSide / math.max(1.0, shortSide)) > 9.5`. Allow much higher `longSide / shortSide` ratios (e.g., disable the `9.5` cap or restrict rejection strictly to sub-`10px` hairline artifacts with ratio `> 25–30`).
+  3. **Lower minimum short-side threshold (`minShortPx`, lines 424 & 546):** currently `minShortPx = 16.0` (`minLongPx = 20.0`, `minAreaPx = 64.0`); reduce `minShortPx` (e.g., to `8.0–10.0 px`) so thin lines on full-page captures pass through to H64 scaling and `overlap512` long-line recognition.
+  4. **Verify parity & tests:** Update `apps/menu_camera_flutter/test/` unit tests for long/thin strip acceptance while keeping `boxThresh` filtering intact.
+
+### B. Batched Crop Recognition & Eliminating Per-Crop PNG Bridge Copies
+- **Current Bottleneck:** `ios_coreml_backend.dart` (lines 622–640) loops `for (final d in dets)` and invokes `MethodChannel` `runRecognizerCrop` once per crop, re-sending and re-decoding the entire full-frame PNG on every crop; `Stage4CoreMLInference.swift` (lines 224–283) runs `prediction(from:)` synchronously at `batch = 1`.
+- **Required Upgrade:**
+  1. Cache the decoded `CGImage` on the Swift side per `capture_id` and send all crop polygons in a single batched `MethodChannel` call (`runRecognizerBatch`).
+  2. Use Core ML's `predictions(fromBatch:)` (`MLArrayBatchProvider`) for pipelined execution across crops (and, when re-exporting Core ML models, support dynamic batch `B ∈ [1..16]` on `RecognizerFeatureExtractor_fp32` grouped by width bucket `64/128/256/384/512`).
+
+### C. Camera Continuous Auto-Focus, Near-Range / Macro Lens Switching & Tap-to-Focus
+- **Current Limitation:** `Stage4NativeCamera.swift` (line 121) hardcodes `.builtInWideAngleCamera` (preventing iOS automatic Ultra-Wide macro switching when held close to a menu) and never locks the device to configure focus/exposure modes or tap-to-focus.
+- **Required Upgrade (`apps/menu_camera_flutter/ios/Runner/Stage4NativeCamera.swift` + preview widget):**
+  1. Prefer virtual multi-camera discovery (`.builtInTripleCamera` → `.builtInDualWideCamera` → `.builtInWideAngleCamera`) so iPhone automatically switches to macro at close menu distances.
+  2. Inside `device.lockForConfiguration()`: enable `focusMode = .continuousAutoFocus`, `autoFocusRangeRestriction = .near` (when supported), `isSmoothAutoFocusEnabled = true` (when supported), and `exposureMode = .continuousAutoExposure`.
+  3. Add tap-to-focus (`focusPointOfInterest` + `.autoFocus` returning to `.continuousAutoFocus`) on the Flutter camera preview.
+
+## Offline PP pipeline boundary (2026-11-27)
+
+The [root plan](../implementation_plan.md) and [PP guide](../data/ppocrv6_crop_canvas_pipeline.md) now describe the implemented offline PP-OCRv6 crop filters/OBB orientation, clipped rectification, probability-map splitting and Rule12. These do not replace this plan's pinned V5 native detector or Step1000 bundle: src/stage4/desktop_backend.py and coreml_export.py remain explicit V5 paths.
+
+Per-crop research checkpoints require matching expanded vocabulary and per-crop/per-channel preprocessing, including std floor and valid-pixel statistics. Any PP/new-checkpoint migration needs geometry/HV/padding/normalization/Core ML/device validation while preserving native tensor/valid-prefix contracts. VLM screening/transcription/enrichment is offline data preparation, not part of shutter-time mobile inference.
 
 ## 1. Architecture and data flow
 

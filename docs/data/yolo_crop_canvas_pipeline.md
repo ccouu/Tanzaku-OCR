@@ -1,5 +1,11 @@
 # YOLO11n-OBB Line Cropping & Token-Efficient VLM Contact-Sheet Pipeline
 
+**2026-11-24 detector decision:** future experiment cropping uses [PP-OCRv6_small_det polygon cropping](ppocrv6_crop_canvas_pipeline.md). This YOLO document and implementation remain preserved for fallback, historical reproduction and shared packing/labeling. Existing `build`, collection quality gates, desktop and iPhone remain YOLO-backed until separately integrated. Detector “defaults” below refer to this legacy YOLO route.
+
+For full automation from scraping through four-epoch new-row fitting and two-epoch full-model adaptation, use the [automated menu collection and training specification](automated_menu_collection_training_pipeline.md). This page describes the crop/canvas/labeling layer and its compatibility gates.
+
+**Standing training default (2026-11-21): retain5% verified text-free blank negatives in both training stages**, even if the next user request omits it. Keep them in a dedicated verified-negative manifest with empty targets; do not relabel `NOISE`, unreadable text, actual dots/arrows or failed VLM crops as blank automatically. Follow the full specification for TRAIN-only sources, valid-frame mean blank NLL, no teacher KL on negatives and actual sampled-ratio/character-retention audits.
+
 Updated 2026-11-20. **Required ordering: VLM labeling → validated CTC label export → CTC character inventory/vocabulary candidate → separate LLM culinary-term extraction → optional LM/trie candidates.** **Implementation boundary:** `build`, `pack` and `parse` are implemented in the script. The post-labeling eligibility gates, reviewed delta updates and activation checks below are workflow requirements; they are **not all enforced automatically by that script**. Historical batch outputs are not proof of deployment or recognition support for new characters.
 
 - **Pipeline Script**: [`scripts/yolo_crop_canvas_pipeline.py`](../../scripts/yolo_crop_canvas_pipeline.py)
@@ -88,45 +94,38 @@ For independent evaluation labeling, prefer `--no-hints` to reduce transcription
 
 Attach `canvases/canvas_001.png` (or several canvases at once) in your prompt and use the generated instructions in `canvases/canvas_001_prompt.txt`:
 
-**Real-photo content/geometry gate (added 2026-11-21):** inspect source-page overview contact sheets **before** crop transcription. A rectified crop alone cannot reliably reveal that it came from a promotional banner or a severely distorted page. Record one source-quality decision per source image, bound to its image hash, plus crop-level exclusions for unrelated content on otherwise valid menus. Save the original VLM responses, model/version, prompts and all exclusion reasons. This is a required labeling workflow; the existing `build/pack/parse` commands do not themselves call a VLM or enforce source-page screening.
+**Real-photo content, rotation & re-detection gate (updated 2026-11-22):** For all future real-photo batches (Retty/Tabelog/mobile captures), execute the mandatory ordered sequence **before** crop transcription:
+1. Emit the canonical rotation-aware source-page screening prompt (`source_page_screening_v2_rotation_aware`):
+   ```powershell
+   .\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py emit-prompt --out <batch>/screening_prompt.txt
+   ```
+2. Inspect EXIF-upright full source photos and save `screening_decisions.jsonl` with separate `page_decision` (`MENU` / `NON_MENU` / `SEVERE_DISTORTION` / `REVIEW`) and `rotation_state` (`assessed` / `unknown` / `ambiguous_mixed`), `rotation_correction_cw_degrees` (`0`/`90`/`180`/`270` = **clockwise rotation TO APPLY to EXIF-transposed pixels**, never observed tilt, never coerced from missing/unknown), `rotation_confidence` (conservative threshold `>= 0.90`), `rotation_reason`, and `residual_distortion_after_rotation`. Genuine native Japanese vertical columns (`縦書き`) have upright glyphs (`0°`), and landscape aspect ratio does not imply rotation. Correctable `90/180/270` roll is no longer automatically `SEVERE_DISTORTION`; assess residual distortion after intended correction, and never rotate `NON_MENU` into eligibility.
+3. Validate and run lossless orientation normalization + full YOLO11n-OBB re-detection (`src/data/source_page_screening.py` via `scripts/data/normalize_and_redetect_sources.py`):
+   ```powershell
+   .\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py run `
+     --collection-manifest <collection_dir>/manifest.json `
+     --screening-jsonl <batch>/screening_decisions.jsonl `
+     --output <batch>/oriented_yolo_crops `
+     --device 0
+   ```
+   This preserves original source bytes/SHA-256 (for selection/split continuity), writes EXIF-stripped lossless `oriented_sources/<source_id>.png` with invertible 3×3 coordinate transforms, **re-runs** YOLO V5 and `src/detection/line_crops.py` on the corrected pixels (never merely swapping `dish_vertical`/`dish_horizontal` labels on old boxes), retains first-round detections as provisional quality-screen evidence, and packs fresh `canvases/` in the corrected coordinate frame.
+4. **Legacy vs. new boundary:** `scripts/yolo_crop_canvas_pipeline.py build` remains available for upright synthetic/generated batches (`gemini_banana`), while `normalize_and_redetect_sources.py run` is mandatory for future real-photo batches after source-page screening. Historical screening records lacking rotation fields fail closed and require explicit re-screening. Existing historical real-menu crops are **not** retroactively modified or claimed fixed by this update.
 
-Use this source-screening instruction alongside the numbered full-photo overviews:
-
-```text
-For each source image, determine whether it contains a usable restaurant menu:
-actual dishes, drinks, prices, portions or ordering information. Exclude unrelated
-photos, decorative signs, shop names, promotional/advertising banners without a
-usable menu, and visible non-menu text. Real menu boards, hanging dish tags,
-vertical menus and banners that actually function as a menu are not automatically
-non-menu merely because of their physical format.
-
-Assess the EXIF-upright source image, not the rectified crop. For this conservative
-collection, exclude pages rolled more than 45 degrees away from their intended
-upright reading orientation; native vertical writing is not a 90-degree roll.
-Also exclude severe perspective foreshortening, twisted/curved surfaces, or other
-distortion that makes faithful line transcription unreliable, even below 45 degrees.
-Do not claim a calibrated camera angle from pixels. Record estimated roll and its
-confidence when assessable; mark uncertain angle/content cases for review instead
-of inventing a measurement. Distinguish ordinary correctable slant from severe
-distortion. When a photo contains both menu and unrelated text, retain only clearly
-identified menu regions and mark other crops ineligible.
-
-Return one structured decision per source ID: MENU, NON_MENU, SEVERE_DISTORTION
-or REVIEW, with reasons, assessable roll estimate, and any mixed-content regions.
-Never infer menu relevance from the detector confidence or filename.
-```
-
-Add this instruction to the generated crop-transcription prompt when using the gate:
+The generated crop-transcription prompt (`build_vlm_prompt` in `scripts/yolo_crop_canvas_pipeline.py`) includes both the source-quality sidecar rule (Rule 10) and the crop-level orientation mismatch safeguard (Rule 11):
 
 ```text
-Use the source-page quality/context decisions as eligibility metadata. A readable
-shop banner or advertisement is not automatically eligible menu training text.
-Preserve visible text and the existing four transcription statuses, but separately
-record crop eligibility and exclusion reasons (non_menu_content, severe_distortion,
-excessive_roll or source_quality_review). Do not label readable rejected text as
-NOISE; NOISE means no visible text. Use UNCERTAIN for unreadable/ambiguous strokes.
-Do not infer original tilt from a rectified crop or reject native vertical writing.
-Only source-approved, menu-relevant, fully readable OK crops enter training.
+10. Source-page quality/context eligibility is tracked separately in stable-ID sidecars
+(`non_menu_content`, `severe_distortion`, `excessive_roll`, `source_quality_review`).
+Keep the four transcription statuses strictly as `OK`, `TRUNCATED`, `NOISE`, or `UNCERTAIN`:
+do NOT label readable non-menu or banner text as `NOISE` (`NOISE` means no visible text).
+Do not infer original page tilt from a rectified crop, and do not reject genuine vertical writing.
+
+11. Orientation mismatch safeguard: if text inside a crop is visibly sideways, upside-down,
+or runs in an unexpected reading direction relative to its slot (horizontal row vs upright
+top-to-bottom vertical column), mark status `UNCERTAIN` within the existing four-status schema
+(`OK`, `TRUNCATED`, `NOISE`, `UNCERTAIN`) and record a separate sidecar orientation review
+(`crop_quality.jsonl` / `orientation_review`). Do NOT invent a fifth status and do NOT treat
+the three-column pipe transcript as correcting page/crop orientation.
 ```
 
 Keep source/crop quality decisions in a stable-ID sidecar (e.g. `source_quality.jsonl`, `crop_quality.jsonl`), separate from the parser's four-status pipe format. Never silently introduce new transcription statuses. Source rejections propagate to every child crop; mixed-page exclusions require crop-level decisions. Resolution thresholds, overlap eligibility, source quality and transcription status are independent gates. VLM approval remains provisional rather than independent human ground truth.

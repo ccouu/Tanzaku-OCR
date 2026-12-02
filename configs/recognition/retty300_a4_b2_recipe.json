@@ -1,0 +1,153 @@
+{
+  "name": "retty300_style_two_stage_a4_b2_template",
+  "description": "Provider-neutral runnable two-stage A4 (new-rows-only) -> B2 (all-weights/BN-frozen) recipe template with declarative manifest assembly, standing 5% verified blank negatives in both stages, runner-aligned checkpoints/stage_* outputs, and payload/source_ckpt.pt convention.",
+  "schema_version": "recognition_manifest_v1",
+  "render_jobs": [
+    {
+      "name": "stage_a_synth_and_proc_neg",
+      "specs_manifest": "manifests/stage_a_specs.jsonl",
+      "fonts_dir": "payload/fonts/train",
+      "out_images_dir": "images/sa_synth",
+      "rel_prefix": "sa_synth",
+      "vocab_path": "payload/target_vocab_expanded.json",
+      "out_manifest": "manifests/stage_a_rendered.jsonl",
+      "out_audit": "manifests/stage_a_render_audit.json",
+      "workers": 8,
+      "renderer_config": {
+        "recipe_version": "unified_menu_v1",
+        "enforce_ctc_min_width": true,
+        "ctc_safety_frames": 1,
+        "reuse_cached": true,
+        "base_seed": 20261122
+      }
+    },
+    {
+      "name": "stage_b_synth_and_proc_neg",
+      "specs_manifest": "manifests/stage_b_specs.jsonl",
+      "fonts_dir": "payload/fonts/train",
+      "out_images_dir": "images/sb_synth",
+      "rel_prefix": "sb_synth",
+      "vocab_path": "payload/target_vocab_expanded.json",
+      "out_manifest": "manifests/stage_b_rendered.jsonl",
+      "out_audit": "manifests/stage_b_render_audit.json",
+      "workers": 8,
+      "renderer_config": {
+        "recipe_version": "unified_menu_v1",
+        "enforce_ctc_min_width": true,
+        "ctc_safety_frames": 1,
+        "reuse_cached": true,
+        "base_seed": 20262122
+      }
+    }
+  ],
+  "assemble_jobs": [
+    {
+      "name": "stage_a_epoch_mix",
+      "out_manifest": "manifests/stage_a_epoch_combined.jsonl",
+      "out_audit": "manifests/stage_a_assemble_audit.json",
+      "seed": 20261122,
+      "inputs": [
+        {"manifest": "manifests/stage_a_rendered.jsonl", "stream_filter": "synth_newchar", "target_count": 40000},
+        {"manifest": "manifests/stage_a_rendered.jsonl", "stream_filter": "synth_broad_retention", "target_count": 35000},
+        {"manifest": "manifests/old_yolo_packed.jsonl", "target_count": 20000, "stream": "old_yolo", "kl_mask": true},
+        {"manifest": "manifests/stage_a_rendered.jsonl", "stream_filter": "proc_blank_negative", "target_count": 2500},
+        {"manifest": "manifests/train_real_negatives_packed.jsonl", "target_count": 2500, "stream": "real_blank_negative", "kl_mask": false}
+      ]
+    },
+    {
+      "name": "stage_b_epoch_mix",
+      "out_manifest": "manifests/stage_b_epoch_combined.jsonl",
+      "out_audit": "manifests/stage_b_assemble_audit.json",
+      "seed": 20262122,
+      "inputs": [
+        {"manifest": "manifests/new_real_train_packed.jsonl", "target_count": 40000, "stream": "new_real_train", "kl_mask": false},
+        {"manifest": "manifests/old_yolo_packed.jsonl", "target_count": 20000, "stream": "old_yolo", "kl_mask": true},
+        {"manifest": "manifests/stage_b_rendered.jsonl", "stream_filter": "synth_newchar", "target_count": 20000},
+        {"manifest": "manifests/stage_b_rendered.jsonl", "stream_filter": "synth_broad_retention", "target_count": 15000},
+        {"manifest": "manifests/stage_b_rendered.jsonl", "stream_filter": "proc_blank_negative", "target_count": 2500},
+        {"manifest": "manifests/train_real_negatives_packed.jsonl", "target_count": 2500, "stream": "real_blank_negative", "kl_mask": false}
+      ]
+    }
+  ],
+  "stages": [
+    {
+      "stage_name": "stage_a",
+      "preset": "two_stage_a4_new_rows",
+      "arch_name": "h4_k41",
+      "source_ckpt": "payload/source_ckpt.pt",
+      "source_key": "raw",
+      "source_vocab_path": "payload/parent_vocab.json",
+      "vocab_path": "payload/target_vocab_expanded.json",
+      "teacher_ckpt": "payload/source_ckpt.pt",
+      "teacher_key": "raw",
+      "teacher_vocab_path": "payload/parent_vocab.json",
+      "rendered_manifest": "manifests/stage_a_epoch_combined.jsonl",
+      "out_dir": "checkpoints/stage_a",
+      "row_policy": "new_rows_only",
+      "new_row_init": "below_blank",
+      "new_row_blank_margin": 8.0,
+      "epochs": 4,
+      "batch_size": 64,
+      "warmup_steps": 100,
+      "grad_clip_norm": 1.0,
+      "ema_decay": 0.999,
+      "blank_nll_weight": 1.0,
+      "teacher_kl_weight": 1.0,
+      "teacher_kl_temperature": 2.0,
+      "expected_negative_fraction": 0.05,
+      "negative_fraction_tolerance": 0.005,
+      "coverage_floors": {
+        "new_chars_synth": {
+          "chars_from_vocab_diff": {
+            "source_vocab": "payload/parent_vocab.json",
+            "target_vocab": "payload/target_vocab_expanded.json"
+          },
+          "min_per_epoch": 100,
+          "stream_filter": "synth_newchar"
+        }
+      },
+      "ctc_zero_infinity": false,
+      "strict_finite_loss": true,
+      "preflight_strict": true,
+      "audit_scope": "full"
+    },
+    {
+      "stage_name": "stage_b",
+      "preset": "two_stage_b2_full",
+      "arch_name": "h4_k41",
+      "source_ckpt": "@prev_stage_final_raw",
+      "source_key": "raw",
+      "vocab_path": "payload/target_vocab_expanded.json",
+      "teacher_ckpt": "@prev_stage_final_raw",
+      "teacher_key": "raw",
+      "teacher_vocab_path": "payload/target_vocab_expanded.json",
+      "rendered_manifest": "manifests/stage_b_epoch_combined.jsonl",
+      "out_dir": "checkpoints/stage_b",
+      "row_policy": "all",
+      "epochs": 2,
+      "batch_size": 64,
+      "warmup_steps": 200,
+      "grad_clip_norm": 1.0,
+      "ema_decay": 0.999,
+      "blank_nll_weight": 1.0,
+      "teacher_kl_weight": 1.0,
+      "teacher_kl_temperature": 2.0,
+      "expected_negative_fraction": 0.05,
+      "negative_fraction_tolerance": 0.005,
+      "coverage_floors": {
+        "new_chars_synth": {
+          "chars_from_vocab_diff": {
+            "source_vocab": "payload/parent_vocab.json",
+            "target_vocab": "payload/target_vocab_expanded.json"
+          },
+          "min_per_epoch": 100,
+          "stream_filter": "synth_newchar"
+        }
+      },
+      "ctc_zero_infinity": false,
+      "strict_finite_loss": true,
+      "preflight_strict": true,
+      "audit_scope": "full"
+    }
+  ]
+}

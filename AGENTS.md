@@ -1,5 +1,11 @@
 # AGENTS.md — Master Multi-Agent Routing & Orchestration Topology
 
+## Recognition training implementation rule
+
+New recognition experiments must use `src.recognition.pipeline`, the single `trainer_v2.run_training()` loop, and `src.recognition.colab_runner --config`. Supply JSON recipes, manifests, vocabulary/font assets and module policies. Do not create per-experiment copies of renderers, CTC/blank/KL losses, EMA, training loops or Colab controllers. If a shared path fails, repair it and add a regression test; do not bypass it with a new worker.
+
+Read `docs/stage3_recognition/unified_training_pipeline.md` and the recognition/Colab skills before launch. Validate the actual packaged assets with an isolated render→Stage A→Stage B smoke, then verify the actual remote environment and first optimizer update. A local `--help` import check alone is insufficient. Retain the standing 5% verified blank negatives and declared synthetic-character coverage in both stages unless the user explicitly overrides them. Historical experiment scripts remain evidence, not the implementation for new jobs.
+
 ## 1. Project Overview & Architecture Policy
 - **Project Goal:** Mobile Vision Transformer (ViT) for Handwritten Japanese Text Recognition and Translation.
 - **Orchestration Pattern:** Asymmetric top-down delegation managed by **Sol6** (Codex App) via **Herdr** (Agent-Native Rust Terminal Multiplexer over Unix Domain Socket IPC).
@@ -91,6 +97,8 @@ Pass native agent arguments strictly after `--`:
   ```
 
 #### 3. Task Dispatch
+**Mandatory direct callbacks (2026-11-22):** this applies to AGY forwarding results to Sol6 as well as Sol6 dispatching work. Use session-scoped `herdr agent prompt` to the discovered, verified receiver. It submits text plus Enter automatically; **never use `herdr pane send-text`, raw pane/clipboard paste, or printed callback text that requires the user to press Enter**. Controller→AGY and AGY→original-Codex-coordinator are separate routes. Do not hardcode a pane or target whichever pane is focused. A successful submission is not proof of consumption; verify a changed communication path once with a unique-token receiver acknowledgement. For bounded acceptance checking use `--wait --until working --timeout 15000`; inspect state before retrying a timeout, and do not wait for coordinator completion during healthy background training. Preserve the no-polling and dangerous-action rules below; interactive approval keys are not callback transport.
+
 Submit prompts to sub-agents with skill ingestion references and synchronous wait:
 ```bash
 herdr agent prompt <agent-alias> "Ingest .codex/skills/<skill-file>.md and perform task: <instructions>" --wait --timeout 180000

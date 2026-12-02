@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -10,6 +10,8 @@ import random
 from typing import Any
 
 from torch.utils.data import Sampler
+
+from src.recognition.model import ARCH_SPECS
 
 
 @dataclass
@@ -29,6 +31,7 @@ class TrainConfig:
     job_id: str | None = None
 
     # Model architecture parameters
+    arch_name: str | None = None
     height_pool: str = "conv2d"
     stage_strides: tuple[tuple[int, int], ...] = ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1))
     expected_h: int = 2
@@ -37,11 +40,56 @@ class TrainConfig:
     orientation: bool = True
     temporal_norm: str = "batch"
     use_bilstm: bool = True
+    sequence_head: str = "bilstm"
+    conformer_layers: int = 2
+    conformer_heads: int = 4
+    conformer_ffn_mult: float = 1.5
+    conformer_conv_kernel: int = 9
+    conformer_dropout: float = 0.1
+    column_attention: bool = False
+    width_stride: int = 4
+
+    # Vocabulary, row-only policy & teacher distillation parameters
+    source_vocab_path: Path | None = None
+    row_policy: str = "all"  # "all" | "new_rows_only" | "selected_rows"
+    selected_row_ids: tuple[int, ...] = ()
+    new_row_init: str = "below_blank"  # "below_blank" | "constant"
+    new_row_blank_margin: float = 8.0
+    teacher_ckpt: Path | None = None
+    teacher_key: str | None = "raw"
+    expected_teacher_sha: str | None = None
+    teacher_vocab_path: Path | None = None
+    teacher_kl_weight: float = 1.0
+    teacher_kl_temperature: float = 2.0
+
+    # Mixed CTC + verified blank NLL & preflight/coverage policies
+    blank_nll_weight: float = 1.0
+    ctc_zero_infinity: bool = False
+    strict_finite_loss: bool = True
+    preflight_strict: bool = True
+    strict_negative_verification: bool = True
+    audit_scope: str = "full"  # "full" | "smoke_override"
+    expected_negative_fraction: float | None = None
+    negative_fraction_tolerance: float = 0.01
+    coverage_floors: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    # Mandatory new-CTC-character curriculum gate (Stage A row-only -> Stage B full)
+    new_char_ledger_path: Path | None = None
+    stage_a_receipt_path: Path | None = None
+    allow_direct_head_expansion: bool = False
+    min_new_char_synth_per_epoch: int | None = None
 
     # Freeze / unfreeze & per-module LR parameters
     frozen_modules: tuple[str, ...] = ()
     freeze_bn_affine: bool = False
     freeze_bn_buffers: bool = True
+    unfreeze_bn_after_epoch: int | None = None
+    allow_live_bn_buffers: bool = False
+    bn_momentum: float | None = None
+    input_norm_mode: str = "imagenet"  # "imagenet" | "per_crop_std"
+    input_norm_std_floor: float = 1e-3
+    input_norm_valid_only: bool = False
+    teacher_input_norm_mode: str | None = None  # defaults to input_norm_mode when None
     module_lrs: dict[str, float] = field(default_factory=lambda: {
         "encoder": 2e-7,
         "projection": 1e-6,
@@ -78,10 +126,49 @@ class TrainConfig:
         self.rendered_manifest = Path(self.rendered_manifest)
         if self.vocab_path is not None:
             self.vocab_path = Path(self.vocab_path)
+        if self.source_vocab_path is not None:
+            self.source_vocab_path = Path(self.source_vocab_path)
+        if self.teacher_ckpt is not None:
+            self.teacher_ckpt = Path(self.teacher_ckpt)
+        if self.teacher_vocab_path is not None:
+            self.teacher_vocab_path = Path(self.teacher_vocab_path)
         if self.plan_path is not None:
             self.plan_path = Path(self.plan_path)
         if self.resume_ckpt is not None:
             self.resume_ckpt = Path(self.resume_ckpt)
+        if self.new_char_ledger_path is not None:
+            self.new_char_ledger_path = Path(self.new_char_ledger_path)
+        if self.stage_a_receipt_path is not None:
+            self.stage_a_receipt_path = Path(self.stage_a_receipt_path)
+        if self.arch_name is not None:
+            if self.arch_name not in ARCH_SPECS:
+                raise ValueError(f"Unknown arch_name={self.arch_name!r}; available={sorted(ARCH_SPECS)}")
+            spec = ARCH_SPECS[self.arch_name]
+            self.height_pool = spec["height_pool"]
+            self.stage_strides = tuple(tuple(s) for s in spec["stage_strides"])
+            self.expected_h = int(spec["expected_h"])
+            self.bilstm_layers = int(spec["bilstm_layers"])
+            if "temporal" in spec:
+                self.temporal = bool(spec["temporal"])
+            if "sequence_head" in spec:
+                self.sequence_head = str(spec["sequence_head"])
+            if "conformer_layers" in spec:
+                self.conformer_layers = int(spec["conformer_layers"])
+            if "conformer_heads" in spec:
+                self.conformer_heads = int(spec["conformer_heads"])
+            if "conformer_ffn_mult" in spec:
+                self.conformer_ffn_mult = float(spec["conformer_ffn_mult"])
+            if "conformer_conv_kernel" in spec:
+                self.conformer_conv_kernel = int(spec["conformer_conv_kernel"])
+            if "conformer_dropout" in spec:
+                self.conformer_dropout = float(spec["conformer_dropout"])
+            if "column_attention" in spec:
+                self.column_attention = bool(spec["column_attention"])
+        if self.row_policy not in ("all", "new_rows_only", "selected_rows"):
+            raise ValueError(f"Unknown row_policy={self.row_policy!r}")
+        if self.row_policy in ("new_rows_only", "selected_rows"):
+            # Row-only stage freezes condition/encoder/etc.
+            self.verify_nonzero_cond_grad = False
         if "condition" in self.frozen_modules:
             self.verify_nonzero_cond_grad = False
 
@@ -133,10 +220,147 @@ def preset_module_policy(preset: str) -> dict[str, Any]:
             "requires_fixed_plan": False,
             "expected_fixed_batches": None,
         },
+        "two_stage_a4_new_rows": {
+            "arch_name": "h4_k41",
+            "row_policy": "new_rows_only",
+            "frozen_modules": ("encoder", "projection", "condition", "temporal", "recurrent"),
+            "freeze_bn_affine": True,
+            "freeze_bn_buffers": True,
+            "module_lrs": {"classifier": 1e-3},
+            "weight_decay": 0.01,
+            "weight_decay_policy": "exclude_norm_bias",
+            "grad_clip_norm": 1.0,
+            "ema_decay": 0.999,
+            "epochs": 4,
+            "batch_size": 64,
+            "warmup_steps": 100,
+            "blank_nll_weight": 1.0,
+            "teacher_kl_weight": 1.0,
+            "teacher_kl_temperature": 2.0,
+            "expected_negative_fraction": 0.05,
+            "save_every_steps": (),
+            "save_each_epoch": True,
+            "requires_fixed_plan": False,
+            "expected_fixed_batches": None,
+            "default_stream_ratios": {
+                "synth_newchar": 0.40,
+                "synth_broad_retention": 0.35,
+                "old_yolo": 0.20,
+                "verified_blank_negative": 0.05,
+            },
+        },
+        "two_stage_b2_full": {
+            "arch_name": "h4_k41",
+            "row_policy": "all",
+            "frozen_modules": (),
+            "freeze_bn_affine": False,
+            "freeze_bn_buffers": True,
+            "module_lrs": {
+                "encoder": 5e-7,
+                "recurrent": 1e-6,
+                "projection": 1e-5,
+                "condition": 1e-5,
+                "temporal": 1e-5,
+                "classifier": 1e-4,
+            },
+            "weight_decay": 0.01,
+            "weight_decay_policy": "exclude_norm_bias",
+            "grad_clip_norm": 1.0,
+            "ema_decay": 0.999,
+            "epochs": 2,
+            "batch_size": 64,
+            "warmup_steps": 200,
+            "blank_nll_weight": 1.0,
+            "teacher_kl_weight": 1.0,
+            "teacher_kl_temperature": 2.0,
+            "expected_negative_fraction": 0.05,
+            "save_every_steps": (),
+            "save_each_epoch": True,
+            "requires_fixed_plan": False,
+            "expected_fixed_batches": None,
+            "default_stream_ratios": {
+                "new_real_train": 0.40,
+                "old_yolo": 0.20,
+                "synth_newchar": 0.20,
+                "synth_broad_retention": 0.15,
+                "verified_blank_negative": 0.05,
+            },
+        },
     }
     if preset not in presets:
         raise ValueError(f"Unknown preset {preset!r}; available={sorted(presets)}")
     return presets[preset]
+
+
+def audit_epoch_coverage(
+    records: list[dict[str, Any]],
+    *,
+    coverage_floors: dict[str, dict[str, Any]] | None = None,
+    expected_negative_fraction: float | None = None,
+    negative_fraction_tolerance: float = 0.01,
+    audit_scope: str = "full",
+    raise_on_violation: bool = True,
+) -> dict[str, Any]:
+    """Audit per-epoch stream mix, negative quota, and required per-character coverage floors."""
+    total = len(records)
+    stream_counts = Counter(str(r.get("stream", "unknown")) for r in records)
+    neg_count = sum(1 for r in records if bool(r.get("is_negative", False)))
+    neg_frac = neg_count / max(1, total)
+
+    violations: list[str] = []
+    if expected_negative_fraction is not None and audit_scope == "full":
+        if abs(neg_frac - expected_negative_fraction) > negative_fraction_tolerance + 1e-12:
+            violations.append(
+                f"negative_fraction={neg_frac:.4f} outside target {expected_negative_fraction:.4f} +/- {negative_fraction_tolerance:.4f}"
+            )
+
+    floor_reports: dict[str, Any] = {}
+    for group_name, spec in (coverage_floors or {}).items():
+        chars = list(spec.get("chars", []))
+        min_occ = int(spec.get("min_per_epoch", 100))
+        stream_filter = spec.get("stream_filter")
+        stream_prefix = spec.get("stream_prefix")
+        counts: Counter[str] = Counter()
+        for r in records:
+            if bool(r.get("is_negative", False)):
+                continue
+            st = str(r.get("stream", ""))
+            if stream_filter and st != str(stream_filter):
+                continue
+            if stream_prefix and not st.startswith(str(stream_prefix)):
+                continue
+            for ch in str(r.get("canonical_text", "")):
+                counts[ch] += 1
+        per_char = {ch: int(counts.get(ch, 0)) for ch in chars}
+        below = {ch: cnt for ch, cnt in per_char.items() if cnt < min_occ}
+        floor_reports[group_name] = {
+            "n_chars": len(chars),
+            "min_per_epoch_required": min_occ,
+            "stream_filter": stream_filter,
+            "stream_prefix": stream_prefix,
+            "min_observed": min(per_char.values()) if per_char else 0,
+            "max_observed": max(per_char.values()) if per_char else 0,
+            "below_floor": below,
+        }
+        if len(chars) <= 256:
+            floor_reports[group_name]["per_char"] = per_char
+        if below and audit_scope == "full":
+            violations.append(f"{group_name} has {len(below)} char(s) below floor {min_occ}: {list(below.items())[:5]}")
+
+    report = {
+        "audit_scope": audit_scope,
+        "total_records": total,
+        "negative_count": neg_count,
+        "negative_fraction": round(neg_frac, 6),
+        "expected_negative_fraction": expected_negative_fraction,
+        "stream_counts": dict(stream_counts),
+        "coverage_floors": floor_reports,
+        "violations": violations,
+        "passed": len(violations) == 0,
+    }
+    if raise_on_violation and violations:
+        raise ValueError(f"Epoch coverage audit failed ({audit_scope}): {violations}")
+    return report
 
 
 # ---------------------------------------------------------------------------

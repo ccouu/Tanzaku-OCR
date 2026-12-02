@@ -2,6 +2,8 @@
 
 This build investigates “processing finishes but no boxes appear”. No model weights, vocabulary, decoder or translation assets are changed. It retains the validated FP32 Core ML models.
 
+**Result update:** macOS CI passed and the user subsequently confirmed working OCR on the iPhone. This is qualitative confirmation; the exact root cause has not been isolated because multiple fixes shipped together. AGY implementation and regression guidance is in the [native tensor integration runbook](native_tensor_integration_runbook.md).
+
 ## On the phone
 
 1. Install the new unsigned IPA through the same Windows signing tool used for the first build. Confirm app version **1.0.1**, build **2** in the exported native diagnostics.

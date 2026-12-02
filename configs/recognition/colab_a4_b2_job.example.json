@@ -1,0 +1,21 @@
+{
+  "stage": "shared_a4_b2",
+  "session": "shared-a100",
+  "stage_dir": "../../outputs/recognition/experiments/shared_a4_b2",
+  "source_ckpt": "../../checkpoints/l2_menu1901_digit_recovery/epoch_03_raw.pt",
+  "remote_entrypoint": "-m src.recognition.pipeline",
+  "remote_args": ["pipeline", "--config", "payload/recipe.json", "--base-dir", "."],
+  "ckpt_subdirs": ["stage_a", "stage_b"],
+  "bundle_dirs": ["payload", "manifests", "images/real", "images/negatives"],
+  "expected_checkpoints": [
+    "stage_a/epoch_01.pt",
+    "stage_a/epoch_02.pt",
+    "stage_a/epoch_03.pt",
+    "stage_a/epoch_04.pt",
+    "stage_b/epoch_01.pt",
+    "stage_b/epoch_02.pt"
+  ],
+  "notification_session": "default",
+  "gpu": "A100",
+  "stop_on_done": true
+}
