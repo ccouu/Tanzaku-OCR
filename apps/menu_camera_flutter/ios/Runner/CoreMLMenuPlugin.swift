@@ -88,6 +88,12 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                         ],
                     ])
                 }
+                if missing.isEmpty {
+                    // Non-blocking background pre-warm on serial inferenceQueue while user aims camera.
+                    self.inferenceQueue.async { [weak self] in
+                        self?.inference.warmupModelsIfNeeded()
+                    }
+                }
             }
 
         case "startCameraPreview":

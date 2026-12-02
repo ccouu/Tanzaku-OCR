@@ -14,7 +14,7 @@ import Foundation
 import UIKit
 
 final class Stage4CoreMLInference {
-    static let bundleId = "stage4_l4v9_ema_2326_ppv6_lmv3_lexv3_20261201"
+    static let bundleId = "stage4_l4v10_ema_2326_ppv6_lmv3_lexv3_20261201"
     static let detectorImgSz = 960
     static let recognizerBuckets: [Int] = [64, 128, 256, 384, 512]
     static let perCropStdFloor: Float = 0.05
@@ -80,6 +80,40 @@ final class Stage4CoreMLInference {
         featExtractorModel = try MLModel(contentsOf: featURL, configuration: cfg)
         recurrentHeadModel = try MLModel(contentsOf: headURL, configuration: cfg)
         modelsLoaded = true
+    }
+
+    /// Background pre-warm: loads all 3 Core ML models and runs 1 tiny zero-tensor prediction
+    /// per model so ANE/GPU execution plans are compiled before the user taps shutter.
+    func warmupModelsIfNeeded() {
+        do {
+            try loadModelsIfNeeded()
+            if let det = detectorModel {
+                let detIn = try MLMultiArray(shape: [1, 3, 960, 960], dataType: .float32)
+                let detProv = try MLDictionaryFeatureProvider(dictionary: [
+                    "image_norm": MLFeatureValue(multiArray: detIn)
+                ])
+                _ = try? det.prediction(from: detProv)
+            }
+            if let feat = featExtractorModel {
+                let img = try MLMultiArray(shape: [1, 3, 64, 128], dataType: .float32)
+                let ori = try MLMultiArray(shape: [1], dataType: .float32)
+                ori[0] = 0.0
+                let featProv = try MLDictionaryFeatureProvider(dictionary: [
+                    "image": MLFeatureValue(multiArray: img),
+                    "orientation": MLFeatureValue(multiArray: ori),
+                ])
+                _ = try? feat.prediction(from: featProv)
+            }
+            if let head = recurrentHeadModel {
+                let vf = try MLMultiArray(shape: [1, 256, 16], dataType: .float32)
+                let headProv = try MLDictionaryFeatureProvider(dictionary: [
+                    "valid_features": MLFeatureValue(multiArray: vf)
+                ])
+                _ = try? head.prediction(from: headProv)
+            }
+        } catch {
+            // Best-effort warmup; any real load error will still be surfaced on capture.
+        }
     }
 
     /// Resize image preserving aspect ratio (max side == 960), place top-left on 960x960 BGR ImageNet-normalized

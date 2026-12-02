@@ -253,6 +253,7 @@ class IosCoreMLBackend implements MenuBackend {
   CharNGramLMV2? _lm;
   LexiconV3Index? _lexiconIndex;
   LexiconV3Pipeline? _lexPipe;
+  Future<void>? _textAssetsLoadFuture;
 
   final Map<String, _CachedCapture> _captures = {};
   final Map<String, PageRun> _runs = {};
@@ -276,6 +277,10 @@ class IosCoreMLBackend implements MenuBackend {
     _deviceName = (info['device_name'] as String?) ?? _deviceName;
     _bundleId = (info['bundle_id'] as String?) ?? _bundleId;
     _status = (info['status'] as String?) ?? 'unknown';
+    if (_status == 'ready') {
+      // Background pre-load vocab, CharLM, and Lexicon while the user aims the camera.
+      unawaited(_ensureTextAssetsLoaded().catchError((_) {}));
+    }
     return info;
   }
 
@@ -397,7 +402,19 @@ class IosCoreMLBackend implements MenuBackend {
     return report;
   }
 
-  Future<void> _ensureTextAssetsLoaded() async {
+  Future<void> _ensureTextAssetsLoaded() {
+    if (_charToId != null && _lm != null && _lexiconIndex != null) {
+      return Future<void>.value();
+    }
+    _textAssetsLoadFuture ??= _loadTextAssetsInternal().whenComplete(() {
+      if (_charToId == null || _lm == null || _lexiconIndex == null) {
+        _textAssetsLoadFuture = null;
+      }
+    });
+    return _textAssetsLoadFuture!;
+  }
+
+  Future<void> _loadTextAssetsInternal() async {
     if (_charToId == null) {
       final raw = await _bridge.loadBundledAssetBytes(
         'target_vocab_active.json',
