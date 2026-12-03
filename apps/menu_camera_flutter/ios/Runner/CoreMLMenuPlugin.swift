@@ -183,7 +183,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             )
             let best = madA <= madB ? (candA.dx, candA.dy, madA) : (candB.dx, candB.dy, madB)
             let chosen = mad0 <= best.2 ? (0.0, 0.0, mad0) : best
-            let tracked = chosen.2 < 22.0 && abs(chosen.0) <= w * 0.25 && abs(chosen.1) <= h * 0.25
+            let tracked = chosen.2 < 32.0 && abs(chosen.0) <= w * 0.25 && abs(chosen.1) <= h * 0.25
             return (tracked, chosen.0, chosen.1, chosen.2)
         } catch {
             return (false, 0.0, 0.0, mad0)
@@ -437,6 +437,11 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             let roiYNorm = (args["roi_y"] as? NSNumber)?.doubleValue ?? 0.28
             let roiWNorm = (args["roi_w"] as? NSNumber)?.doubleValue ?? 0.70
             let roiHNorm = (args["roi_h"] as? NSNumber)?.doubleValue ?? 0.36
+            let stillDriftThresh = max(
+                0.02,
+                min(0.15, (args["stability_drift_threshold"] as? NSNumber)?.doubleValue ?? 0.06)
+            )
+            let stillMadThresh = min(35.0, 14.0 + stillDriftThresh * 200.0)
             // Support both explicit request_detect and legacy allow_skip_detect.
             let requestDetect: Bool
             if let explicit = args["request_detect"] as? Bool {
@@ -531,7 +536,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                             currRoiSize: roiSize
                         )
                         stabilityDriftNorm = max(abs(stMotion.dxPx) / max(1.0, rw), abs(stMotion.dyPx) / max(1.0, rh))
-                        stabilityStable = stMotion.tracked && stabilityDriftNorm <= 0.025 && stMotion.mad < 14.0
+                        stabilityStable = stMotion.tracked && stabilityDriftNorm <= stillDriftThresh && stMotion.mad < stillMadThresh
                     }
                     if !stabilityStable {
                         self.stabilityAnchorRegCG = currRegCG

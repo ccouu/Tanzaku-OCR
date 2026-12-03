@@ -9,6 +9,7 @@ class AppSettings {
     this.enableLayoutGroupingAndPriceBias = false,
     this.enableCategoryBiasDecoding = false,
     this.spotlightBatchMode = 'progressive',
+    this.spotlightStillThreshold = 0.06,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -18,7 +19,8 @@ class AppSettings {
   final String decodeMode; // 'charlm_r1' | 'greedy'
   final bool enableLayoutGroupingAndPriceBias;
   final bool enableCategoryBiasDecoding;
-  final String spotlightBatchMode; // 'progressive' (3->4->3) | 'all_at_once' (<=10)
+  final String spotlightBatchMode; // 'progressive' (3->4->...) | 'all_at_once'
+  final double spotlightStillThreshold; // max ROI drift fraction (0.02..0.15) considered "still"
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -27,6 +29,7 @@ class AppSettings {
     bool? enableLayoutGroupingAndPriceBias,
     bool? enableCategoryBiasDecoding,
     String? spotlightBatchMode,
+    double? spotlightStillThreshold,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -37,6 +40,8 @@ class AppSettings {
       enableCategoryBiasDecoding:
           enableCategoryBiasDecoding ?? this.enableCategoryBiasDecoding,
       spotlightBatchMode: spotlightBatchMode ?? this.spotlightBatchMode,
+      spotlightStillThreshold:
+          spotlightStillThreshold ?? this.spotlightStillThreshold,
     );
   }
 
@@ -48,7 +53,8 @@ class AppSettings {
       other.decodeMode == decodeMode &&
       other.enableLayoutGroupingAndPriceBias == enableLayoutGroupingAndPriceBias &&
       other.enableCategoryBiasDecoding == enableCategoryBiasDecoding &&
-      other.spotlightBatchMode == spotlightBatchMode;
+      other.spotlightBatchMode == spotlightBatchMode &&
+      (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6;
 
   @override
   int get hashCode => Object.hash(
@@ -58,6 +64,7 @@ class AppSettings {
         enableLayoutGroupingAndPriceBias,
         enableCategoryBiasDecoding,
         spotlightBatchMode,
+        (spotlightStillThreshold * 1000).round(),
       );
 }
 

@@ -28,6 +28,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late bool _enableLayoutPrice;
   late bool _enableCategoryBias;
   late String _spotlightBatchMode;
+  late double _spotlightStillThreshold;
 
   @override
   void initState() {
@@ -38,6 +39,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _enableLayoutPrice = widget.initial.enableLayoutGroupingAndPriceBias;
     _enableCategoryBias = widget.initial.enableCategoryBiasDecoding;
     _spotlightBatchMode = widget.initial.spotlightBatchMode;
+    _spotlightStillThreshold = widget.initial.spotlightStillThreshold;
   }
 
   @override
@@ -76,6 +78,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           AppSettings.defaults.enableCategoryBiasDecoding;
                       _spotlightBatchMode =
                           AppSettings.defaults.spotlightBatchMode;
+                      _spotlightStillThreshold =
+                          AppSettings.defaults.spotlightStillThreshold;
                     });
                     widget.onReset();
                   },
@@ -172,11 +176,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
             const Divider(),
             const SizedBox(height: 4),
             const Text(
-              'Live Spotlight Batch Mode (Spotlight only)',
+              'Live Spotlight Settings (Spotlight only)',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
             const Text(
-              'Progressive publishes 3 → 4 → 3 crops (150 ms gap after each batch); All at once recognizes up to 10 crops in a single batch. Shutter mode is unaffected.',
+              'Progressive translates all detected lines in batches (3 → 4 → 4…, 150 ms gap); All at once recognizes all lines in one batch. Shutter mode is unaffected.',
               style: TextStyle(fontSize: 12, color: Colors.black54),
             ),
             const SizedBox(height: 6),
@@ -185,16 +189,36 @@ class _SettingsSheetState extends State<SettingsSheet> {
               segments: const [
                 ButtonSegment(
                   value: 'progressive',
-                  label: Text('Progressive (3→4→3)'),
+                  label: Text('Progressive (3→4→…)'),
                 ),
                 ButtonSegment(
                   value: 'all_at_once',
-                  label: Text('All at once (≤10)'),
+                  label: Text('All at once'),
                 ),
               ],
               selected: {_spotlightBatchMode},
               onSelectionChanged: (s) =>
                   setState(() => _spotlightBatchMode = s.first),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Stillness Tolerance (drift): ${(_spotlightStillThreshold * 100).round()}%',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text(
+              'Higher values tolerate more hand shake before resetting the 500 ms hold-still timer.',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            Slider(
+              key: const Key('settings_spotlight_still_slider'),
+              value: _spotlightStillThreshold.clamp(0.02, 0.15),
+              min: 0.02,
+              max: 0.15,
+              divisions: 13,
+              label: '${(_spotlightStillThreshold * 100).round()}%',
+              onChanged: (v) => setState(
+                () => _spotlightStillThreshold = (v * 100).round() / 100.0,
+              ),
             ),
                   ],
                 ),
@@ -213,6 +237,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     enableLayoutGroupingAndPriceBias: _enableLayoutPrice,
                     enableCategoryBiasDecoding: _enableCategoryBias,
                     spotlightBatchMode: _spotlightBatchMode,
+                    spotlightStillThreshold: _spotlightStillThreshold,
                   ));
                   Navigator.of(context).pop();
                 },

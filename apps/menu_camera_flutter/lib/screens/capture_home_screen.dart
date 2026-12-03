@@ -186,11 +186,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     switch (res.phase) {
       case 'dwelling':
         final pct = (res.dwellProgress * 100).round();
-        return pct > 0 ? 'Hold steady... $pct%' : 'Aim & hold steady (~1s)...';
+        return pct > 0 ? 'Hold steady... $pct%' : 'Aim & hold steady (~0.5s)...';
       case 'blurry_wait':
         return 'Focusing...';
       case 'invalidated_reacquiring':
-        return 'Target moved — hold steady (~1s)...';
+        return 'Target moved — hold steady (~0.5s)...';
       case 'suspended_motion':
         return 'Moving • paused (${res.items.length} shown, ${res.remainingCrops} queued)';
       case 'progressive_batch':
@@ -931,7 +931,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             )
           else if (items.isEmpty)
             const Text(
-              'Aim the green box at menu items and hold steady (~1s)...',
+              'Aim the green box at menu items and hold steady (~0.5s)...',
               style: TextStyle(color: Colors.white60, fontSize: 13),
             )
           else

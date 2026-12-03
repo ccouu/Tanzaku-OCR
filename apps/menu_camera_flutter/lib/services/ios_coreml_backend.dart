@@ -76,7 +76,7 @@ abstract class NativeFrameCapableIosCoreMLBridge {
   });
 }
 
-/// Optional Live Spotlight capability (zero-PNG ROI detect + 1–10 crop batch recognition + motion tracking).
+/// Optional Live Spotlight capability (zero-PNG ROI detect + batch recognition + motion tracking).
 abstract class LiveSpotlightCapableIosCoreMLBridge {
   Future<Map<String, dynamic>> runLiveSpotlightDetect({
     required double roiX,
@@ -85,6 +85,7 @@ abstract class LiveSpotlightCapableIosCoreMLBridge {
     required double roiH,
     bool allowSkipDetect = false,
     bool? requestDetect,
+    double stabilityDriftThreshold = 0.06,
   });
   Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
     required List<Map<String, dynamic>> crops,
@@ -255,6 +256,7 @@ class MethodChannelIosCoreMLBridge
     required double roiH,
     bool allowSkipDetect = false,
     bool? requestDetect,
+    double stabilityDriftThreshold = 0.06,
   }) async {
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'runLiveSpotlightDetect',
@@ -265,6 +267,7 @@ class MethodChannelIosCoreMLBridge
         'roi_h': roiH,
         'allow_skip_detect': allowSkipDetect,
         'request_detect': requestDetect ?? !allowSkipDetect,
+        'stability_drift_threshold': stabilityDriftThreshold,
       },
     );
     if (res == null) throw StateError('runLiveSpotlightDetect returned null');
@@ -448,9 +451,9 @@ class IosCoreMLBackend implements MenuBackend {
   DateTime? _spotlightLastBatchCompletedAt;
   int _spotlightSessionEpoch = 0;
   String? _spotlightSettingsKey;
-  static const int spotlightStabilityDwellMs = 1000;
+  static const int spotlightStabilityDwellMs = 500;
   static const int spotlightInterBatchGapMs = 150;
-  static const int spotlightMaxCrops = 10;
+  static const int spotlightMaxCrops = 60;
 
   void _emitRunUpdate(String runId, PageRun run) {
     _runs[runId] = run;
@@ -1427,17 +1430,18 @@ class IosCoreMLBackend implements MenuBackend {
 
   int get spotlightSessionEpoch => _spotlightSessionEpoch;
 
-  /// Compute progressive (`3 -> 4 -> 3`, truncated naturally) or `all_at_once` (`<=10`) chunk sizes.
+  /// Compute progressive (`3 -> 4 -> 4 -> ...`, draining all detected boxes) or `all_at_once` chunk sizes.
   static List<int> spotlightBatchChunkSizes(int totalCount, String mode) {
     final capped = totalCount.clamp(0, spotlightMaxCrops);
     if (capped <= 0) return const [];
     if (mode == 'all_at_once') return <int>[capped];
-    const pattern = <int>[3, 4, 3];
     final out = <int>[];
     var remaining = capped;
-    for (final chunk in pattern) {
-      if (remaining <= 0) break;
-      final take = remaining < chunk ? remaining : chunk;
+    final first = remaining < 3 ? remaining : 3;
+    out.add(first);
+    remaining -= first;
+    while (remaining > 0) {
+      final take = remaining < 4 ? remaining : 4;
       out.add(take);
       remaining -= take;
     }
@@ -1445,7 +1449,7 @@ class IosCoreMLBackend implements MenuBackend {
   }
 
   String _spotlightConfigKey(AppSettings s) =>
-      '${_configId(s)}_sb_${s.spotlightBatchMode}';
+      '${_configId(s)}_sb_${s.spotlightBatchMode}_st_${(s.spotlightStillThreshold * 100).round()}';
 
   void _resetSpotlightKeyframe({bool resetDwell = false}) {
     _spotlightHasActiveKeyframe = false;
@@ -1705,6 +1709,7 @@ class IosCoreMLBackend implements MenuBackend {
       roiH: roiH,
       allowSkipDetect: true,
       requestDetect: false,
+      stabilityDriftThreshold: settings.spotlightStillThreshold,
     );
     var detectMs = tSw.elapsedMicroseconds / 1000.0;
     if (startEpoch != _spotlightSessionEpoch) {
@@ -1918,6 +1923,7 @@ class IosCoreMLBackend implements MenuBackend {
       roiH: roiH,
       allowSkipDetect: false,
       requestDetect: true,
+      stabilityDriftThreshold: settings.spotlightStillThreshold,
     );
     detectMs += dSw.elapsedMicroseconds / 1000.0;
     if (startEpoch != _spotlightSessionEpoch) {

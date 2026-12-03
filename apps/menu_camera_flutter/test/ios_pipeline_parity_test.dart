@@ -405,33 +405,44 @@ void main() {
       expect(delHits.map((h) => h.term), contains('焼餃子'));
     });
 
-    test('Spotlight batch chunking supports Progressive (3->4->3) and All-at-once (<=10)', () {
+    test('Spotlight batch chunking drains all detected boxes in Progressive (3->4->4->...) and All-at-once', () {
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(10, 'progressive'), [3, 4, 3]);
-      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'progressive'), [3, 4, 3]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'progressive'), [3, 4, 4, 1]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(15, 'progressive'), [3, 4, 4, 4]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(7, 'progressive'), [3, 4]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(5, 'progressive'), [3, 2]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(2, 'progressive'), [2]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(0, 'progressive'), isEmpty);
 
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(10, 'all_at_once'), [10]);
-      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'all_at_once'), [10]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'all_at_once'), [12]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(5, 'all_at_once'), [5]);
       expect(IosCoreMLBackend.spotlightBatchChunkSizes(0, 'all_at_once'), isEmpty);
     });
 
-    test('SettingsStore persists spotlightBatchMode with Progressive default', () async {
+    test('SettingsStore persists spotlightBatchMode & spotlightStillThreshold with defaults', () async {
       SharedPreferences.setMockInitialValues({});
       final store = SettingsStore();
       final def = await store.load();
       expect(def.spotlightBatchMode, 'progressive');
+      expect(def.spotlightStillThreshold, closeTo(0.06, 1e-6));
 
-      await store.save(def.copyWith(spotlightBatchMode: 'all_at_once'));
+      await store.save(
+        def.copyWith(
+          spotlightBatchMode: 'all_at_once',
+          spotlightStillThreshold: 0.11,
+        ),
+      );
       final loaded = await store.load();
       expect(loaded.spotlightBatchMode, 'all_at_once');
+      expect(loaded.spotlightStillThreshold, closeTo(0.11, 1e-6));
 
       final reset = await store.reset();
       expect(reset.spotlightBatchMode, 'progressive');
-      expect((await store.load()).spotlightBatchMode, 'progressive');
+      expect(reset.spotlightStillThreshold, closeTo(0.06, 1e-6));
+      final afterReset = await store.load();
+      expect(afterReset.spotlightBatchMode, 'progressive');
+      expect(afterReset.spotlightStillThreshold, closeTo(0.06, 1e-6));
     });
 
     test('Native frame ID, watchRun push, 1s dwell/drift, progressive 3->2 (150ms gap), suspend/resume, invalidation, no repeated detect, & stale rejection', () async {
@@ -487,7 +498,7 @@ void main() {
       expect(dReset.dwellProgress, 0.0);
       expect(bridge.fullDetectCalls, 0);
 
-      // Fresh 1000ms stability dwell (jitter stays within stability anchor)
+      // Fresh 500ms stability dwell (jitter stays within stability anchor)
       fakeNow = fakeNow.add(const Duration(milliseconds: 50));
       bridge.stabilityStable = true;
       await backend.runLiveSpotlightStep(
@@ -495,8 +506,16 @@ void main() {
       );
       expect(bridge.fullDetectCalls, 0);
 
-      // +1000ms continuous stability -> ONE PP-OCRv6 pass + IMMEDIATE first Progressive batch of 3
-      fakeNow = fakeNow.add(const Duration(milliseconds: 1000));
+      // +400ms (< 500ms) -> still dwelling
+      fakeNow = fakeNow.add(const Duration(milliseconds: 400));
+      final d400 = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+      );
+      expect(d400.phase, 'dwelling');
+      expect(bridge.fullDetectCalls, 0);
+
+      // +100ms more (500ms continuous stability) -> ONE PP-OCRv6 pass + IMMEDIATE first Progressive batch of 3
+      fakeNow = fakeNow.add(const Duration(milliseconds: 100));
       final p1 = await backend.runLiveSpotlightStep(
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
@@ -693,6 +712,7 @@ class _FakeSpotlightAndNativeBridge
     required double roiH,
     bool allowSkipDetect = false,
     bool? requestDetect,
+    double stabilityDriftThreshold = 0.06,
   }) async {
     final doDetect = requestDetect ?? !allowSkipDetect;
     onDetectHook?.call();
