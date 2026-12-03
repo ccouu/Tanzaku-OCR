@@ -61,12 +61,17 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   static const double _spotRoiY = 0.22;
   static const double _spotRoiW = 0.72;
   static const double _spotRoiH = 0.34;
+  static const int _spotTargetCadenceMs = 50;
   bool _spotlightActive = false;
   bool _spotlightPaused = false;
   bool _spotlightLoopRunning = false;
-  LiveSpotlightResult? _spotlightResult;
+  int _spotlightUiSession = 0;
   DateTime? _spotlightLastNonEmptyAt;
-  String? _spotlightError;
+  DateTime? _spotlightLastCardTimingAt;
+  final ValueNotifier<_SpotlightOverlayState> _spotlightOverlayNotifier =
+      ValueNotifier<_SpotlightOverlayState>(const _SpotlightOverlayState.empty());
+  final ValueNotifier<_SpotlightCardState> _spotlightCardNotifier =
+      ValueNotifier<_SpotlightCardState>(const _SpotlightCardState.scanning());
 
   // Frontend monotonic Stopwatch (independent of server clocks — zero cross-process subtraction)
   Stopwatch? _clientStopwatch;
@@ -114,8 +119,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   @override
   void dispose() {
     _spotlightActive = false;
+    _spotlightUiSession++;
     _pollTimer?.cancel();
     unawaited(_runSubscription?.cancel());
+    _spotlightOverlayNotifier.dispose();
+    _spotlightCardNotifier.dispose();
     _webcam.dispose();
     super.dispose();
   }
@@ -129,14 +137,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     final wasActive = _spotlightActive;
     _spotlightActive = false;
     _spotlightPaused = false;
+    _spotlightUiSession++;
     if (wasActive && widget.backend is IosCoreMLBackend) {
       unawaited((widget.backend as IosCoreMLBackend).clearLiveSpotlightCache());
     }
+    _spotlightOverlayNotifier.value = const _SpotlightOverlayState.empty();
+    _spotlightCardNotifier.value = const _SpotlightCardState.scanning();
     if (updateUi && mounted) {
-      setState(() {
-        _spotlightResult = null;
-        _spotlightError = null;
-      });
+      setState(() {});
     }
   }
 
@@ -145,14 +153,93 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       _stopSpotlight();
       return;
     }
+    _spotlightUiSession++;
+    _spotlightLastNonEmptyAt = null;
+    _spotlightLastCardTimingAt = null;
+    _spotlightOverlayNotifier.value = const _SpotlightOverlayState.empty();
+    _spotlightCardNotifier.value = const _SpotlightCardState.scanning();
     setState(() {
       _spotlightActive = true;
       _spotlightPaused = false;
-      _spotlightError = null;
-      _spotlightResult = null;
-      _spotlightLastNonEmptyAt = null;
     });
     unawaited(_runSpotlightLoop());
+  }
+
+  void _toggleSpotlightPause() {
+    _spotlightPaused = !_spotlightPaused;
+    _spotlightUiSession++;
+    final curOverlay = _spotlightOverlayNotifier.value;
+    _spotlightOverlayNotifier.value = _SpotlightOverlayState(
+      items: curOverlay.items,
+      isPaused: _spotlightPaused,
+    );
+    final curCard = _spotlightCardNotifier.value;
+    _spotlightCardNotifier.value = _SpotlightCardState(
+      items: curCard.items,
+      timingText: curCard.timingText,
+      isPaused: _spotlightPaused,
+      error: curCard.error,
+    );
+  }
+
+  static String _formatSpotlightTiming(LiveSpotlightResult res) {
+    switch (res.phase) {
+      case 'dwelling':
+        final pct = (res.dwellProgress * 100).round();
+        return pct > 0 ? 'Hold steady... $pct%' : 'Aim & hold steady (~1s)...';
+      case 'blurry_wait':
+        return 'Focusing...';
+      case 'invalidated_reacquiring':
+        return 'Target moved — hold steady (~1s)...';
+      case 'suspended_motion':
+        return 'Moving • paused (${res.items.length} shown, ${res.remainingCrops} queued)';
+      case 'progressive_batch':
+      case 'progressive_waiting':
+        final tot = res.items.length + res.remainingCrops;
+        return 'Progressive ${res.items.length}/$tot (${res.totalMs.round()} ms)';
+      case 'empty_locked':
+        return 'No menu items in reticle';
+      case 'locked':
+        return res.trackedFullSkip
+            ? 'Locked (${res.items.length} items • ${res.totalMs.round()} ms)'
+            : 'Done (${res.items.length} items • ${res.totalMs.round()} ms)';
+      default:
+        return '${res.totalMs.round()} ms (det ${res.detectMs.round()} + rec ${res.recMs.round()} + lm ${res.decodeLookupMs.round()})';
+    }
+  }
+
+  void _publishSpotlightResult(LiveSpotlightResult res, DateTime now) {
+    // 1. Update overlay CustomPaint independently (skip identical/sub-pixel jitter frames).
+    if (!res.unchangedFrame) {
+      final nextOverlay = _SpotlightOverlayState(
+        items: res.items,
+        isPaused: _spotlightPaused,
+      );
+      if (!_spotlightOverlayNotifier.value.visuallyEquals(nextOverlay)) {
+        _spotlightOverlayNotifier.value = nextOverlay;
+      }
+    }
+
+    // 2. Update translation card independently (avoid rebuilding on identical locked frames).
+    final curCard = _spotlightCardNotifier.value;
+    final itemsChanged = !_SpotlightCardState.sameItemsText(curCard.items, res.items);
+    final timingDue = _spotlightLastCardTimingAt == null ||
+        now.difference(_spotlightLastCardTimingAt!).inMilliseconds >= 300;
+    final nextTiming = (itemsChanged || !res.trackedFullSkip || timingDue)
+        ? _formatSpotlightTiming(res)
+        : curCard.timingText;
+    final nextCard = _SpotlightCardState(
+      items: itemsChanged ? res.items : curCard.items,
+      timingText: nextTiming,
+      isPaused: _spotlightPaused,
+      error: null,
+    );
+    if (!curCard.visuallyEquals(nextCard)) {
+      if (nextTiming != curCard.timingText) {
+        _spotlightLastCardTimingAt = now;
+      }
+      _spotlightCardNotifier.value = nextCard;
+    }
   }
 
   Future<void> _runSpotlightLoop() async {
@@ -161,9 +248,12 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     try {
       while (_spotlightActive && mounted && _stillImageBytes == null) {
         if (_spotlightPaused || !_webcam.isReady) {
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await Future<void>.delayed(const Duration(milliseconds: 80));
           continue;
         }
+        final cycleSw = Stopwatch()..start();
+        final mySession = _spotlightUiSession;
+        final snapSettings = _settings;
         try {
           final backend = widget.backend as IosCoreMLBackend;
           final res = await backend.runLiveSpotlightStep(
@@ -171,36 +261,53 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             roiY: _spotRoiY,
             roiW: _spotRoiW,
             roiH: _spotRoiH,
-            settings: _settings,
-            maxCrops: 3,
+            settings: snapSettings,
+            maxCrops: IosCoreMLBackend.spotlightMaxCrops,
           );
           if (!mounted || !_spotlightActive) break;
+          // Reject stale results if paused, stopped, or settings changed mid-flight.
+          if (res.stale ||
+              mySession != _spotlightUiSession ||
+              _spotlightPaused ||
+              snapSettings != _settings) {
+            continue;
+          }
           final now = DateTime.now();
-          if (res.items.isNotEmpty) {
+          if (res.invalidated) {
+            // Immediately fade/clear stale translations on tracking loss or safety threshold exceeded.
+            _spotlightLastNonEmptyAt = null;
+            _publishSpotlightResult(res, now);
+          } else if (res.items.isNotEmpty) {
             _spotlightLastNonEmptyAt = now;
-            setState(() {
-              _spotlightResult = res;
-              _spotlightError = null;
-            });
+            _publishSpotlightResult(res, now);
           } else {
-            // Brief 650ms hold to avoid blank flicker on single blurry frames.
+            // Brief 650ms hold only when not explicitly invalidated.
             final holdElapsed = _spotlightLastNonEmptyAt == null
                 ? 9999
                 : now.difference(_spotlightLastNonEmptyAt!).inMilliseconds;
             if (holdElapsed > 650) {
-              setState(() {
-                _spotlightResult = res;
-                _spotlightError = null;
-              });
+              _publishSpotlightResult(res, now);
             }
           }
         } catch (e) {
           if (!mounted || !_spotlightActive) break;
-          setState(() => _spotlightError = '$e');
+          if (mySession == _spotlightUiSession && !_spotlightPaused) {
+            final cur = _spotlightCardNotifier.value;
+            _spotlightCardNotifier.value = _SpotlightCardState(
+              items: cur.items,
+              timingText: cur.timingText,
+              isPaused: _spotlightPaused,
+              error: '$e',
+            );
+          }
           await Future<void>.delayed(const Duration(milliseconds: 250));
+          continue;
         }
-        // Short cool-down between cycles to keep iPhone thermals low.
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        // Target ~50 ms tracking cadence (sleep only the remaining budget, never fixed post-sleep).
+        final remainingMs = _spotTargetCadenceMs - cycleSw.elapsedMilliseconds;
+        if (remainingMs > 0) {
+          await Future<void>.delayed(Duration(milliseconds: remainingMs));
+        }
       }
     } finally {
       _spotlightLoopRunning = false;
@@ -626,7 +733,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   }
 
   Widget _buildPreviewView() {
-    final spot = _spotlightResult;
     return Container(
       color: Colors.black,
       child: Column(
@@ -638,16 +744,19 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                 _webcam.buildPreview(),
                 if (_spotlightActive)
                   IgnorePointer(
-                    child: CustomPaint(
-                      painter: _SpotlightOverlayPainter(
-                        roi: const Rect.fromLTWH(
-                          _spotRoiX,
-                          _spotRoiY,
-                          _spotRoiW,
-                          _spotRoiH,
+                    child: ValueListenableBuilder<_SpotlightOverlayState>(
+                      valueListenable: _spotlightOverlayNotifier,
+                      builder: (context, ov, _) => CustomPaint(
+                        painter: _SpotlightOverlayPainter(
+                          roi: const Rect.fromLTWH(
+                            _spotRoiX,
+                            _spotRoiY,
+                            _spotRoiW,
+                            _spotRoiH,
+                          ),
+                          items: ov.items,
+                          isPaused: ov.isPaused,
                         ),
-                        items: spot?.items ?? const [],
-                        isPaused: _spotlightPaused,
                       ),
                     ),
                   ),
@@ -676,7 +785,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     left: 14,
                     right: 14,
                     bottom: 14,
-                    child: _buildSpotlightCard(spot),
+                    child: ValueListenableBuilder<_SpotlightCardState>(
+                      valueListenable: _spotlightCardNotifier,
+                      builder: (context, card, _) => _buildSpotlightCard(card),
+                    ),
                   ),
               ],
             ),
@@ -749,20 +861,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     );
   }
 
-  Widget _buildSpotlightCard(LiveSpotlightResult? spot) {
-    final items = spot?.items ?? const <LiveSpotlightItem>[];
-    final String timingText;
-    if (spot == null) {
-      timingText = 'scanning...';
-    } else if (spot.trackedFullSkip) {
-      timingText = 'Locked (${spot.totalMs.round()} ms • tracked)';
-    } else if (spot.reusedCount > 0) {
-      timingText =
-          '${spot.totalMs.round()} ms (${spot.reusedCount} cached, ${spot.freshCount} new)';
-    } else {
-      timingText =
-          '${spot.totalMs.round()} ms (det ${spot.detectMs.round()} + rec ${spot.recMs.round()} + lm ${spot.decodeLookupMs.round()})';
-    }
+  Widget _buildSpotlightCard(_SpotlightCardState card) {
+    final items = card.items;
+    final timingText = card.timingText;
+    final isPaused = card.isPaused;
+    final error = card.error;
 
     return Container(
       key: const Key('live_spotlight_card'),
@@ -771,9 +874,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         color: const Color(0xE60F172A),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: _spotlightPaused
-              ? Colors.amberAccent
-              : const Color(0xFF10B981),
+          color: isPaused ? Colors.amberAccent : const Color(0xFF10B981),
           width: 1.4,
         ),
       ),
@@ -784,16 +885,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           Row(
             children: [
               Icon(
-                _spotlightPaused ? Icons.pause_circle : Icons.bolt,
+                isPaused ? Icons.pause_circle : Icons.bolt,
                 size: 16,
-                color: _spotlightPaused
-                    ? Colors.amberAccent
-                    : const Color(0xFF10B981),
+                color: isPaused ? Colors.amberAccent : const Color(0xFF10B981),
               ),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  _spotlightPaused ? 'Paused • $timingText' : timingText,
+                  isPaused ? 'Paused • $timingText' : timingText,
                   style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 11,
@@ -804,15 +903,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
               ),
               InkWell(
                 key: const Key('spotlight_pause_btn'),
-                onTap: () =>
-                    setState(() => _spotlightPaused = !_spotlightPaused),
+                onTap: _toggleSpotlightPause,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 6,
                     vertical: 2,
                   ),
                   child: Text(
-                    _spotlightPaused ? 'Resume' : 'Freeze',
+                    isPaused ? 'Resume' : 'Freeze',
                     style: const TextStyle(
                       color: Colors.amberAccent,
                       fontSize: 12,
@@ -824,60 +922,72 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             ],
           ),
           const SizedBox(height: 6),
-          if (_spotlightError != null)
+          if (error != null)
             Text(
-              'Spotlight error: $_spotlightError',
+              'Spotlight error: $error',
               style: const TextStyle(color: Colors.redAccent, fontSize: 12),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             )
           else if (items.isEmpty)
             const Text(
-              'Aim the green box at 1–3 menu items...',
+              'Aim the green box at menu items and hold steady (~1s)...',
               style: TextStyle(color: Colors.white60, fontSize: 13),
             )
           else
-            for (var i = 0; i < items.length; i++) ...[
-              if (i > 0) const Divider(height: 10, color: Colors.white12),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Flexible(
-                    child: Text(
-                      items[i].japanese,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    for (var i = 0; i < items.length; i++) ...[
+                      if (i > 0)
+                        const Divider(height: 10, color: Colors.white12),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              items[i].japanese,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (items[i].reading.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '(${items[i].reading})',
+                              style: const TextStyle(
+                                color: Colors.white54,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ),
-                  ),
-                  if (items[i].reading.isNotEmpty) ...[
-                    const SizedBox(width: 6),
-                    Text(
-                      '(${items[i].reading})',
-                      style: const TextStyle(
-                        color: Colors.white54,
-                        fontSize: 11,
-                      ),
-                    ),
+                      if (items[i].english.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            items[i].english,
+                            style: const TextStyle(
+                              color: Color(0xFF34D399),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
                   ],
-                ],
-              ),
-              if (items[i].english.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: Text(
-                    items[i].english,
-                    style: const TextStyle(
-                      color: Color(0xFF34D399),
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
                 ),
-            ],
+              ),
+            ),
         ],
       ),
     );
@@ -1272,4 +1382,77 @@ class _SpotlightOverlayPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SpotlightOverlayPainter old) =>
       old.roi != roi || old.items != items || old.isPaused != isPaused;
+}
+
+class _SpotlightOverlayState {
+  const _SpotlightOverlayState({
+    required this.items,
+    required this.isPaused,
+  });
+
+  const _SpotlightOverlayState.empty()
+      : items = const [],
+        isPaused = false;
+
+  final List<LiveSpotlightItem> items;
+  final bool isPaused;
+
+  bool visuallyEquals(_SpotlightOverlayState other) {
+    if (isPaused != other.isPaused || items.length != other.items.length) {
+      return false;
+    }
+    for (var i = 0; i < items.length; i++) {
+      final a = items[i].normalizedPolygon;
+      final b = other.items[i].normalizedPolygon;
+      if (a.length != b.length) return false;
+      for (var j = 0; j < a.length; j++) {
+        if ((a[j][0] - b[j][0]).abs() > 0.001 ||
+            (a[j][1] - b[j][1]).abs() > 0.001) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+}
+
+class _SpotlightCardState {
+  const _SpotlightCardState({
+    required this.items,
+    required this.timingText,
+    required this.isPaused,
+    required this.error,
+  });
+
+  const _SpotlightCardState.scanning()
+      : items = const [],
+        timingText = 'scanning...',
+        isPaused = false,
+        error = null;
+
+  final List<LiveSpotlightItem> items;
+  final String timingText;
+  final bool isPaused;
+  final String? error;
+
+  static bool sameItemsText(
+    List<LiveSpotlightItem> a,
+    List<LiveSpotlightItem> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].japanese != b[i].japanese ||
+          a[i].english != b[i].english ||
+          a[i].reading != b[i].reading) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool visuallyEquals(_SpotlightCardState other) =>
+      isPaused == other.isPaused &&
+      timingText == other.timingText &&
+      error == other.error &&
+      sameItemsText(items, other.items);
 }

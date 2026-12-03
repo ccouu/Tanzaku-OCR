@@ -76,7 +76,7 @@ abstract class NativeFrameCapableIosCoreMLBridge {
   });
 }
 
-/// Optional Live Spotlight capability (zero-PNG ROI detect + 1–3 crop batch recognition + motion tracking).
+/// Optional Live Spotlight capability (zero-PNG ROI detect + 1–10 crop batch recognition + motion tracking).
 abstract class LiveSpotlightCapableIosCoreMLBridge {
   Future<Map<String, dynamic>> runLiveSpotlightDetect({
     required double roiX,
@@ -84,6 +84,7 @@ abstract class LiveSpotlightCapableIosCoreMLBridge {
     required double roiW,
     required double roiH,
     bool allowSkipDetect = false,
+    bool? requestDetect,
   });
   Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
     required List<Map<String, dynamic>> crops,
@@ -121,6 +122,12 @@ class LiveSpotlightResult {
     required this.streamWidth,
     required this.streamHeight,
     this.trackedFullSkip = false,
+    this.unchangedFrame = false,
+    this.stale = false,
+    this.invalidated = false,
+    this.phase = 'scanning',
+    this.dwellProgress = 0.0,
+    this.remainingCrops = 0,
     this.reusedCount = 0,
     this.freshCount = 0,
   });
@@ -133,6 +140,12 @@ class LiveSpotlightResult {
   final int streamWidth;
   final int streamHeight;
   final bool trackedFullSkip;
+  final bool unchangedFrame;
+  final bool stale;
+  final bool invalidated;
+  final String phase;
+  final double dwellProgress;
+  final int remainingCrops;
   final int reusedCount;
   final int freshCount;
 }
@@ -241,6 +254,7 @@ class MethodChannelIosCoreMLBridge
     required double roiW,
     required double roiH,
     bool allowSkipDetect = false,
+    bool? requestDetect,
   }) async {
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'runLiveSpotlightDetect',
@@ -250,6 +264,7 @@ class MethodChannelIosCoreMLBridge
         'roi_w': roiW,
         'roi_h': roiH,
         'allow_skip_detect': allowSkipDetect,
+        'request_detect': requestDetect ?? !allowSkipDetect,
       },
     );
     if (res == null) throw StateError('runLiveSpotlightDetect returned null');
@@ -360,16 +375,6 @@ class _CachedCropOcr {
   final String? previewPngB64;
 }
 
-class _TrackedSpotlightEntry {
-  const _TrackedSpotlightEntry({
-    required this.roiPolygon,
-    required this.item,
-  });
-
-  final List<List<double>> roiPolygon;
-  final LiveSpotlightItem item;
-}
-
 class _CachedCapture {
   _CachedCapture({
     required this.captureId,
@@ -392,7 +397,9 @@ class IosCoreMLBackend implements MenuBackend {
     Map<String, int>? charToId,
     CharNGramLMV2? lm,
     LexiconV3Index? lexiconIndex,
-  }) : _bridge = bridge ?? MethodChannelIosCoreMLBridge() {
+    DateTime Function()? clock,
+  }) : _bridge = bridge ?? MethodChannelIosCoreMLBridge(),
+       _clock = clock ?? DateTime.now {
     _charToId = charToId;
     _lm = lm;
     _lexiconIndex = lexiconIndex;
@@ -408,6 +415,7 @@ class IosCoreMLBackend implements MenuBackend {
   }
 
   final IosCoreMLNativeBridge _bridge;
+  final DateTime Function() _clock;
   String _deviceName = 'iOS Device (Core ML)';
   String _bundleId = 'stage4_l2v09_ema_2250_ppv6_lmv2_lexv3_20261128';
   String _status = 'initializing';
@@ -429,11 +437,20 @@ class IosCoreMLBackend implements MenuBackend {
   String? _activeRunId;
   Future<void> _serialChain = Future<void>.value();
 
-  // Live Spotlight motion-tracking & confidence-gated recognition cache
-  List<_TrackedSpotlightEntry> _spotlightCache = const [];
-  int _spotlightSkipStreak = 0;
+  // Live Spotlight stability dwell, keyframe tracking, progressive (3->4->3) queue, & stale rejection
+  bool _spotlightHasActiveKeyframe = false;
+  bool _spotlightTargetDrained = false;
+  List<ObbDetection> _spotlightKeyframeDets = const [];
+  List<LiveSpotlightItem?> _spotlightKeyframeItems = const [];
+  List<int> _spotlightPendingIndices = const [];
+  List<int> _spotlightBatchPlan = const [];
+  DateTime? _spotlightStableSince;
+  DateTime? _spotlightLastBatchCompletedAt;
+  int _spotlightSessionEpoch = 0;
   String? _spotlightSettingsKey;
-  static const int _maxSpotlightSkipStreak = 12;
+  static const int spotlightStabilityDwellMs = 1000;
+  static const int spotlightInterBatchGapMs = 150;
+  static const int spotlightMaxCrops = 10;
 
   void _emitRunUpdate(String runId, PageRun run) {
     _runs[runId] = run;
@@ -1408,9 +1425,44 @@ class IosCoreMLBackend implements MenuBackend {
   bool get supportsLiveSpotlight =>
       _bridge is LiveSpotlightCapableIosCoreMLBridge;
 
+  int get spotlightSessionEpoch => _spotlightSessionEpoch;
+
+  /// Compute progressive (`3 -> 4 -> 3`, truncated naturally) or `all_at_once` (`<=10`) chunk sizes.
+  static List<int> spotlightBatchChunkSizes(int totalCount, String mode) {
+    final capped = totalCount.clamp(0, spotlightMaxCrops);
+    if (capped <= 0) return const [];
+    if (mode == 'all_at_once') return <int>[capped];
+    const pattern = <int>[3, 4, 3];
+    final out = <int>[];
+    var remaining = capped;
+    for (final chunk in pattern) {
+      if (remaining <= 0) break;
+      final take = remaining < chunk ? remaining : chunk;
+      out.add(take);
+      remaining -= take;
+    }
+    return out;
+  }
+
+  String _spotlightConfigKey(AppSettings s) =>
+      '${_configId(s)}_sb_${s.spotlightBatchMode}';
+
+  void _resetSpotlightKeyframe({bool resetDwell = false}) {
+    _spotlightHasActiveKeyframe = false;
+    _spotlightTargetDrained = false;
+    _spotlightKeyframeDets = const [];
+    _spotlightKeyframeItems = const [];
+    _spotlightPendingIndices = const [];
+    _spotlightBatchPlan = const [];
+    _spotlightLastBatchCompletedAt = null;
+    if (resetDwell) {
+      _spotlightStableSince = null;
+    }
+  }
+
   Future<void> clearLiveSpotlightCache() async {
-    _spotlightCache = const [];
-    _spotlightSkipStreak = 0;
+    _spotlightSessionEpoch++;
+    _resetSpotlightKeyframe(resetDwell: true);
     _spotlightSettingsKey = null;
     if (_bridge is LiveSpotlightCapableIosCoreMLBridge) {
       await (_bridge as LiveSpotlightCapableIosCoreMLBridge)
@@ -1418,133 +1470,432 @@ class IosCoreMLBackend implements MenuBackend {
     }
   }
 
-  static double _polyAabbIou(
-    List<List<double>> a,
-    List<List<double>> b, {
-    double shiftBx = 0.0,
-    double shiftBy = 0.0,
+  List<LiveSpotlightItem> _buildShiftedSpotlightItems({
+    required double roiPxX,
+    required double roiPxY,
+    required double dxPx,
+    required double dyPx,
+    required int streamW,
+    required int streamH,
   }) {
-    if (a.isEmpty || b.isEmpty) return 0.0;
-    var ax0 = a.first[0], ax1 = a.first[0], ay0 = a.first[1], ay1 = a.first[1];
-    for (final p in a) {
-      if (p[0] < ax0) ax0 = p[0];
-      if (p[0] > ax1) ax1 = p[0];
-      if (p[1] < ay0) ay0 = p[1];
-      if (p[1] > ay1) ay1 = p[1];
+    if (streamW <= 0 || streamH <= 0) return const [];
+    final out = <LiveSpotlightItem>[];
+    for (var i = 0; i < _spotlightKeyframeItems.length; i++) {
+      final item = _spotlightKeyframeItems[i];
+      if (item == null) continue;
+      final pts = _spotlightKeyframeDets[i].points;
+      final normPoly = pts
+          .map(
+            (p) => <double>[
+              ((roiPxX + p[0] + dxPx) / streamW).clamp(0.0, 1.0),
+              ((roiPxY + p[1] + dyPx) / streamH).clamp(0.0, 1.0),
+            ],
+          )
+          .toList(growable: false);
+      out.add(
+        LiveSpotlightItem(
+          japanese: item.japanese,
+          english: item.english,
+          reading: item.reading,
+          matchMethod: item.matchMethod,
+          confidence: item.confidence,
+          normalizedPolygon: normPoly,
+        ),
+      );
     }
-    var bx0 = b.first[0] + shiftBx, bx1 = bx0;
-    var by0 = b.first[1] + shiftBy, by1 = by0;
-    for (final p in b) {
-      final px = p[0] + shiftBx;
-      final py = p[1] + shiftBy;
-      if (px < bx0) bx0 = px;
-      if (px > bx1) bx1 = px;
-      if (py < by0) by0 = py;
-      if (py > by1) by1 = py;
-    }
-    final ix0 = ax0 > bx0 ? ax0 : bx0;
-    final iy0 = ay0 > by0 ? ay0 : by0;
-    final ix1 = ax1 < bx1 ? ax1 : bx1;
-    final iy1 = ay1 < by1 ? ay1 : by1;
-    final iw = ix1 - ix0;
-    final ih = iy1 - iy0;
-    if (iw <= 0 || ih <= 0) return 0.0;
-    final inter = iw * ih;
-    final areaA = (ax1 - ax0) * (ay1 - ay0);
-    final areaB = (bx1 - bx0) * (by1 - by0);
-    final union = areaA + areaB - inter;
-    return union > 0 ? inter / union : 0.0;
+    return out;
   }
 
-  /// Runs a single fast Live Spotlight cycle on a cropped center ROI (1–3 dishes max)
-  /// with motion tracking + two-level confidence-gated caching:
-  ///   - Level 1: If all cached dishes have confidence >= [reuseConfidenceThreshold] and
-  ///     motion is small/static, skips PP-OCRv6 + Conformer + CharLM completely (~4–8 ms).
-  ///   - Level 2: On keyframe re-detect, matches newly detected boxes against motion-shifted
-  ///     high-confidence cached boxes (IoU >= 0.50) and only runs recognizer on unmatched/low-conf crops.
+  Future<({double recMs, double decodeLookupMs, int count, bool stale})>
+      _runSpotlightRecognizeChunk({
+    required LiveSpotlightCapableIosCoreMLBridge liveBridge,
+    required List<int> indices,
+    required AppSettings settings,
+    required int startEpoch,
+    required double roiPxX,
+    required double roiPxY,
+    required int streamW,
+    required int streamH,
+  }) async {
+    final charToId = _charToId!;
+    final idToChar = _idToChar!;
+    final lm = _lm!;
+    final lexPipe = _lexPipe!;
+
+    final rSw = Stopwatch()..start();
+    final batchReq = indices
+        .map(
+          (idx) => <String, dynamic>{
+            'polygon': _spotlightKeyframeDets[idx].points,
+            'orientation_flag': _spotlightKeyframeDets[idx].orientationFlag,
+          },
+        )
+        .toList(growable: false);
+    final batchOut = await liveBridge.runLiveSpotlightRecognizeBatch(
+      crops: batchReq,
+    );
+    final recMs = rSw.elapsedMicroseconds / 1000.0;
+    if (startEpoch != _spotlightSessionEpoch) {
+      return (recMs: recMs, decodeLookupMs: 0.0, count: 0, stale: true);
+    }
+
+    final dlSw = Stopwatch()..start();
+    final decodedTexts = <String>[];
+    final decodedLogps = <List<List<double>>?>[];
+    final decodedMinProbs = <double?>[];
+    final decodedMinMargins = <double?>[];
+    final decodedConfs = <double>[];
+
+    for (var k = 0; k < indices.length && k < batchOut.length; k++) {
+      final selIdx = indices[k];
+      final recOut = batchOut[k];
+      final isMulti = recOut['multi_window'] as bool? ?? false;
+      if (isMulti) {
+        final ranges = ((recOut['window_ranges'] as List?) ?? const [])
+            .map((r) => (r as List).map((v) => (v as num).toInt()).toList())
+            .toList();
+        final paths = ((recOut['window_paths'] as List?) ?? const [])
+            .map((p) => (p as List).map((v) => (v as num).toInt()).toList())
+            .toList();
+        final mergedIds = mergeOwnedWindowTokens(paths, ranges);
+        final rawMerged = mergedIds.map((id) => idToChar[id] ?? '').join();
+        decodedTexts.add(canonicalizeOcrText(rawMerged));
+        decodedLogps.add(null);
+        decodedMinProbs.add(null);
+        decodedMinMargins.add(null);
+        decodedConfs.add(_spotlightKeyframeDets[selIdx].confidence);
+      } else {
+        final validT = (recOut['valid_T'] as num).toInt();
+        final lbBytes = recOut['logits_f32'] as Uint8List;
+        final floats = decodeNativeFloat32Bytes(lbBytes);
+        final classes = validT > 0 ? floats.length ~/ validT : 2327;
+        final rawTC = List<List<double>>.generate(
+          validT,
+          (t) => List<double>.generate(
+            classes,
+            (c) => floats[t * classes + c],
+          ),
+        );
+        final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+        final dRes = decodeWithR1Routing(
+          logpTC: logpTC,
+          idToChar: idToChar,
+          mode: settings.decodeMode,
+          alphaLm: settings.charLmAlpha,
+          lm: lm,
+          adaptiveConfidence: true,
+        );
+        decodedTexts.add(dRes.text);
+        decodedLogps.add(logpTC);
+        decodedMinProbs.add(dRes.minProb);
+        decodedMinMargins.add(dRes.minMargin);
+        decodedConfs.add(dRes.minProb);
+      }
+    }
+
+    await lexPipe.prefetchPageTerms(decodedTexts);
+    if (startEpoch != _spotlightSessionEpoch) {
+      return (
+        recMs: recMs,
+        decodeLookupMs: dlSw.elapsedMicroseconds / 1000.0,
+        count: 0,
+        stale: true,
+      );
+    }
+
+    final results = <int, LiveSpotlightItem>{};
+    for (var k = 0; k < decodedTexts.length; k++) {
+      final rawText = decodedTexts[k].trim();
+      if (rawText.isEmpty) continue;
+      final selIdx = indices[k];
+      final tr = await lexPipe.lookupAndFormat(
+        rawText,
+        logpTC: decodedLogps[k],
+        charToId: charToId,
+        idToChar: idToChar,
+        minProb: decodedMinProbs[k],
+        minMargin: decodedMinMargins[k],
+      );
+      if (startEpoch != _spotlightSessionEpoch) {
+        return (
+          recMs: recMs,
+          decodeLookupMs: dlSw.elapsedMicroseconds / 1000.0,
+          count: 0,
+          stale: true,
+        );
+      }
+      final normPoly = _spotlightKeyframeDets[selIdx].points
+          .map(
+            (p) => <double>[
+              ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
+              ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
+            ],
+          )
+          .toList(growable: false);
+      final bestEn =
+          (tr.reviewedWholePhraseEn != null &&
+              tr.reviewedWholePhraseEn!.isNotEmpty)
+          ? tr.reviewedWholePhraseEn!
+          : tr.primaryEnglish;
+      final reading = tr.components
+          .map((c) => c.reading)
+          .where((r) => r.isNotEmpty)
+          .join(' ');
+      results[selIdx] = LiveSpotlightItem(
+        japanese: rawText,
+        english: bestEn,
+        reading: reading,
+        matchMethod: tr.translationStatus,
+        confidence: decodedConfs[k],
+        normalizedPolygon: normPoly,
+      );
+    }
+    final decodeLookupMs = dlSw.elapsedMicroseconds / 1000.0;
+
+    for (final entry in results.entries) {
+      _spotlightKeyframeItems[entry.key] = entry.value;
+    }
+    return (
+      recMs: recMs,
+      decodeLookupMs: decodeLookupMs,
+      count: indices.length,
+      stale: false,
+    );
+  }
+
+  /// Runs a single Live Spotlight step (~50 ms tracking cadence):
+  ///   1) Always runs cheap BGRA/Vision tracking (`requestDetect: false`) first.
+  ///   2) Waits for ~1000 ms continuous reticle stability (allowing small hand jitter,
+  ///      rejecting slow pans via stability-anchor drift) before running ONE PP-OCRv6
+  ///      poly960 detection pass for up to 10 center-ranked boxes.
+  ///   3) Recognizes detected crops using either `progressive` (`3 -> 4 -> 3`, 0 ms before
+  ///      first batch, 150 ms AFTER each batch completes) or `all_at_once` (`<=10` in 1 batch).
+  ///   4) Suspends queued batches on meaningful motion, resumes if the same keyframe settles,
+  ///      and invalidates/reacquires after a fresh dwell if tracking is lost or safety drift exceeded.
+  ///   5) Never re-runs PP-OCRv6 on a stable drained target.
   Future<LiveSpotlightResult> runLiveSpotlightStep({
     required double roiX,
     required double roiY,
     required double roiW,
     required double roiH,
     required AppSettings settings,
-    int maxCrops = 3,
-    double reuseConfidenceThreshold = 0.85,
+    int maxCrops = spotlightMaxCrops,
   }) async {
     if (_bridge is! LiveSpotlightCapableIosCoreMLBridge) {
       throw UnsupportedError('Live Spotlight requires native iOS Core ML bridge');
     }
     final totalSw = Stopwatch()..start();
     await _ensureTextAssetsLoaded();
-    final charToId = _charToId!;
-    final idToChar = _idToChar!;
-    final lm = _lm!;
-    final lexPipe = _lexPipe!;
     final liveBridge = _bridge as LiveSpotlightCapableIosCoreMLBridge;
 
-    final cfgKey = _configId(settings);
+    final cfgKey = _spotlightConfigKey(settings);
     if (_spotlightSettingsKey != cfgKey) {
-      _spotlightCache = const [];
-      _spotlightSkipStreak = 0;
+      _spotlightSessionEpoch++;
+      _resetSpotlightKeyframe(resetDwell: true);
       _spotlightSettingsKey = cfgKey;
     }
+    final startEpoch = _spotlightSessionEpoch;
 
-    final allHighConf =
-        _spotlightCache.isNotEmpty &&
-        _spotlightCache.every(
-          (e) =>
-              e.item.confidence >= reuseConfidenceThreshold &&
-              e.item.japanese.isNotEmpty,
-        );
-    final allowSkipDetect =
-        allHighConf && _spotlightSkipStreak < _maxSpotlightSkipStreak;
-
-    final dSw = Stopwatch()..start();
-    final detRaw = await liveBridge.runLiveSpotlightDetect(
+    // Step 1: Cheap ~50 ms tracking call (zero full-res rasterization, zero PP-OCRv6).
+    final tSw = Stopwatch()..start();
+    final trackRaw = await liveBridge.runLiveSpotlightDetect(
       roiX: roiX,
       roiY: roiY,
       roiW: roiW,
       roiH: roiH,
-      allowSkipDetect: allowSkipDetect,
+      allowSkipDetect: true,
+      requestDetect: false,
     );
-    final detectMs = dSw.elapsedMicroseconds / 1000.0;
-
-    final roiPxX = (detRaw['roi_px_x'] as num).toDouble();
-    final roiPxY = (detRaw['roi_px_y'] as num).toDouble();
-    final roiPxW = (detRaw['roi_px_w'] as num).toDouble();
-    final roiPxH = (detRaw['roi_px_h'] as num).toDouble();
-    final streamW = (detRaw['stream_width'] as num).toInt();
-    final streamH = (detRaw['stream_height'] as num).toInt();
-    final skippedDetect = (detRaw['skipped_detect'] as bool?) ?? false;
-    final motionTracked = (detRaw['motion_tracked'] as bool?) ?? false;
-    final dxPx = (detRaw['motion_dx_px'] as num?)?.toDouble() ?? 0.0;
-    final dyPx = (detRaw['motion_dy_px'] as num?)?.toDouble() ?? 0.0;
-
-    // Level 1 fast-path: return motion-shifted cached detections with zero Core ML calls.
-    if (skippedDetect && allHighConf && streamW > 0 && streamH > 0) {
-      _spotlightSkipStreak++;
-      final shiftedItems = _spotlightCache
-          .map((entry) {
-            final normPoly = entry.roiPolygon
-                .map(
-                  (p) => <double>[
-                    ((roiPxX + p[0] + dxPx) / streamW).clamp(0.0, 1.0),
-                    ((roiPxY + p[1] + dyPx) / streamH).clamp(0.0, 1.0),
-                  ],
-                )
-                .toList(growable: false);
-            return LiveSpotlightItem(
-              japanese: entry.item.japanese,
-              english: entry.item.english,
-              reading: entry.item.reading,
-              matchMethod: entry.item.matchMethod,
-              confidence: entry.item.confidence,
-              normalizedPolygon: normPoly,
-            );
-          })
-          .toList(growable: false);
+    var detectMs = tSw.elapsedMicroseconds / 1000.0;
+    if (startEpoch != _spotlightSessionEpoch) {
       return LiveSpotlightResult(
-        items: shiftedItems,
+        items: const [],
+        totalMs: totalSw.elapsedMicroseconds / 1000.0,
+        detectMs: detectMs,
+        recMs: 0,
+        decodeLookupMs: 0,
+        streamWidth: 0,
+        streamHeight: 0,
+        stale: true,
+        phase: 'stale',
+      );
+    }
+
+    final roiPxX = (trackRaw['roi_px_x'] as num).toDouble();
+    final roiPxY = (trackRaw['roi_px_y'] as num).toDouble();
+    final streamW = (trackRaw['stream_width'] as num).toInt();
+    final streamH = (trackRaw['stream_height'] as num).toInt();
+    final unchangedFrame = (trackRaw['unchanged_frame'] as bool?) ?? false;
+    final keyframeValid = (trackRaw['motion_tracked'] as bool?) ?? false;
+    final stabilityStable = (trackRaw['stability_stable'] as bool?) ?? false;
+    final isBlurry = (trackRaw['blurry'] as bool?) ?? false;
+    final dxPx = (trackRaw['motion_dx_px'] as num?)?.toDouble() ?? 0.0;
+    final dyPx = (trackRaw['motion_dy_px'] as num?)?.toDouble() ?? 0.0;
+
+    final now = _clock();
+    if (stabilityStable && !isBlurry) {
+      _spotlightStableSince ??= now;
+    } else {
+      _spotlightStableSince = null;
+    }
+
+    // Step 2: Active keyframe lifecycle (track, drain progressive queue, or invalidate).
+    if (_spotlightHasActiveKeyframe) {
+      if (!keyframeValid) {
+        // Tracking lost or safety movement threshold (>18% ROI) exceeded: invalidate & reacquire.
+        _resetSpotlightKeyframe(resetDwell: true);
+        return LiveSpotlightResult(
+          items: const [],
+          totalMs: totalSw.elapsedMicroseconds / 1000.0,
+          detectMs: detectMs,
+          recMs: 0,
+          decodeLookupMs: 0,
+          streamWidth: streamW,
+          streamHeight: streamH,
+          trackedFullSkip: true,
+          invalidated: true,
+          phase: 'invalidated_reacquiring',
+        );
+      }
+
+      // Active keyframe is valid: shift already-recognized polygons smoothly with motion.
+      final shiftedSoFar = _buildShiftedSpotlightItems(
+        roiPxX: roiPxX,
+        roiPxY: roiPxY,
+        dxPx: dxPx,
+        dyPx: dyPx,
+        streamW: streamW,
+        streamH: streamH,
+      );
+
+      if (_spotlightTargetDrained || _spotlightPendingIndices.isEmpty) {
+        // Stable drained target: ZERO repeated detector or recognizer calls!
+        return LiveSpotlightResult(
+          items: shiftedSoFar,
+          totalMs: totalSw.elapsedMicroseconds / 1000.0,
+          detectMs: detectMs,
+          recMs: 0,
+          decodeLookupMs: 0,
+          streamWidth: streamW,
+          streamHeight: streamH,
+          trackedFullSkip: true,
+          unchangedFrame: unchangedFrame,
+          phase: 'locked',
+          reusedCount: shiftedSoFar.length,
+          freshCount: 0,
+          remainingCrops: 0,
+        );
+      }
+
+      // Queued progressive batches remain: suspend during meaningful motion.
+      if (!stabilityStable) {
+        return LiveSpotlightResult(
+          items: shiftedSoFar,
+          totalMs: totalSw.elapsedMicroseconds / 1000.0,
+          detectMs: detectMs,
+          recMs: 0,
+          decodeLookupMs: 0,
+          streamWidth: streamW,
+          streamHeight: streamH,
+          trackedFullSkip: true,
+          unchangedFrame: unchangedFrame,
+          phase: 'suspended_motion',
+          reusedCount: shiftedSoFar.length,
+          freshCount: 0,
+          remainingCrops: _spotlightPendingIndices.length,
+        );
+      }
+
+      // Same valid keyframe is stable: enforce 150 ms inter-batch gap AFTER previous batch completed.
+      final sinceLastBatchMs = _spotlightLastBatchCompletedAt == null
+          ? spotlightInterBatchGapMs
+          : now.difference(_spotlightLastBatchCompletedAt!).inMilliseconds;
+      if (sinceLastBatchMs < spotlightInterBatchGapMs) {
+        return LiveSpotlightResult(
+          items: shiftedSoFar,
+          totalMs: totalSw.elapsedMicroseconds / 1000.0,
+          detectMs: detectMs,
+          recMs: 0,
+          decodeLookupMs: 0,
+          streamWidth: streamW,
+          streamHeight: streamH,
+          trackedFullSkip: true,
+          unchangedFrame: unchangedFrame,
+          phase: 'progressive_waiting',
+          reusedCount: shiftedSoFar.length,
+          freshCount: 0,
+          remainingCrops: _spotlightPendingIndices.length,
+        );
+      }
+
+      // Dispatch the next queued recognition batch (only one in flight).
+      final nextSize = _spotlightBatchPlan.isNotEmpty
+          ? _spotlightBatchPlan.first
+          : _spotlightPendingIndices.length;
+      final chunkIndices = _spotlightPendingIndices.take(nextSize).toList(growable: false);
+      final chunkRes = await _runSpotlightRecognizeChunk(
+        liveBridge: liveBridge,
+        indices: chunkIndices,
+        settings: settings,
+        startEpoch: startEpoch,
+        roiPxX: roiPxX,
+        roiPxY: roiPxY,
+        streamW: streamW,
+        streamH: streamH,
+      );
+      if (chunkRes.stale) {
+        return LiveSpotlightResult(
+          items: const [],
+          totalMs: totalSw.elapsedMicroseconds / 1000.0,
+          detectMs: detectMs,
+          recMs: chunkRes.recMs,
+          decodeLookupMs: chunkRes.decodeLookupMs,
+          streamWidth: streamW,
+          streamHeight: streamH,
+          stale: true,
+          phase: 'stale',
+        );
+      }
+
+      _spotlightPendingIndices =
+          _spotlightPendingIndices.skip(chunkIndices.length).toList();
+      if (_spotlightBatchPlan.isNotEmpty) {
+        _spotlightBatchPlan = _spotlightBatchPlan.skip(1).toList();
+      }
+      _spotlightLastBatchCompletedAt = _clock();
+      _spotlightTargetDrained = _spotlightPendingIndices.isEmpty;
+
+      final updatedItems = _buildShiftedSpotlightItems(
+        roiPxX: roiPxX,
+        roiPxY: roiPxY,
+        dxPx: dxPx,
+        dyPx: dyPx,
+        streamW: streamW,
+        streamH: streamH,
+      );
+      return LiveSpotlightResult(
+        items: updatedItems,
+        totalMs: totalSw.elapsedMicroseconds / 1000.0,
+        detectMs: detectMs,
+        recMs: chunkRes.recMs,
+        decodeLookupMs: chunkRes.decodeLookupMs,
+        streamWidth: streamW,
+        streamHeight: streamH,
+        trackedFullSkip: false,
+        phase: _spotlightTargetDrained ? 'locked' : 'progressive_batch',
+        reusedCount: shiftedSoFar.length,
+        freshCount: chunkRes.count,
+        remainingCrops: _spotlightPendingIndices.length,
+      );
+    }
+
+    // Step 3: No active keyframe — wait for ~1000 ms continuous stability dwell before detection.
+    final dwellMs = _spotlightStableSince == null
+        ? 0
+        : now.difference(_spotlightStableSince!).inMilliseconds;
+    if (dwellMs < spotlightStabilityDwellMs || isBlurry) {
+      return LiveSpotlightResult(
+        items: const [],
         totalMs: totalSw.elapsedMicroseconds / 1000.0,
         detectMs: detectMs,
         recMs: 0,
@@ -1552,12 +1903,43 @@ class IosCoreMLBackend implements MenuBackend {
         streamWidth: streamW,
         streamHeight: streamH,
         trackedFullSkip: true,
-        reusedCount: shiftedItems.length,
-        freshCount: 0,
+        unchangedFrame: unchangedFrame,
+        phase: isBlurry ? 'blurry_wait' : 'dwelling',
+        dwellProgress: (dwellMs / spotlightStabilityDwellMs).clamp(0.0, 1.0),
       );
     }
 
-    _spotlightSkipStreak = 0;
+    // Step 4: Stability dwell qualified! Run ONE PP-OCRv6 poly960 detection pass (up to 10 boxes).
+    final dSw = Stopwatch()..start();
+    final detRaw = await liveBridge.runLiveSpotlightDetect(
+      roiX: roiX,
+      roiY: roiY,
+      roiW: roiW,
+      roiH: roiH,
+      allowSkipDetect: false,
+      requestDetect: true,
+    );
+    detectMs += dSw.elapsedMicroseconds / 1000.0;
+    if (startEpoch != _spotlightSessionEpoch) {
+      return LiveSpotlightResult(
+        items: const [],
+        totalMs: totalSw.elapsedMicroseconds / 1000.0,
+        detectMs: detectMs,
+        recMs: 0,
+        decodeLookupMs: 0,
+        streamWidth: streamW,
+        streamHeight: streamH,
+        stale: true,
+        phase: 'stale',
+      );
+    }
+
+    final detRoiPxX = (detRaw['roi_px_x'] as num).toDouble();
+    final detRoiPxY = (detRaw['roi_px_y'] as num).toDouble();
+    final detRoiPxW = (detRaw['roi_px_w'] as num).toDouble();
+    final detRoiPxH = (detRaw['roi_px_h'] as num).toDouble();
+    final detStreamW = (detRaw['stream_width'] as num).toInt();
+    final detStreamH = (detRaw['stream_height'] as num).toInt();
 
     final probBytes = detRaw['prob_map_f32'] as Uint8List;
     final probFloats = decodeNativeFloat32Bytes(probBytes);
@@ -1576,22 +1958,28 @@ class IosCoreMLBackend implements MenuBackend {
       boxThresh: settings.yoloConfidence,
     );
 
-    if (dets.isEmpty || streamW <= 0 || streamH <= 0) {
-      _spotlightCache = const [];
+    if (dets.isEmpty || detStreamW <= 0 || detStreamH <= 0) {
+      _spotlightHasActiveKeyframe = true;
+      _spotlightTargetDrained = true;
+      _spotlightKeyframeDets = const [];
+      _spotlightKeyframeItems = const [];
+      _spotlightPendingIndices = const [];
+      _spotlightBatchPlan = const [];
       return LiveSpotlightResult(
         items: const [],
         totalMs: totalSw.elapsedMicroseconds / 1000.0,
         detectMs: detectMs,
         recMs: 0,
         decodeLookupMs: 0,
-        streamWidth: streamW,
-        streamHeight: streamH,
+        streamWidth: detStreamW,
+        streamHeight: detStreamH,
+        phase: 'empty_locked',
       );
     }
 
-    // Rank detections by distance to the ROI center so we always translate what the user aims at.
-    final centerX = roiPxW * 0.5;
-    final centerY = roiPxH * 0.5;
+    // Rank detections by distance to ROI center and keep up to 10 (or maxCrops).
+    final centerX = detRoiPxW * 0.5;
+    final centerY = detRoiPxH * 0.5;
     final ranked = List<ObbDetection>.from(dets)
       ..sort((a, b) {
         double dist2(ObbDetection d) {
@@ -1602,217 +1990,80 @@ class IosCoreMLBackend implements MenuBackend {
             sy += p[1];
           }
           final n = d.points.isEmpty ? 1 : d.points.length;
-          final dx = (sx / n - centerX) / (roiPxW > 1 ? roiPxW : 1);
-          final dy = (sy / n - centerY) / (roiPxH > 1 ? roiPxH : 1);
+          final dx = (sx / n - centerX) / (detRoiPxW > 1 ? detRoiPxW : 1);
+          final dy = (sy / n - centerY) / (detRoiPxH > 1 ? detRoiPxH : 1);
           return dx * dx + dy * dy;
         }
 
         return dist2(a).compareTo(dist2(b));
       });
-    final selected = ranked.take(maxCrops).toList(growable: false);
+    final cappedMax = maxCrops.clamp(1, spotlightMaxCrops);
+    final selected = ranked.take(cappedMax).toList(growable: false);
 
-    // Level 2: Reuse high-confidence cached items whose motion-shifted box overlaps IoU >= 0.50.
-    final prevCache = _spotlightCache;
-    final claimedPrev = <int>{};
-    final reusedBySlot = List<LiveSpotlightItem?>.filled(selected.length, null);
-    final freshIndices = <int>[];
+    _spotlightHasActiveKeyframe = true;
+    _spotlightKeyframeDets = selected;
+    _spotlightKeyframeItems = List<LiveSpotlightItem?>.filled(selected.length, null);
+    _spotlightPendingIndices = List<int>.generate(selected.length, (i) => i);
+    _spotlightBatchPlan = spotlightBatchChunkSizes(
+      selected.length,
+      settings.spotlightBatchMode,
+    );
+    _spotlightTargetDrained = false;
 
-    for (var i = 0; i < selected.length; i++) {
-      LiveSpotlightItem? matched;
-      if (motionTracked && prevCache.isNotEmpty) {
-        var bestIdx = -1;
-        var bestIou = 0.50;
-        for (var j = 0; j < prevCache.length; j++) {
-          if (claimedPrev.contains(j)) continue;
-          final cand = prevCache[j];
-          if (cand.item.confidence < reuseConfidenceThreshold ||
-              cand.item.japanese.isEmpty) {
-            continue;
-          }
-          final iou = _polyAabbIou(
-            selected[i].points,
-            cand.roiPolygon,
-            shiftBx: dxPx,
-            shiftBy: dyPx,
-          );
-          if (iou >= bestIou) {
-            bestIou = iou;
-            bestIdx = j;
-          }
-        }
-        if (bestIdx >= 0) {
-          claimedPrev.add(bestIdx);
-          final prevItem = prevCache[bestIdx].item;
-          final normPoly = selected[i].points
-              .map(
-                (p) => <double>[
-                  ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
-                  ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
-                ],
-              )
-              .toList(growable: false);
-          matched = LiveSpotlightItem(
-            japanese: prevItem.japanese,
-            english: prevItem.english,
-            reading: prevItem.reading,
-            matchMethod: prevItem.matchMethod,
-            confidence: prevItem.confidence,
-            normalizedPolygon: normPoly,
-          );
-        }
-      }
-      if (matched != null) {
-        reusedBySlot[i] = matched;
-      } else {
-        freshIndices.add(i);
-      }
-    }
-
-    var recMs = 0.0;
-    var decodeLookupMs = 0.0;
-    final freshBySlot = <int, LiveSpotlightItem>{};
-
-    if (freshIndices.isNotEmpty) {
-      final rSw = Stopwatch()..start();
-      final batchReq = freshIndices
-          .map(
-            (idx) => <String, dynamic>{
-              'polygon': selected[idx].points,
-              'orientation_flag': selected[idx].orientationFlag,
-            },
-          )
-          .toList(growable: false);
-      final batchOut = await liveBridge.runLiveSpotlightRecognizeBatch(
-        crops: batchReq,
-      );
-      recMs = rSw.elapsedMicroseconds / 1000.0;
-
-      final dlSw = Stopwatch()..start();
-      final decodedTexts = <String>[];
-      final decodedLogps = <List<List<double>>?>[];
-      final decodedMinProbs = <double?>[];
-      final decodedMinMargins = <double?>[];
-      final decodedConfs = <double>[];
-
-      for (var k = 0; k < freshIndices.length && k < batchOut.length; k++) {
-        final selIdx = freshIndices[k];
-        final recOut = batchOut[k];
-        final isMulti = recOut['multi_window'] as bool? ?? false;
-        if (isMulti) {
-          final ranges = ((recOut['window_ranges'] as List?) ?? const [])
-              .map((r) => (r as List).map((v) => (v as num).toInt()).toList())
-              .toList();
-          final paths = ((recOut['window_paths'] as List?) ?? const [])
-              .map((p) => (p as List).map((v) => (v as num).toInt()).toList())
-              .toList();
-          final mergedIds = mergeOwnedWindowTokens(paths, ranges);
-          final rawMerged = mergedIds.map((id) => idToChar[id] ?? '').join();
-          decodedTexts.add(canonicalizeOcrText(rawMerged));
-          decodedLogps.add(null);
-          decodedMinProbs.add(null);
-          decodedMinMargins.add(null);
-          decodedConfs.add(selected[selIdx].confidence);
-        } else {
-          final validT = (recOut['valid_T'] as num).toInt();
-          final lbBytes = recOut['logits_f32'] as Uint8List;
-          final floats = decodeNativeFloat32Bytes(lbBytes);
-          final classes = validT > 0 ? floats.length ~/ validT : 2327;
-          final rawTC = List<List<double>>.generate(
-            validT,
-            (t) => List<double>.generate(
-              classes,
-              (c) => floats[t * classes + c],
-            ),
-          );
-          final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
-          final dRes = decodeWithR1Routing(
-            logpTC: logpTC,
-            idToChar: idToChar,
-            mode: settings.decodeMode,
-            alphaLm: settings.charLmAlpha,
-            lm: lm,
-            adaptiveConfidence: true,
-          );
-          decodedTexts.add(dRes.text);
-          decodedLogps.add(logpTC);
-          decodedMinProbs.add(dRes.minProb);
-          decodedMinMargins.add(dRes.minMargin);
-          decodedConfs.add(dRes.minProb);
-        }
-      }
-
-      await lexPipe.prefetchPageTerms(decodedTexts);
-      for (var k = 0; k < decodedTexts.length; k++) {
-        final rawText = decodedTexts[k].trim();
-        if (rawText.isEmpty) continue;
-        final selIdx = freshIndices[k];
-        final tr = await lexPipe.lookupAndFormat(
-          rawText,
-          logpTC: decodedLogps[k],
-          charToId: charToId,
-          idToChar: idToChar,
-          minProb: decodedMinProbs[k],
-          minMargin: decodedMinMargins[k],
-        );
-        final normPoly = selected[selIdx].points
-            .map(
-              (p) => <double>[
-                ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
-                ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
-              ],
-            )
-            .toList(growable: false);
-        final bestEn =
-            (tr.reviewedWholePhraseEn != null &&
-                tr.reviewedWholePhraseEn!.isNotEmpty)
-            ? tr.reviewedWholePhraseEn!
-            : tr.primaryEnglish;
-        final reading = tr.components
-            .map((c) => c.reading)
-            .where((r) => r.isNotEmpty)
-            .join(' ');
-        freshBySlot[selIdx] = LiveSpotlightItem(
-          japanese: rawText,
-          english: bestEn,
-          reading: reading,
-          matchMethod: tr.translationStatus,
-          confidence: decodedConfs[k],
-          normalizedPolygon: normPoly,
-        );
-      }
-      decodeLookupMs = dlSw.elapsedMicroseconds / 1000.0;
-    }
-
-    final items = <LiveSpotlightItem>[];
-    final nextCache = <_TrackedSpotlightEntry>[];
-    var reusedCount = 0;
-    var freshCount = 0;
-    for (var i = 0; i < selected.length; i++) {
-      final item = reusedBySlot[i] ?? freshBySlot[i];
-      if (item == null) continue;
-      if (reusedBySlot[i] != null) {
-        reusedCount++;
-      } else {
-        freshCount++;
-      }
-      items.add(item);
-      nextCache.add(
-        _TrackedSpotlightEntry(roiPolygon: selected[i].points, item: item),
+    // Immediately dispatch the FIRST recognition batch (0 ms extra delay).
+    final firstSize = _spotlightBatchPlan.first;
+    final firstIndices = _spotlightPendingIndices.take(firstSize).toList(growable: false);
+    final firstRes = await _runSpotlightRecognizeChunk(
+      liveBridge: liveBridge,
+      indices: firstIndices,
+      settings: settings,
+      startEpoch: startEpoch,
+      roiPxX: detRoiPxX,
+      roiPxY: detRoiPxY,
+      streamW: detStreamW,
+      streamH: detStreamH,
+    );
+    if (firstRes.stale) {
+      return LiveSpotlightResult(
+        items: const [],
+        totalMs: totalSw.elapsedMicroseconds / 1000.0,
+        detectMs: detectMs,
+        recMs: firstRes.recMs,
+        decodeLookupMs: firstRes.decodeLookupMs,
+        streamWidth: detStreamW,
+        streamHeight: detStreamH,
+        stale: true,
+        phase: 'stale',
       );
     }
-    _spotlightCache = nextCache;
 
+    _spotlightPendingIndices =
+        _spotlightPendingIndices.skip(firstIndices.length).toList();
+    _spotlightBatchPlan = _spotlightBatchPlan.skip(1).toList();
+    _spotlightLastBatchCompletedAt = _clock();
+    _spotlightTargetDrained = _spotlightPendingIndices.isEmpty;
+
+    final firstItems = _buildShiftedSpotlightItems(
+      roiPxX: detRoiPxX,
+      roiPxY: detRoiPxY,
+      dxPx: 0.0,
+      dyPx: 0.0,
+      streamW: detStreamW,
+      streamH: detStreamH,
+    );
     return LiveSpotlightResult(
-      items: items,
+      items: firstItems,
       totalMs: totalSw.elapsedMicroseconds / 1000.0,
       detectMs: detectMs,
-      recMs: recMs,
-      decodeLookupMs: decodeLookupMs,
-      streamWidth: streamW,
-      streamHeight: streamH,
+      recMs: firstRes.recMs,
+      decodeLookupMs: firstRes.decodeLookupMs,
+      streamWidth: detStreamW,
+      streamHeight: detStreamH,
       trackedFullSkip: false,
-      reusedCount: reusedCount,
-      freshCount: freshCount,
+      phase: _spotlightTargetDrained ? 'locked' : 'progressive_batch',
+      reusedCount: 0,
+      freshCount: firstRes.count,
+      remainingCrops: _spotlightPendingIndices.length,
     );
   }
 

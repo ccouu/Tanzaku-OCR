@@ -8,6 +8,7 @@ class AppSettings {
     this.decodeMode = 'charlm_r1',
     this.enableLayoutGroupingAndPriceBias = false,
     this.enableCategoryBiasDecoding = false,
+    this.spotlightBatchMode = 'progressive',
   });
 
   static const AppSettings defaults = AppSettings();
@@ -17,6 +18,7 @@ class AppSettings {
   final String decodeMode; // 'charlm_r1' | 'greedy'
   final bool enableLayoutGroupingAndPriceBias;
   final bool enableCategoryBiasDecoding;
+  final String spotlightBatchMode; // 'progressive' (3->4->3) | 'all_at_once' (<=10)
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -24,6 +26,7 @@ class AppSettings {
     String? decodeMode,
     bool? enableLayoutGroupingAndPriceBias,
     bool? enableCategoryBiasDecoding,
+    String? spotlightBatchMode,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -33,6 +36,7 @@ class AppSettings {
           enableLayoutGroupingAndPriceBias ?? this.enableLayoutGroupingAndPriceBias,
       enableCategoryBiasDecoding:
           enableCategoryBiasDecoding ?? this.enableCategoryBiasDecoding,
+      spotlightBatchMode: spotlightBatchMode ?? this.spotlightBatchMode,
     );
   }
 
@@ -43,7 +47,8 @@ class AppSettings {
       (other.charLmAlpha - charLmAlpha).abs() < 1e-6 &&
       other.decodeMode == decodeMode &&
       other.enableLayoutGroupingAndPriceBias == enableLayoutGroupingAndPriceBias &&
-      other.enableCategoryBiasDecoding == enableCategoryBiasDecoding;
+      other.enableCategoryBiasDecoding == enableCategoryBiasDecoding &&
+      other.spotlightBatchMode == spotlightBatchMode;
 
   @override
   int get hashCode => Object.hash(
@@ -52,6 +57,7 @@ class AppSettings {
         decodeMode,
         enableLayoutGroupingAndPriceBias,
         enableCategoryBiasDecoding,
+        spotlightBatchMode,
       );
 }
 

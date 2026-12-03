@@ -10,6 +10,7 @@ class SettingsStore {
   static const _kMode = 'stage4_decode_mode';
   static const _kLayoutPrice = 'stage4_enable_layout_grouping_price_bias';
   static const _kCatBias = 'stage4_enable_category_bias_decoding';
+  static const _kSpotlightBatchMode = 'stage4_spotlight_batch_mode';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -20,12 +21,18 @@ class SettingsStore {
         AppSettings.defaults.enableLayoutGroupingAndPriceBias;
     final catBias = prefs.getBool(_kCatBias) ??
         AppSettings.defaults.enableCategoryBiasDecoding;
+    final spotBatch = prefs.getString(_kSpotlightBatchMode) ??
+        AppSettings.defaults.spotlightBatchMode;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.90),
       charLmAlpha: alpha.clamp(0.00, 0.60),
       decodeMode: (mode == 'greedy' || mode == 'charlm_r1') ? mode : 'charlm_r1',
       enableLayoutGroupingAndPriceBias: layoutPrice,
       enableCategoryBiasDecoding: catBias,
+      spotlightBatchMode:
+          (spotBatch == 'all_at_once' || spotBatch == 'progressive')
+              ? spotBatch
+              : 'progressive',
     );
   }
 
@@ -36,6 +43,7 @@ class SettingsStore {
     await prefs.setString(_kMode, settings.decodeMode);
     await prefs.setBool(_kLayoutPrice, settings.enableLayoutGroupingAndPriceBias);
     await prefs.setBool(_kCatBias, settings.enableCategoryBiasDecoding);
+    await prefs.setString(_kSpotlightBatchMode, settings.spotlightBatchMode);
   }
 
   Future<AppSettings> reset() async {

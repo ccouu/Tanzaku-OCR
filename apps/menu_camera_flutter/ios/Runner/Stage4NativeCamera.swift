@@ -23,8 +23,16 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
     private var latestPixelBuffer: CVPixelBuffer?
     private var latestWidth: Int = 0
     private var latestHeight: Int = 0
+    private var latestFrameGeneration: UInt64 = 0
     private var isConfigured = false
     private var isRunning = false
+
+    struct LatestCameraBufferSnapshot {
+        let pixelBuffer: CVPixelBuffer
+        let width: Int
+        let height: Int
+        let generation: UInt64
+    }
 
     init(textureRegistry: FlutterTextureRegistry?) {
         self.textureRegistry = textureRegistry
@@ -69,16 +77,18 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
             }
             self.bufferLock.lock()
             self.latestPixelBuffer = nil
+            self.latestFrameGeneration = 0
             self.bufferLock.unlock()
             completion()
         }
     }
 
-    func captureLatestCGImage() throws -> (cgImage: CGImage, width: Int, height: Int) {
+    func copyLatestBufferSnapshot() throws -> LatestCameraBufferSnapshot {
         bufferLock.lock()
         let pb = latestPixelBuffer
         let w = latestWidth
         let h = latestHeight
+        let gen = latestFrameGeneration
         bufferLock.unlock()
 
         guard let pixelBuffer = pb, w > 0, h > 0 else {
@@ -88,15 +98,86 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
                 userInfo: [NSLocalizedDescriptionKey: "No preview stream frame available yet."]
             )
         }
+        return LatestCameraBufferSnapshot(
+            pixelBuffer: pixelBuffer,
+            width: w,
+            height: h,
+            generation: gen
+        )
+    }
+
+    /// Directly sample a small `gridSize x gridSize` grayscale buffer from the 32BGRA CVPixelBuffer ROI
+    /// with zero CIContext and zero full-frame CGImage rasterization.
+    func sampleRoiGrayFromBuffer(
+        pixelBuffer: CVPixelBuffer,
+        x0: Int,
+        y0: Int,
+        rw: Int,
+        rh: Int,
+        gridSize: Int
+    ) -> [UInt8] {
+        var out = [UInt8](repeating: 0, count: gridSize * gridSize)
+        guard gridSize > 0, rw > 0, rh > 0 else { return out }
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return out }
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let bufW = CVPixelBufferGetWidth(pixelBuffer)
+        let bufH = CVPixelBufferGetHeight(pixelBuffer)
+        let ptr = base.assumingMemoryBound(to: UInt8.self)
+
+        for gy in 0..<gridSize {
+            let sy = min(bufH - 1, max(0, y0 + ((gy * rh + (rh >> 1)) / gridSize)))
+            let rowOff = sy * bytesPerRow
+            let dstRow = gy * gridSize
+            for gx in 0..<gridSize {
+                let sx = min(bufW - 1, max(0, x0 + ((gx * rw + (rw >> 1)) / gridSize)))
+                let px = rowOff + (sx << 2)
+                let b = Int(ptr[px])
+                let g = Int(ptr[px + 1])
+                let r = Int(ptr[px + 2])
+                out[dstRow + gx] = UInt8((77 * r + 150 * g + 29 * b) >> 8)
+            }
+        }
+        return out
+    }
+
+    /// Rasterize ONLY the requested top-left ROI rect from CVPixelBuffer to full-resolution CGImage.
+    func rasterizeRoiCGImage(
+        pixelBuffer: CVPixelBuffer,
+        streamWidth: Int,
+        streamHeight: Int,
+        x0: Double,
+        y0: Double,
+        rw: Double,
+        rh: Double
+    ) throws -> CGImage {
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: w, height: h)) else {
+        // CIImage uses bottom-left origin while top-left cropRect uses top-left origin.
+        let ciY = max(0.0, Double(streamHeight) - y0 - rh)
+        let ciRect = CGRect(x: x0, y: ciY, width: rw, height: rh)
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciRect) else {
+            throw NSError(
+                domain: "Stage4NativeCamera",
+                code: 1002,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to rasterize ROI CVPixelBuffer to CGImage."]
+            )
+        }
+        return cgImage
+    }
+
+    func captureLatestCGImage() throws -> (cgImage: CGImage, width: Int, height: Int) {
+        let snap = try copyLatestBufferSnapshot()
+        let ciImage = CIImage(cvPixelBuffer: snap.pixelBuffer)
+        guard let cgImage = ciContext.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: snap.width, height: snap.height)) else {
             throw NSError(
                 domain: "Stage4NativeCamera",
                 code: 1002,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to rasterize CVPixelBuffer to CGImage."]
             )
         }
-        return (cgImage: cgImage, width: w, height: h)
+        return (cgImage: cgImage, width: snap.width, height: snap.height)
     }
 
     func captureExactStreamFrame() throws -> [String: Any] {
@@ -236,6 +317,7 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
         latestPixelBuffer = pb
         latestWidth = CVPixelBufferGetWidth(pb)
         latestHeight = CVPixelBufferGetHeight(pb)
+        latestFrameGeneration &+= 1
         let tid = textureId
         bufferLock.unlock()
 

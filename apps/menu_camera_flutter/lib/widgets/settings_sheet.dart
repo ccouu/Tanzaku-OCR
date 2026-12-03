@@ -27,6 +27,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late String _mode;
   late bool _enableLayoutPrice;
   late bool _enableCategoryBias;
+  late String _spotlightBatchMode;
 
   @override
   void initState() {
@@ -36,6 +37,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _mode = widget.initial.decodeMode;
     _enableLayoutPrice = widget.initial.enableLayoutGroupingAndPriceBias;
     _enableCategoryBias = widget.initial.enableCategoryBiasDecoding;
+    _spotlightBatchMode = widget.initial.spotlightBatchMode;
   }
 
   @override
@@ -72,6 +74,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           AppSettings.defaults.enableLayoutGroupingAndPriceBias;
                       _enableCategoryBias =
                           AppSettings.defaults.enableCategoryBiasDecoding;
+                      _spotlightBatchMode =
+                          AppSettings.defaults.spotlightBatchMode;
                     });
                     widget.onReset();
                   },
@@ -164,6 +168,34 @@ class _SettingsSheetState extends State<SettingsSheet> {
               value: _enableCategoryBias,
               onChanged: (v) => setState(() => _enableCategoryBias = v),
             ),
+            const SizedBox(height: 8),
+            const Divider(),
+            const SizedBox(height: 4),
+            const Text(
+              'Live Spotlight Batch Mode (Spotlight only)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text(
+              'Progressive publishes 3 → 4 → 3 crops (150 ms gap after each batch); All at once recognizes up to 10 crops in a single batch. Shutter mode is unaffected.',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              key: const Key('settings_spotlight_batch_mode'),
+              segments: const [
+                ButtonSegment(
+                  value: 'progressive',
+                  label: Text('Progressive (3→4→3)'),
+                ),
+                ButtonSegment(
+                  value: 'all_at_once',
+                  label: Text('All at once (≤10)'),
+                ),
+              ],
+              selected: {_spotlightBatchMode},
+              onSelectionChanged: (s) =>
+                  setState(() => _spotlightBatchMode = s.first),
+            ),
                   ],
                 ),
               ),
@@ -180,6 +212,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     decodeMode: _mode,
                     enableLayoutGroupingAndPriceBias: _enableLayoutPrice,
                     enableCategoryBiasDecoding: _enableCategoryBias,
+                    spotlightBatchMode: _spotlightBatchMode,
                   ));
                   Navigator.of(context).pop();
                 },

@@ -7,6 +7,8 @@ import 'package:menu_camera_flutter/models/contracts.dart';
 import 'package:menu_camera_flutter/pipeline/canonical_ctc_decoder.dart';
 import 'package:menu_camera_flutter/pipeline/lexicon_lookup.dart';
 import 'package:menu_camera_flutter/services/ios_coreml_backend.dart';
+import 'package:menu_camera_flutter/services/settings_store.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _MockIosCoreMLBridge implements IosCoreMLNativeBridge {
   int detectorCalls = 0;
@@ -403,10 +405,41 @@ void main() {
       expect(delHits.map((h) => h.term), contains('焼餃子'));
     });
 
-    test('Native frame ID bypasses byte transfer, watchRun pushes completion, and Live Spotlight translates ROI', () async {
+    test('Spotlight batch chunking supports Progressive (3->4->3) and All-at-once (<=10)', () {
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(10, 'progressive'), [3, 4, 3]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'progressive'), [3, 4, 3]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(7, 'progressive'), [3, 4]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(5, 'progressive'), [3, 2]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(2, 'progressive'), [2]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(0, 'progressive'), isEmpty);
+
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(10, 'all_at_once'), [10]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(12, 'all_at_once'), [10]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(5, 'all_at_once'), [5]);
+      expect(IosCoreMLBackend.spotlightBatchChunkSizes(0, 'all_at_once'), isEmpty);
+    });
+
+    test('SettingsStore persists spotlightBatchMode with Progressive default', () async {
+      SharedPreferences.setMockInitialValues({});
+      final store = SettingsStore();
+      final def = await store.load();
+      expect(def.spotlightBatchMode, 'progressive');
+
+      await store.save(def.copyWith(spotlightBatchMode: 'all_at_once'));
+      final loaded = await store.load();
+      expect(loaded.spotlightBatchMode, 'all_at_once');
+
+      final reset = await store.reset();
+      expect(reset.spotlightBatchMode, 'progressive');
+      expect((await store.load()).spotlightBatchMode, 'progressive');
+    });
+
+    test('Native frame ID, watchRun push, 1s dwell/drift, progressive 3->2 (150ms gap), suspend/resume, invalidation, no repeated detect, & stale rejection', () async {
+      var fakeNow = DateTime.utc(2026, 12, 3, 21, 0, 0);
       final bridge = _FakeSpotlightAndNativeBridge();
       final backend = IosCoreMLBackend(
         bridge: bridge,
+        clock: () => fakeNow,
         charToId: const {'焼': 1, '餃': 2, '子': 3},
         lm: CharNGramLMV2(
           schemaVersion: 2,
@@ -435,75 +468,127 @@ void main() {
       expect(bridge.nativeDetectorCalls, 1);
       expect(bridge.byteDetectorCalls, 0);
 
-      // 2. Live Spotlight frame 1: fresh keyframe detect + recognize + translate
-      expect(backend.supportsLiveSpotlight, isTrue);
-      final spot1 = await backend.runLiveSpotlightStep(
-        roiX: 0.14,
-        roiY: 0.22,
-        roiW: 0.72,
-        roiH: 0.34,
-        settings: AppSettings.defaults,
+      // 2. Stability dwell: 0ms, +500ms, +900ms with slow-pan break resets dwell -> 0 detector calls
+      bridge.boxCount = 5;
+      bridge.stabilityStable = true;
+      bridge.keyframeValid = false;
+      final d0 = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
-      expect(bridge.spotlightDetectCalls, 1);
-      expect(bridge.spotlightRecCalls, 1);
-      expect(bridge.lastAllowSkipDetect, isFalse);
-      expect(spot1.trackedFullSkip, isFalse);
-      expect(spot1.items, hasLength(1));
-      expect(spot1.items.first.japanese, '焼餃子');
-      expect(spot1.items.first.english, 'Pan-fried Gyoza');
-      for (final pt in spot1.items.first.normalizedPolygon) {
-        expect(pt[0], inInclusiveRange(0.0, 1.0));
-        expect(pt[1], inInclusiveRange(0.0, 1.0));
-      }
+      expect(d0.phase, 'dwelling');
+      expect(bridge.fullDetectCalls, 0);
 
-      // 3. Live Spotlight frame 2: Level 1 full-skip when high-confidence & motion-tracked
-      bridge.simulateSkippedTrack = true;
-      final spot2 = await backend.runLiveSpotlightStep(
-        roiX: 0.14,
-        roiY: 0.22,
-        roiW: 0.72,
-        roiH: 0.34,
-        settings: AppSettings.defaults,
+      fakeNow = fakeNow.add(const Duration(milliseconds: 800));
+      bridge.stabilityStable = false; // slow-pan accumulated drift exceeds threshold -> resets dwell
+      final dReset = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
-      expect(bridge.lastAllowSkipDetect, isTrue);
-      expect(spot2.trackedFullSkip, isTrue);
-      expect(spot2.reusedCount, 1);
-      expect(spot2.freshCount, 0);
-      expect(bridge.spotlightRecCalls, 1); // zero new recognizer calls!
-      expect(spot2.items.first.japanese, '焼餃子');
-      expect(spot2.items.first.english, 'Pan-fried Gyoza');
+      expect(dReset.phase, 'dwelling');
+      expect(dReset.dwellProgress, 0.0);
+      expect(bridge.fullDetectCalls, 0);
+
+      // Fresh 1000ms stability dwell (jitter stays within stability anchor)
+      fakeNow = fakeNow.add(const Duration(milliseconds: 50));
+      bridge.stabilityStable = true;
+      await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+      );
+      expect(bridge.fullDetectCalls, 0);
+
+      // +1000ms continuous stability -> ONE PP-OCRv6 pass + IMMEDIATE first Progressive batch of 3
+      fakeNow = fakeNow.add(const Duration(milliseconds: 1000));
+      final p1 = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+      );
+      expect(bridge.fullDetectCalls, 1);
+      expect(bridge.recBatchSizes, [3]);
+      expect(p1.phase, 'progressive_batch');
+      expect(p1.items, hasLength(3));
+      expect(p1.remainingCrops, 2);
+      expect(p1.items.first.english, 'Pan-fried Gyoza');
+
+      // 3. +100ms after first batch (< 150ms inter-batch gap) -> waits without running batch 2
+      fakeNow = fakeNow.add(const Duration(milliseconds: 100));
+      bridge.keyframeValid = true;
+      final pWait = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+      );
+      expect(pWait.phase, 'progressive_waiting');
+      expect(bridge.recBatchSizes, [3]);
+
+      // 4. Meaningful motion while keyframe still valid -> suspends batch 2 & shifts 3 polygons smoothly
+      fakeNow = fakeNow.add(const Duration(milliseconds: 100));
+      bridge.stabilityStable = false;
+      bridge.motionDxPx = 6.0;
+      final pSusp = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+      );
+      expect(pSusp.phase, 'suspended_motion');
+      expect(bridge.recBatchSizes, [3]);
       expect(
-        spot2.items.first.normalizedPolygon.first[0],
-        greaterThan(spot1.items.first.normalizedPolygon.first[0]),
+        pSusp.items.first.normalizedPolygon.first[0],
+        greaterThan(p1.items.first.normalizedPolygon.first[0]),
       );
 
-      // 4. Live Spotlight frame 3: Level 2 keyframe re-detect reuses high-conf crop (zero rec calls)
-      bridge.simulateSkippedTrack = false;
-      bridge.simulateMotionTrackedKeyframe = true;
-      final spot3 = await backend.runLiveSpotlightStep(
-        roiX: 0.14,
-        roiY: 0.22,
-        roiW: 0.72,
-        roiH: 0.34,
-        settings: AppSettings.defaults,
+      // 5. Same keyframe settles (>= 150ms since batch 1) -> resumes and drains remaining 2 crops
+      fakeNow = fakeNow.add(const Duration(milliseconds: 60));
+      bridge.stabilityStable = true;
+      final p2 = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
-      expect(spot3.trackedFullSkip, isFalse);
-      expect(spot3.reusedCount, 1);
-      expect(spot3.freshCount, 0);
-      expect(bridge.spotlightRecCalls, 1);
+      expect(bridge.fullDetectCalls, 1); // still only ONE detector pass!
+      expect(bridge.recBatchSizes, [3, 2]);
+      expect(p2.phase, 'locked');
+      expect(p2.items, hasLength(5));
+      expect(p2.remainingCrops, 0);
 
-      // 5. Threshold gate: if threshold exceeds cached confidence, recomputes fresh
-      final spot4 = await backend.runLiveSpotlightStep(
-        roiX: 0.14,
-        roiY: 0.22,
-        roiW: 0.72,
-        roiH: 0.34,
-        settings: AppSettings.defaults,
-        reuseConfidenceThreshold: 1.01,
+      // 6. Stable drained target: 3 more steps over +5000ms -> ZERO repeated detector or recognizer calls!
+      for (var k = 0; k < 3; k++) {
+        fakeNow = fakeNow.add(const Duration(seconds: 2));
+        final pLock = await backend.runLiveSpotlightStep(
+          roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
+        );
+        expect(pLock.phase, 'locked');
+        expect(pLock.items, hasLength(5));
+      }
+      expect(bridge.fullDetectCalls, 1);
+      expect(bridge.recBatchSizes, [3, 2]);
+
+      // 7. Tracking loss / safety threshold exceeded -> invalidates immediately & requires fresh 1s dwell
+      bridge.keyframeValid = false;
+      bridge.stabilityStable = false;
+      final pInv = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
-      expect(bridge.lastAllowSkipDetect, isFalse);
-      expect(spot4.freshCount, 1);
-      expect(bridge.spotlightRecCalls, 2);
+      expect(pInv.invalidated, isTrue);
+      expect(pInv.items, isEmpty);
+      expect(pInv.phase, 'invalidated_reacquiring');
+
+      // 8. All-at-once mode recognizes all 5 boxes in a single native batch after fresh 1s dwell
+      final allMode = AppSettings.defaults.copyWith(spotlightBatchMode: 'all_at_once');
+      bridge.stabilityStable = true;
+      await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: allMode,
+      );
+      fakeNow = fakeNow.add(const Duration(milliseconds: 1050));
+      final pAll = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: allMode,
+      );
+      expect(bridge.fullDetectCalls, 2);
+      expect(bridge.recBatchSizes, [3, 2, 5]);
+      expect(pAll.phase, 'locked');
+      expect(pAll.items, hasLength(5));
+
+      // 9. Stale result rejection: clearing spotlight mid-flight discards the in-flight response
+      bridge.onDetectHook = () {
+        backend.clearLiveSpotlightCache();
+      };
+      final staleRes = await backend.runLiveSpotlightStep(
+        roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: allMode,
+      );
+      bridge.onDetectHook = null;
+      expect(staleRes.stale, isTrue);
+      expect(staleRes.items, isEmpty);
     });
   });
 }
@@ -515,18 +600,27 @@ class _FakeSpotlightAndNativeBridge
         LiveSpotlightCapableIosCoreMLBridge {
   int byteDetectorCalls = 0;
   int nativeDetectorCalls = 0;
-  int spotlightDetectCalls = 0;
-  int spotlightRecCalls = 0;
-  bool lastAllowSkipDetect = false;
-  bool simulateSkippedTrack = false;
-  bool simulateMotionTrackedKeyframe = false;
+  int trackCalls = 0;
+  int fullDetectCalls = 0;
+  final List<int> recBatchSizes = [];
+  int boxCount = 1;
+  bool keyframeValid = false;
+  bool stabilityStable = true;
+  double motionDxPx = 0.0;
+  double motionDyPx = 0.0;
+  void Function()? onDetectHook;
 
-  Uint8List _makeProbMapWithBox() {
-    const sz = 64;
+  Uint8List _makeProbMapWithBoxes(int count) {
+    const sz = 256;
     final floats = Float32List(sz * sz);
-    for (var y = 20; y < 44; y++) {
-      for (var x = 16; x < 48; x++) {
-        floats[y * sz + x] = 0.95;
+    for (var b = 0; b < count; b++) {
+      final y0 = 24 + b * 42;
+      final y1 = y0 + 16;
+      if (y1 >= sz - 16) break;
+      for (var y = y0; y < y1; y++) {
+        for (var x = 40; x < 216; x++) {
+          floats[y * sz + x] = 0.95;
+        }
       }
     }
     return floats.buffer.asUint8List();
@@ -550,9 +644,9 @@ class _FakeSpotlightAndNativeBridge
     byteDetectorCalls++;
     return {
       'detector_type': 'ppocrv6_dbnet_960',
-      'prob_map_f32': _makeProbMapWithBox(),
-      'canvas_size': 64,
-      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+      'prob_map_f32': _makeProbMapWithBoxes(1),
+      'canvas_size': 256,
+      'ppv6_meta': {'src_w': 256.0, 'src_h': 256.0, 'new_w': 256.0, 'new_h': 256.0},
     };
   }
 
@@ -561,9 +655,9 @@ class _FakeSpotlightAndNativeBridge
     nativeDetectorCalls++;
     return {
       'detector_type': 'ppocrv6_dbnet_960',
-      'prob_map_f32': _makeProbMapWithBox(),
-      'canvas_size': 64,
-      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+      'prob_map_f32': _makeProbMapWithBoxes(1),
+      'canvas_size': 256,
+      'ppv6_meta': {'src_w': 256.0, 'src_h': 256.0, 'new_w': 256.0, 'new_h': 256.0},
     };
   }
 
@@ -598,38 +692,52 @@ class _FakeSpotlightAndNativeBridge
     required double roiW,
     required double roiH,
     bool allowSkipDetect = false,
+    bool? requestDetect,
   }) async {
-    spotlightDetectCalls++;
-    lastAllowSkipDetect = allowSkipDetect;
-    if (simulateSkippedTrack && allowSkipDetect) {
+    final doDetect = requestDetect ?? !allowSkipDetect;
+    onDetectHook?.call();
+    if (!doDetect) {
+      trackCalls++;
       return {
         'skipped_detect': true,
-        'motion_tracked': true,
-        'motion_dx_px': 4.0,
-        'motion_dy_px': -2.0,
-        'motion_mad': 3.5,
+        'unchanged_frame': false,
+        'motion_tracked': keyframeValid,
+        'motion_dx_px': motionDxPx,
+        'motion_dy_px': motionDyPx,
+        'motion_mad': stabilityStable ? 3.5 : 16.0,
+        'stability_stable': stabilityStable,
+        'stability_drift_norm': stabilityStable ? 0.005 : 0.05,
+        'blurry': false,
         'roi_px_x': 100.0,
         'roi_px_y': 200.0,
-        'roi_px_w': 64.0,
-        'roi_px_h': 64.0,
+        'roi_px_w': 128.0,
+        'roi_px_h': 128.0,
         'stream_width': 1080,
         'stream_height': 1920,
       };
     }
+    fullDetectCalls++;
+    keyframeValid = true;
+    motionDxPx = 0.0;
+    motionDyPx = 0.0;
     return {
       'skipped_detect': false,
-      'motion_tracked': simulateMotionTrackedKeyframe,
+      'unchanged_frame': false,
+      'motion_tracked': true,
       'motion_dx_px': 0.0,
       'motion_dy_px': 0.0,
-      'motion_mad': simulateMotionTrackedKeyframe ? 6.0 : 255.0,
+      'motion_mad': 0.0,
+      'stability_stable': stabilityStable,
+      'stability_drift_norm': 0.0,
+      'blurry': false,
       'detector_type': 'ppocrv6_dbnet_960',
-      'prob_map_f32': _makeProbMapWithBox(),
-      'canvas_size': 64,
-      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+      'prob_map_f32': _makeProbMapWithBoxes(boxCount),
+      'canvas_size': 256,
+      'ppv6_meta': {'src_w': 256.0, 'src_h': 256.0, 'new_w': 256.0, 'new_h': 256.0},
       'roi_px_x': 100.0,
       'roi_px_y': 200.0,
-      'roi_px_w': 64.0,
-      'roi_px_h': 64.0,
+      'roi_px_w': 256.0,
+      'roi_px_h': 256.0,
       'stream_width': 1080,
       'stream_height': 1920,
     };
@@ -639,7 +747,7 @@ class _FakeSpotlightAndNativeBridge
   Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
     required List<Map<String, dynamic>> crops,
   }) async {
-    spotlightRecCalls++;
+    recBatchSizes.add(crops.length);
     return [
       for (var i = 0; i < crops.length; i++)
         {
