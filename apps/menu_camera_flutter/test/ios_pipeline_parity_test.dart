@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -311,6 +312,95 @@ void main() {
       expect(cur2.timingsMs.recognizeMs, 0.0);
       expect(bridge.detectorCalls, 1);
       expect(bridge.recognizerCalls, 1);
+    });
+  });
+
+  group('Adaptive CharLM Beam + Top-10 Logit Trie with CTC Pitch Rescue', () {
+    List<List<double>> makeLogp(List<List<double>> raw) {
+      return raw.map((r) {
+        final mx = r.reduce((a, b) => a > b ? a : b);
+        var sum = 0.0;
+        for (final v in r) {
+          sum += math.exp(v - mx);
+        }
+        final lse = mx + math.log(sum);
+        return r.map((v) => v - lse).toList();
+      }).toList();
+    }
+
+    test('Adaptive CharLM beam skips Tier 0 confident crops and rescues Tier 2 uncertain crops', () {
+      const i2c = {1: '焼', 2: '餃', 3: '子', 4: '塩'};
+      final lm = CharNGramLMV2(
+        schemaVersion: 2,
+        contextTransform: 'dig_unk_v2',
+        vocabChars: i2c.values.toList(),
+        uni: const {'焼': 50, '餃': 50, '子': 50, '塩': 5},
+        bi: const {'<BOS>': {'焼': 50}, '焼': {'餃': 50}, '餃': {'子': 50}},
+        tri: const {'<BOS>\t焼': {'餃': 50}, '焼\t餃': {'子': 50}},
+        quad: const {'<BOS>\t<BOS>\t焼': {'餃': 50}, '<BOS>\t焼\t餃': {'子': 50}},
+      );
+
+      final hi = makeLogp([
+        [0.0, -12.0, -12.0, -12.0, -12.0],
+        [-12.0, 0.0, -12.0, -12.0, -12.0],
+        [-12.0, -12.0, 0.0, -12.0, -12.0],
+        [-12.0, -12.0, -12.0, 0.0, -12.0],
+        [0.0, -12.0, -12.0, -12.0, -12.0],
+      ]);
+      final r0 = decodeWithR1Routing(
+        logpTC: hi,
+        idToChar: i2c,
+        mode: 'charlm_r1',
+        alphaLm: 0.30,
+        lm: lm,
+        adaptiveConfidence: true,
+      );
+      expect(r0.routeUsed, 'adaptive_tier0_greedy_skip');
+      expect(r0.confidenceTier, 0);
+      expect(r0.text, '焼餃子');
+
+      final lo = makeLogp([
+        [0.0, -10.0, -10.0, -10.0, -10.0],
+        [-10.0, 0.0, -10.0, -10.0, -10.0],
+        [-10.0, -10.0, -0.25, -10.0, 0.0],
+        [-10.0, -10.0, -10.0, 0.0, -10.0],
+        [0.0, -10.0, -10.0, -10.0, -10.0],
+      ]);
+      final r2 = decodeWithR1Routing(
+        logpTC: lo,
+        idToChar: i2c,
+        mode: 'charlm_r1',
+        alphaLm: 0.30,
+        lm: lm,
+        adaptiveConfidence: true,
+      );
+      expect(r2.routeUsed, 'adaptive_tier2_deep_charlm_beam');
+      expect(r2.confidenceTier, 2);
+      expect(r2.text, '焼餃子');
+    });
+
+    test('Top-10 Logit Trie rescues both substitutions and CTC pitch-gap deletions', () {
+      const i2c = {1: '焼', 2: '餃', 3: '子', 4: '塩'};
+      final lex = LexiconV3Index.fromTerms(['焼餃子', '塩ラーメン']);
+
+      final subLp = makeLogp([
+        [-10.0, 0.0, -10.0, -10.0, -10.0],
+        [-10.0, -10.0, -0.4, -10.0, 0.0],
+        [-10.0, -10.0, -10.0, 0.0, -10.0],
+      ]);
+      final subHits = lex.searchLogitConstrainedTrie(subLp, i2c);
+      expect(subHits.map((h) => h.term), contains('焼餃子'));
+
+      final delLp = makeLogp([
+        [-10.0, 0.0, -10.0, -10.0, -10.0],
+        [0.0, -10.0, -10.0, -10.0, -10.0],
+        [0.0, -10.0, -10.0, -10.0, -10.0],
+        [0.0, -10.0, -1.2, -10.0, -10.0],
+        [0.0, -10.0, -10.0, -10.0, -10.0],
+        [-10.0, -10.0, -10.0, 0.0, -10.0],
+      ]);
+      final delHits = lex.searchLogitConstrainedTrie(delLp, i2c, enablePitchDeletionRescue: true);
+      expect(delHits.map((h) => h.term), contains('焼餃子'));
     });
   });
 }

@@ -29,8 +29,7 @@ from src.data.ppocrv6_magazine_crops import (
     _extract_upright_display_crop,
     _orientation_by_fit_rect,
 )
-from src.detection.seg_mask_postproc import measure_polygon_curvature
-from src.detection.seg_polygons import rectify_curved_line_strip, validate_polygon
+from src.detection.seg_polygons import measure_polygon_curvature, rectify_curved_line_strip, validate_polygon
 from src.detection.seg_teacher import PaddleOCRDetAdapter
 
 RAW_DIR = ROOT / "data/raw/gemini_banana_mobile_menus_50"

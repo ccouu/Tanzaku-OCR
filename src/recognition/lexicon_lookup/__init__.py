@@ -39,18 +39,6 @@ from .index import (
     build_lexicon_index,
     sha256_file,
 )
-from .menu_jobs import MenuJobManager
-from .menu_pipeline import (
-    DEFAULT_V5_YOLO_WEIGHTS,
-    MAX_CROPS_PER_MENU,
-    MAX_MENU_PIXELS,
-    MAX_MENU_UPLOAD_BYTES,
-    V5YoloDetector,
-    decode_uploaded_image_bytes,
-    extract_menu_crops,
-    make_config_signature,
-    run_full_menu_pipeline,
-)
 from .normalization import canonicalize_text, normalize_with_span_map
 from .pipeline import DEFAULT_R1_DECODE_PARAMS, LexiconPipeline, rank_whole_lines_with_ctc
 from .protected_spans import extract_protected_spans, overlaps_protected

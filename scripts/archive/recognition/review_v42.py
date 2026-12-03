@@ -8,7 +8,7 @@ from scripts.recognition.prepare_v42 import WORK,START,V41,V37,V40,INPUT,ROOT
 from scripts.recognition.review_v41 import recognition_counts
 from outputs.recognition.v36_yolo_fullpasses import load
 from outputs.recognition.tiered_short_pilot import rows
-from src.recognition.crop_jitter import jitter_parameters
+from archive.yolo_legacy.src.recognition.crop_jitter import jitter_parameters
 from src.recognition.metrics import summarise
 from src.recognition.current import REGISTRY
 from src.recognition.utils import sha,write_json

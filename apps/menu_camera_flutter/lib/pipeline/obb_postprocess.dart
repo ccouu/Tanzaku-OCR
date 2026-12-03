@@ -1,6 +1,6 @@
 /// Shared Stage 4 V5 YOLO11n-OBB 1024 ProbIoU Rotated NMS & Inverse Letterbox.
 ///
-/// Exact Dart port of `decode_and_rotated_nms_obb` in `src/stage4/coreml_export.py`.
+/// Exact Dart port of `decode_and_rotated_nms_obb` in `src/deployment/coreml_export.py`.
 /// Preserves class mapping (`0: dish_horizontal`, `1: dish_vertical`), radian angles,
 /// and rotated ProbIoU suppression (never axis-aligned Vision NMS).
 library;

@@ -35,13 +35,13 @@ from src.recognition.long_line_inference import bucket_image, ctc_tokens, native
 from src.recognition.model import ARCH_SPECS, MenuRecognizer
 
 
-EXP_DIR = ROOT / "outputs/recognition/experiments/l2_magazine_ppv6_real40_2x_full4"
-STEP1000_CKPT = ROOT / "outputs/recognition/experiments/l2_selected2105_short_recovery_1000/downloads/short_recovery/step_1000.pt"
+EXP_DIR = ROOT / "outputs/recognition/training_runs/l2_magazine_ppv6_real40_2x_full4"
+STEP1000_CKPT = ROOT / "outputs/recognition/training_runs/l2_selected2105_short_recovery_1000/downloads/short_recovery/step_1000.pt"
 SRC_VOCAB_2105 = EXP_DIR / "payload/source_vocab_2105.json"
 TGT_VOCAB_EXP = EXP_DIR / "payload/target_vocab_expanded.json"
 LEDGER_PATH = EXP_DIR / "payload/new_char_ledger.json"
 MAG_CROPS_ROOT = ROOT / "data/processed/recognition/magazine_ppv6_20261124/ppv6_crops"
-V56_HFR_DIR = ROOT / "outputs/recognition/experiments/v56_v55_continue5_colab/evaluation/heldout_font_resize"
+V56_HFR_DIR = ROOT / "outputs/recognition/training_runs/v56_v55_continue5_colab/evaluation/heldout_font_resize"
 GENAI_PREDS_REF = ROOT / "outputs/recognition/evaluation/selected2105_genai_menus101_130/paired_predictions.jsonl"
 GENAI_CROP_ROOT = ROOT / "data/processed/gemini_banana_mobile_menus_50_crops"
 RETTY_VAL_JSONL = ROOT / "data/processed/recognition/retty_quality300_vlm_20261121/manifests/new_val_all_ok.jsonl"

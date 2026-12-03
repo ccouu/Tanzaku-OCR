@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from PIL import Image, ImageDraw
 import pytest
 
-from scripts.yolo_crop_canvas_pipeline import pack_canvases
+from src.data.crop_canvas import pack_canvases
 from src.data.ppocrv6_vlm_labeler import (
     crop_contract, parse_slots, run_vlm_labeling, _enrich_texts,
 )

@@ -1,7 +1,7 @@
 """PP-OCRv6_small_det (`ppocrv6_small_poly960_v1`) magazine crop & shared VLM canvas builder.
 
 Runs in isolated `.venv-ppocrv6` using shared `PaddleOCRDetAdapter`, `validate_polygon`,
-`measure_polygon_curvature`, `rectify_curved_line_strip`, and `scripts.yolo_crop_canvas_pipeline.pack_canvases`.
+`measure_polygon_curvature`, `rectify_curved_line_strip`, and `src.data.crop_canvas.pack_canvases`.
 """
 from __future__ import annotations
 
@@ -25,9 +25,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from scripts.yolo_crop_canvas_pipeline import pack_canvases
-from src.detection.seg_mask_postproc import measure_polygon_curvature
-from src.detection.seg_polygons import rectify_curved_line_strip, validate_polygon
+from src.data.crop_canvas import pack_canvases
+from src.detection.seg_polygons import measure_polygon_curvature, rectify_curved_line_strip, validate_polygon
 from src.detection.seg_teacher import PaddleOCRDetAdapter
 
 
@@ -318,7 +317,7 @@ def build_ppv6_magazine_crops_and_canvases(
         for c in crops:
             f.write(json.dumps(c, ensure_ascii=False) + "\n")
 
-    # Pack upright canvases using shared `scripts.yolo_crop_canvas_pipeline.pack_canvases`!
+    # Pack upright canvases using shared `src.data.crop_canvas.pack_canvases`!
     canvas_manifest = pack_canvases(
         crops,
         out_root,

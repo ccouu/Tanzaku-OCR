@@ -49,7 +49,7 @@ flowchart TD
 
 ## 2. Run contract and durable state
 
-Before downloading or labeling, create `outputs/recognition/<collection-or-experiment>/<run_id>/WORK_PLAN.md` and a machine-readable `run_config.json`. Record the batch ID, stage authorization, target count, parent bundle/state/hash, detector/hash/config, thresholds, split seed, appearance/font pool, coverage floors, LRs, teacher/masks, epoch counts, evaluation guards and notification identity. A change produces a new config revision/hash; do not silently mutate a running experiment.
+Before downloading or labeling, create `outputs/recognition/training_runs/<run_id>/WORK_PLAN.md` (or under `outputs/recognition/curation/` / `outputs/recognition/inspection/` for recrop data and review runs, and `outputs/recognition/evaluation/ad_hoc/<study>/` for standalone studies; see [workspace_paths.json](../../workspace_paths.json) for historical paths) and a machine-readable `run_config.json`. Record the batch ID, stage authorization, target count, parent bundle/state/hash, detector/hash/config, thresholds, split seed, appearance/font pool, coverage floors, LRs, teacher/masks, epoch counts, evaluation guards and notification identity. A change produces a new config revision/hash; do not silently mutate a running experiment.
 
 Each stage has an atomic status with `run_id`, `config_hash`, `stage`, `started_at`, `updated_at`, `processed/accepted/rejected`, `output_inventory`, `last_error` and `done`. `done` requires output audits and hashes, not just process exit0. Use a single-owner lock; job-owned PID/DONE records must match this run. Persist input hashes, stage cursors and failure reasons. Resume matching stages; reject mismatched configuration, stale manifests or foreign ownership. Never start a second worker to repair a run still alive.
 
@@ -66,7 +66,7 @@ Keep scraped/generated images, annotations, personal review data and credentials
 
 ## 3. Retrieval: first-round menu-photo candidates
 
-Use `scripts/data/tabelog_scraper.py` / `src/data/tabelog_collection.py`, with optional `src/data/tabelog_quality.py` filtering. Prefer public restaurant menu galleries and explicitly supplied original/full-size anchors, lazy image attributes or `srcset`; do not invent CDN paths. Use a >=2s HTTP interval, timeouts, a per-restaurant budget of at least7 successful distinct decoded images (default cap8; increase it when failures/duplicates prevent reaching7), bounded pages/venues and deterministic listing traversal. Alternative regions/categories can improve diversity. Seed-list order is not a representative sample of Japanese restaurants; report actual geographic/category coverage.
+Use `scripts/data/tabelog_scraper.py` / `src/data/tabelog_collection.py`, with optional `archive/yolo_legacy/src/data/tabelog_quality.py` filtering. Prefer public restaurant menu galleries and explicitly supplied original/full-size anchors, lazy image attributes or `srcset`; do not invent CDN paths. Use a >=2s HTTP interval, timeouts, a per-restaurant budget of at least7 successful distinct decoded images (default cap8; increase it when failures/duplicates prevent reaching7), bounded pages/venues and deterministic listing traversal. Alternative regions/categories can improve diversity. Seed-list order is not a representative sample of Japanese restaurants; report actual geographic/category coverage.
 
 Respect current robots/access restrictions, stop on challenge/401/403/429, preserve progress and report partial counts. No identity/proxy rotation or challenge bypass. Retry transient network errors with bounded backoff. Record original image URL, restaurant/gallery URL, source ID, retrieval time, byte hash, dimensions/format and licensing status. Decode/validate image bounds; EXIF-transpose for analysis while preserving original bytes and coordinate transforms. Do not enlarge a thumbnail and call it a higher-resolution source.
 
@@ -94,13 +94,9 @@ Validation chooses hyperparameters/checkpoints. Test is report-only, evaluated f
 
 ## 5. Source-page VLM menu filtering, lossless normalization and PP-OCRv6 cropping
 
-> **Executable stage (`src/data/source_page_screening.py` + `scripts/data/normalize_and_redetect_sources.py`, added 2026-11-22):** Future real-photo jobs MUST execute the ordered sequence **collection quality screening → rotation-aware source-page VLM menu filtering (`source_page_screening_v2_rotation_aware`) → lossless pixel orientation normalization → PP-OCRv6_small_det poly960 detection and crop/canvas generation → crop VLM labels and semantic sidecars**. Historical collections (`retty_first300`, `retty_next300`, earlier Tabelog runs) used the legacy pre-rotation flow; this implementation does **not** retroactively modify existing datasets or claim existing real crops are fixed. Historical screening records lacking explicit rotation metadata fail closed and require explicit re-screening before entering this stage.
+Run collection quality screening, rotation-aware VLM page filtering, lossless orientation normalization, PP-OCRv6_small_det poly960 cropping, and crop labeling in that order. Historical screening records without explicit rotation metadata require re-screening. [Source-page screening implementation](../../src/data/source_page_screening.py)
 
-Use numbered full-photo overview contact sheets, then larger source images where context/geometry is ambiguous. Cropped text alone cannot show whether it came from a sign, advertisement, or sideways/distorted page. Emit the canonical prompt and hash via:
-
-```powershell
-.\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py emit-prompt --out <batch>/screening_prompt.txt
-```
+Use numbered full-photo overview contact sheets, then larger source images where context or geometry is ambiguous. The source-page screening implementation provides the canonical prompt. Cropped text alone cannot show whether it came from a sign, an advertisement, or a sideways or distorted page.
 
 For each EXIF-upright full source photo, record one JSONL decision conforming to `source_page_screening_v2_rotation_aware`:
 - `page_decision`: `MENU`, `NON_MENU`, `SEVERE_DISTORTION`, or `REVIEW` (with `decision_reason`), plus `source_sha256` and `residual_distortion_after_rotation`.
@@ -110,18 +106,17 @@ For each EXIF-upright full source photo, record one JSONL decision conforming to
 - Genuine native Japanese vertical columns (`縦書き`) have upright glyphs (`0°`); a landscape photo is not automatically rotated. Ambiguous or mixed-direction pages requiring incompatible corrections route to `REVIEW` with zero eligible crops.
 - Correctable `90/180/270` sideways/upside-down roll is no longer automatically `SEVERE_DISTORTION`; assess residual foreshortening, curvature, or non-90° distortion AFTER intended right-angle correction. Never rotate `NON_MENU` into eligibility.
 
-Validate VLM screening, normalize approved rotation and explicitly invoke the shared PP adapter/profile on corrected pixels. The older command below is a **legacy YOLO reproduction example**, not the PP-OCRv6 crop launch. Check actual installed PP entrypoints/configuration; do not invent detector flags for this example:
+For a selected Retty batch, run page screening and orientation normalization with the existing selection manifest and frozen splits. Then feed the generated pages manifest into the PP crop builder.
 
 ```powershell
-.\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py validate-screening `
-  --collection-manifest <collection_dir>/manifest.json `
-  --screening-jsonl <batch>/screening_decisions.jsonl
+.\.venv-recognition\Scripts\python.exe scripts/data/run_retty_batch_ppv6_prep.py `
+  --selection-manifest <batch>/selection_manifest.json `
+  --splits-json <batch>/frozen_group_splits.json `
+  --out-dir <batch>/ppv6
 
-.\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py run `
-  --collection-manifest <collection_dir>/manifest.json `
-  --screening-jsonl <batch>/screening_decisions.jsonl `
-  --output <batch>/oriented_yolo_crops `
-  --device 0
+.\.venv-ppocrv6\Scripts\python.exe -m src.data.ppocrv6_magazine_crops `
+  --pages-manifest <batch>/ppv6/pages_manifest.jsonl `
+  --out-root <batch>/ppv6 --device gpu:0
 ```
 
 Required PP-route invariants, reusing provenance checks in `src/data/source_page_screening.py`:
@@ -134,9 +129,9 @@ Persist `orientation_manifest.json`, `source_quality.jsonl`, and `crop_quality.j
 
 ## 6. Crop canvases, VLM transcription and strict eligibility
 
-Use PP-derived native crop metadata and shared canvas packing/parsing helpers, including reusable helpers in scripts/yolo_crop_canvas_pipeline.py; its YOLO-specific build is not the PP extraction step. Pin the backend and do not rerun different detection settings silently. `crops_display` stays upright for vision. Preserve source ID/hash, stable crop ID, raw/padded polygons and rectification mappings, orientation, resolution, overlap and quality decisions. Use no candidate-string or recognizer-output hints on new real photos. Record canvas manifest/prompt hashes so repacking cannot attach old slot responses to different crops.
+Use PP-derived native crop metadata with the detector-independent canvas and transcription helpers in [`src/data/crop_canvas.py`](../../src/data/crop_canvas.py). Pin the backend and do not rerun different detection settings silently. `crops_display` stays upright for vision. Preserve source ID/hash, stable crop ID, raw/padded polygons and rectification mappings, orientation, resolution, overlap and quality decisions. Use no candidate-string or recognizer-output hints on new real photos. Record canvas manifest/prompt hashes so repacking cannot attach old slot responses to different crops.
 
-Output exactly one `[ID] | text | OK/TRUNCATED/NOISE/UNCERTAIN` per expected slot. Pixels determine transcription; never complete cropped glyphs from dictionary knowledge. Native vertical is read top-to-bottom. `NOISE` means no visible text; readable non-menu text can be transcribed but remains training-ineligible in the quality sidecar. `UNCERTAIN` covers unreadable/ambiguous strokes, and `TRUNCATED` visible cutoff glyphs. Keep every status and rejection reason. **2026-11-27 prompt & crop-filter hardening:** `build_vlm_prompt` (`scripts/yolo_crop_canvas_pipeline.py`, Rule 12) explicitly requires `UNCERTAIN` over guessing on blurry, heavily handwritten, or multi-line crops and forbids boilerplate menu hallucinations; upstream PP-OCRv6 extraction (`src/data/ppocrv6_magazine_crops.py`, `src/detection/seg_polygons.py`, `src/detection/seg_teacher.py`) applies OBB orientation (`w/h < 0.85` → vertical), `max(3.0 px, 0.3%)` border-touch filtering, `(short_side < 24 px AND long/short > 9.5)` ultra-thin long-strip filtering, in-bounds OBB clipping, and anisotropic cross-axis DBNet `prob_map` multi-line splitting (see [ppocrv6_crop_canvas_pipeline.md](ppocrv6_crop_canvas_pipeline.md#2026-11-27-cropping-orientation--vlm-prompt-implementation-updates)).
+Output exactly one `[ID] | text | OK/TRUNCATED/NOISE/UNCERTAIN` per expected slot. Pixels determine transcription; never complete cropped glyphs from dictionary knowledge. Native vertical is read top-to-bottom. `NOISE` means no visible text; readable non-menu text can be transcribed but remains training-ineligible in the quality sidecar. `UNCERTAIN` covers unreadable/ambiguous strokes, and `TRUNCATED` visible cutoff glyphs. Keep every status and rejection reason. **2026-11-27 prompt & crop-filter hardening:** `build_vlm_prompt` (`src/data/crop_canvas.py`, Rule 12) explicitly requires `UNCERTAIN` over guessing on blurry, heavily handwritten, or multi-line crops and forbids boilerplate menu hallucinations; upstream PP-OCRv6 extraction (`src/data/ppocrv6_magazine_crops.py`, `src/detection/seg_polygons.py`, `src/detection/seg_teacher.py`) applies OBB orientation (`w/h < 0.85` → vertical), `max(3.0 px, 0.3%)` border-touch filtering, `(short_side < 24 px AND long/short > 9.5)` ultra-thin long-strip filtering, in-bounds OBB clipping, and anisotropic cross-axis DBNet `prob_map` multi-line splitting (see [ppocrv6_crop_canvas_pipeline.md](ppocrv6_crop_canvas_pipeline.md#2026-11-27-cropping-orientation--vlm-prompt-implementation-updates)).
 
 Before `ctc_labels.txt` export, independently check original response bijection: no missing/duplicate/conflicting/orphan IDs, unsupported statuses, malformed records or empty OK text. Current parsing helpers alone are not proof of this invariant. Cross-check exported crop/text/status against the exact manifest and preserve raw versus canonical text. VLM `OK` is **not** independent human ground truth.
 

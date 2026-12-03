@@ -90,7 +90,7 @@ def test_unified_renderer_stressor_list_integration(tmp_path):
     from pathlib import Path
     from src.recognition.render.unified_renderer import RendererConfig, render_specs
 
-    train_fonts = Path("outputs/recognition/experiments/l2_magazine_heavy_synth40_replay50_real10_full10/payload/fonts/train")
+    train_fonts = Path("outputs/recognition/training_runs/l2_magazine_heavy_synth40_replay50_real10_full10/payload/fonts/train")
     if not train_fonts.is_dir():
         return
     specs = [
@@ -120,7 +120,7 @@ def test_unified_renderer_textured_and_border_ink_blanks(tmp_path):
     from pathlib import Path
     from src.recognition.render.unified_renderer import RendererConfig, render_specs
 
-    train_fonts = Path("outputs/recognition/experiments/l2_magazine_heavy_synth40_replay50_real10_full10/payload/fonts/train")
+    train_fonts = Path("outputs/recognition/training_runs/l2_magazine_heavy_synth40_replay50_real10_full10/payload/fonts/train")
     if not train_fonts.is_dir():
         return
     specs = [

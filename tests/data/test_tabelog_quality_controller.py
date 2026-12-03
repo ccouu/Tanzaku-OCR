@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.data import tabelog_quality_controller as ctl
+from archive.yolo_legacy.scripts.data import tabelog_quality_controller as ctl
 
 
 def test_build_worker_command_propagates_target_paths_exclusions_and_seeds(tmp_path):

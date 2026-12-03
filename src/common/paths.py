@@ -12,6 +12,15 @@ INFERENCE_OUTPUT = ROOT / 'outputs/detection/inference/tabelog_100'
 RUNTIME_ROOT = ROOT / '.cache/ultralytics'
 _map_file = ROOT / 'workspace_paths.json'
 RELOCATIONS = json.loads(_map_file.read_text(encoding='utf-8')) if _map_file.exists() else {}
+_RELOCATION_PREFIXES = sorted(RELOCATIONS, key=len, reverse=True)
+
+
+def workspace_relative(relative: str) -> str:
+    """Return the canonical name of a repository-relative artifact."""
+    for old in _RELOCATION_PREFIXES:
+        if relative == old or relative.startswith(old + '/'):
+            return RELOCATIONS[old] + relative[len(old):]
+    return relative
 
 
 def resolve_path(path):
@@ -26,10 +35,8 @@ def resolve_path(path):
         relative = absolute.relative_to(ROOT).as_posix()
     except ValueError:
         return path
-    for old in sorted(RELOCATIONS, key=len, reverse=True):
-        if relative == old or relative.startswith(old + '/'):
-            return ROOT / RELOCATIONS[old] / relative[len(old):].lstrip('/')
-    return path
+    canonical = workspace_relative(relative)
+    return ROOT / canonical if canonical != relative else path
 
 
 def dataset_root(root):

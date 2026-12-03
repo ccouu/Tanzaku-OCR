@@ -4,14 +4,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import subprocess
-import sys
+from src.notifications.agy_herdr_notifier import AgyHerdrNotifier
 
 ROOT = Path(__file__).resolve().parents[2]
-MOD_DIR = ROOT / "outputs/recognition/experiments/l2_vocab1901_classifier4_full2_queued/code"
-if str(MOD_DIR) not in sys.path:
-    sys.path.insert(0, str(MOD_DIR))
-
-from agy_herdr_notifier import AgyHerdrNotifier  # noqa: E402
 
 
 def _cp(rc: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:

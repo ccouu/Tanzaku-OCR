@@ -73,8 +73,8 @@ Evaluateinitialandfinetunedbestonthreegroups:combined/latest/previous. Combined
 thatcouldotherwisebehiddenbynew-menuimprovement. Nogrouppasscapsinvented.
 Thesevalidationpagesareusedforselection;noindependentreal-menutestclaim.
 
-Code:`scripts/stage2_yolo/finetune_banana_batch2.py`.
-Hiddenlauncher:`scripts/stage2_yolo/run_banana_batch2_finetune.ps1`.
+Code:`archive/yolo_legacy/scripts/stage2_yolo/finetune_banana_batch2.py`.
+Hiddenlauncher:`archive/yolo_legacy/scripts/stage2_yolo/run_banana_batch2_finetune.ps1`.
 Output:`outputs/detection/training/banana51_100_finetune_v4/`.
 Read`status.json`,stdout/stderrlogs,results.csvandfinalevaluation_report.json.
 Candidatewillbe`yolo11n_menu_obb_banana100_best.pt`;existingroot/v3weightsare

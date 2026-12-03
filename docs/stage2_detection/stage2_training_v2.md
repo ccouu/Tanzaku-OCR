@@ -63,17 +63,17 @@ The completed v2 snapshot and output directory are retained above. For a new
 run, use fresh snapshot, output, and session names, for example:
 
 ```powershell
-python -m src.detection.prepare_training --split-policy source_ratios --output data/datasets/detection/reviewed_v3
+python -m archive.yolo_legacy.src.detection.prepare_training --split-policy source_ratios --output data/datasets/detection/reviewed_v3
 colab new -s japanese-menu-yolo-v3 --gpu T4
 colab install -s japanese-menu-yolo-v3 ultralytics==8.4.206
-python -m src.detection.colab_pipeline --dataset data/datasets/detection/reviewed_v3 --output outputs/detection/training/colab_v3 --session japanese-menu-yolo-v3
+python -m archive.yolo_legacy.src.detection.colab_pipeline --dataset data/datasets/detection/reviewed_v3 --output outputs/detection/training/colab_v3 --session japanese-menu-yolo-v3
 ```
 
 If that new worker is still running and only its monitor was interrupted,
 reattach without restarting training:
 
 ```powershell
-python -m src.detection.monitor_colab --session japanese-menu-yolo-v3 --output outputs/detection/training/colab_v3
+python -m archive.yolo_legacy.src.detection.monitor_colab --session japanese-menu-yolo-v3 --output outputs/detection/training/colab_v3
 ```
 
 Run only one monitor against a live worker. Do not run preparation over an

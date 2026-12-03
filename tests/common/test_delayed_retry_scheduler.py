@@ -1,4 +1,4 @@
-"""Unit tests proving `scripts/data/delayed_retry_scheduler.py` cannot trigger a second retry on restart."""
+"""Unit tests proving `archive/yolo_legacy/scripts/data/delayed_retry_scheduler.py` cannot trigger a second retry on restart."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHED = ROOT / "scripts/data/delayed_retry_scheduler.py"
+SCHED = ROOT / "archive/yolo_legacy/scripts/data/delayed_retry_scheduler.py"
 
 
 @pytest.mark.parametrize("prior_state", ["launched", "blocked", "completed", "failed"])

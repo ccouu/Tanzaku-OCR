@@ -11,10 +11,10 @@ import torch
 from PIL import Image
 
 ROOT = Path(r"D:\profolio\japanese_translation")
-V74_DIR = ROOT / "outputs" / "recognition" / "experiments" / "v74_yolo25_v73_fullpasses2_colab"
-V75_DIR = ROOT / "outputs" / "recognition" / "experiments" / "v75_v74_new_clean_yolo_fullpasses5_colab"
-V76_DIR = ROOT / "outputs" / "recognition" / "experiments" / "v76_v75_dynamic_spacing_fullpasses5_colab"
-V77_DIR = ROOT / "outputs" / "recognition" / "experiments" / "v77_v75_tight_gap_matched500_colab"
+V74_DIR = ROOT / "outputs" / "recognition" / "training_runs" / "v74_yolo25_v73_fullpasses2_colab"
+V75_DIR = ROOT / "outputs" / "recognition" / "training_runs" / "v75_v74_new_clean_yolo_fullpasses5_colab"
+V76_DIR = ROOT / "outputs" / "recognition" / "training_runs" / "v76_v75_dynamic_spacing_fullpasses5_colab"
+V77_DIR = ROOT / "outputs" / "recognition" / "training_runs" / "v77_v75_tight_gap_matched500_colab"
 
 for p in (str(ROOT), str(V74_DIR / "code"), str(V75_DIR / "code"), str(V76_DIR / "code")):
     if p not in sys.path:

@@ -39,7 +39,7 @@ from src.recognition.vocabulary import ExtendedCTCHead
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_FONT_CANDIDATES = (
-    REPO_ROOT / "outputs/recognition/experiments/l2_1901_digits4_real40_1000/payload/fonts/train/SawarabiGothic-Regular.ttf",
+    REPO_ROOT / "outputs/recognition/training_runs/l2_1901_digits4_real40_1000/payload/fonts/train/SawarabiGothic-Regular.ttf",
     Path("C:/Windows/Fonts/meiryo.ttc"),
     Path("C:/Windows/Fonts/msgothic.ttc"),
 )

@@ -15,7 +15,7 @@ from outputs.recognition.evaluate_bn_swap import V34
 from outputs.recognition.v37_long512 import LongLines
 from src.recognition.datasets import FontLines
 from src.recognition.font_training import row_canvas
-from src.recognition.crop_jitter import jitter_parameters,apply_crop_jitter
+from archive.yolo_legacy.src.recognition.crop_jitter import jitter_parameters,apply_crop_jitter
 from src.recognition.data import preprocess,minimum_ctc_steps
 from src.recognition.utils import sha,write_json
 

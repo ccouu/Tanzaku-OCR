@@ -20,6 +20,7 @@ import platform
 import random
 from typing import Any
 
+from src.common.paths import resolve_path
 from src.recognition.checkpointing import sha256_file
 from src.recognition.manifest_schema import (
     load_manifest_records,
@@ -58,7 +59,7 @@ def _resolve_path(base_dir: Path, raw: str | None) -> Path | None:
     if raw is None:
         return None
     p = Path(raw)
-    return p if p.is_absolute() else (base_dir / p)
+    return resolve_path(p if p.is_absolute() else base_dir / p)
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
@@ -383,8 +384,9 @@ def _cmd_preflight(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _cmd_train_or_smoke(args: argparse.Namespace, *, smoke_override: bool) -> dict[str, Any]:
-    cfg_raw = json.loads(Path(args.config).read_text(encoding="utf-8"))
-    base_dir = Path(args.base_dir) if args.base_dir else Path(cfg_raw.get("base_dir", Path(args.config).parent))
+    cfg_path = resolve_path(args.config)
+    cfg_raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+    base_dir = resolve_path(args.base_dir or cfg_raw.get("base_dir", cfg_path.parent))
     stage_cfg = dict(cfg_raw)
     if args.resume_ckpt:
         stage_cfg["resume_ckpt"] = args.resume_ckpt
@@ -398,9 +400,9 @@ def _cmd_train_or_smoke(args: argparse.Namespace, *, smoke_override: bool) -> di
 
 
 def _cmd_pipeline(args: argparse.Namespace) -> dict[str, Any]:
-    cfg_path = Path(args.config)
+    cfg_path = resolve_path(args.config)
     recipe = json.loads(cfg_path.read_text(encoding="utf-8"))
-    base_dir = Path(args.base_dir) if args.base_dir else Path(recipe.get("base_dir", cfg_path.parent))
+    base_dir = resolve_path(args.base_dir or recipe.get("base_dir", cfg_path.parent))
     job_id = args.job_id or recipe.get("job_id")
     artifact_inventory: dict[str, str] = {}
     _record_artifact(artifact_inventory, base_dir, cfg_path)

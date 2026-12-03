@@ -20,7 +20,7 @@ from src.data.retty_collection import (
     resolve_devalue_index,
     run_retty_pilot,
 )
-from src.data.tabelog_quality import YoloMenuQualityEvaluator
+from archive.yolo_legacy.src.data.tabelog_quality import YoloMenuQualityEvaluator
 
 
 def _make_jpeg_bytes(w: int = 400, h: int = 500, color: tuple[int, int, int] = (230, 220, 200)) -> bytes:

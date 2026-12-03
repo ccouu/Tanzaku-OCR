@@ -164,7 +164,7 @@ reuse licensing; that status remains recorded in the metadata.
 
 ## Real-photo prelabel and merge hooks
 
-Added [prelabel_real_menus.py](../../scripts/prelabel_real_menus.py) for inference
+Added [prelabel_real_menus.py](../../archive/yolo_legacy/scripts/prelabel_real_menus.py) for inference
 with local pretrained YOLO or PaddleOCR DBNet assets and export to X-AnyLabeling.
 Added [merge_real_dataset.py](../../scripts/merge_real_dataset.py) to validate and
 publish a separate hybrid dataset after review. The merge checks transcriptions,

@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from scripts.yolo_crop_canvas_pipeline import (
+from archive.yolo_legacy.scripts.yolo_crop_canvas_pipeline import (
     DEFAULT_WEIGHTS, build_vlm_prompt, pack_canvases, parse_vlm_transcriptions, run_build,
 )
 

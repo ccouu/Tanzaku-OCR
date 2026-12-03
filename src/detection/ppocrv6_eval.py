@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
 import numpy as np
 import paddle
 
-from src.detection.seg_mask_postproc import measure_polygon_curvature
+from src.detection.seg_polygons import measure_polygon_curvature
 from src.detection.seg_teacher import PaddleOCRDetAdapter, classify_line_orientation
 
 

@@ -43,13 +43,13 @@ from src.recognition.eval_corrected_magazine_experiment import (
 from src.recognition.eval_magazine_experiment import _load_arm, _predict_fp32_canonical_greedy
 
 EXP_NAME = "l2_magazine_heavy_synth40_replay50_real10_full10"
-EXP_DIR = ROOT / "outputs/recognition/experiments" / EXP_NAME
+EXP_DIR = ROOT / "outputs/recognition/training_runs" / EXP_NAME
 EVAL_DIR = EXP_DIR / "evaluation"
 REVIEW_DIR = EVAL_DIR / "review"
 EXPANDED_VOCAB = EXP_DIR / "payload/target_vocab_expanded.json"
 NEW_CHAR_LEDGER = EXP_DIR / "payload/new_char_ledger.json"
 PROBE_DIR = EXP_DIR / "challenge_probe"
-STORED_CORR_REPORT = ROOT / "outputs/recognition/experiments/l2_magazine_corrected_ppv6_real40_3x_bn_frozen4/evaluation/report.json"
+STORED_CORR_REPORT = ROOT / "outputs/recognition/training_runs/l2_magazine_corrected_ppv6_real40_3x_bn_frozen4/evaluation/report.json"
 
 
 def _load_challenge_probe() -> list[dict[str, Any]]:

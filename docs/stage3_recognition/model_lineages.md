@@ -10,12 +10,12 @@ This document maintains a strict separation between all recognition model lineag
 | :--- | :--- | :--- | :--- | :---: | :---: | :--- | :--- |
 | **L1 (`V60–V75`)** | `v60_ref` / `v60_delay_s4_random10` | `((2,2),(2,2),(2,1),(2,1),(2,1))` | `2` / `conv2d` | `1` | `~3.4M` | Archived (`V60–V75`) | Legacy / Superseded |
 | **L2 (`L2_v01–L2_v15b`)** | `h4_k41` | `((2,2),(2,1),(2,1),(2,1),(1,2))` | `4` / `conv2d_h4` | `1` | `3,505,783` | `checkpoints/l2_v14/epoch_02.pt` (`ema`) | **Production Active (`L2_v14`)** |
-| **L3A (`Arch A`)** | `l3a_s21222_h4_b1` | `((2,2),(1,1),(2,1),(2,1),(2,2))` | `4` / `conv2d_h4` | `1` | `3,505,783` | `outputs/recognition/experiments/l3_arch_ab_20261201/l3a/` | Experimental (New Lineage) |
-| **L3B (`Arch B`)** | `l3b_s12222_h4_b1` | `((1,1),(2,2),(2,1),(2,1),(2,2))` | `4` / `conv2d_h4` | `1` | `3,505,783` | `outputs/recognition/experiments/l3_arch_ab_20261201/l3b/` | Experimental (Superseded by L3A) |
+| **L3A (`Arch A`)** | `l3a_s21222_h4_b1` | `((2,2),(1,1),(2,1),(2,1),(2,2))` | `4` / `conv2d_h4` | `1` | `3,505,783` | `outputs/recognition/training_runs/l3_arch_ab_20261201/l3a/` | Experimental (New Lineage) |
+| **L3B (`Arch B`)** | `l3b_s12222_h4_b1` | `((1,1),(2,2),(2,1),(2,1),(2,2))` | `4` / `conv2d_h4` | `1` | `3,505,783` | `outputs/recognition/training_runs/l3_arch_ab_20261201/l3b/` | Experimental (Superseded by L3A) |
 | **L4 (`L4_v5` → `L4_v11`)** | `l4_h4_conformer2` | `((2,2),(2,1),(2,1),(2,1),(1,2))` | `4` / `conv2d_h4` | `0` (`2×` Compact Conformer, `temporal=False`) | `4,628,343` | `checkpoints/l4_v11/epoch_03.pt` (`ema`, `135` BN) | **Ongoing Candidate (Not Promoted — `19.43%` Clean v2 LM / `20.82%` Legacy LM / `0.403%` GenAI [`98.51%` ex] / `1.987%` HFR)** |
-| **L4B (`ColAttn+Conformer`)** | `l4b_h4_colattn_conformer2` | `((2,2),(2,1),(2,1),(2,1),(1,2))` | `4` / `conv2d_h4` | `0` (`ColumnAttention4x4` + `2×` Compact Conformer) | `5,386,167` | `outputs/recognition/experiments/l4b_colattn_conformer2_20261201/phase3_real40_replay60_5ep/epoch_05.pt` (`135` BN) | Ablation (Superseded by L4) |
+| **L4B (`ColAttn+Conformer`)** | `l4b_h4_colattn_conformer2` | `((2,2),(2,1),(2,1),(2,1),(1,2))` | `4` / `conv2d_h4` | `0` (`ColumnAttention4x4` + `2×` Compact Conformer) | `5,386,167` | `outputs/recognition/training_runs/l4b_colattn_conformer2_20261201/phase3_real40_replay60_5ep/epoch_05.pt` (`135` BN) | Ablation (Superseded by L4) |
 
-> **Separation Policy:** `L3A` and `L3B` are completely isolated under `outputs/recognition/experiments/l3_arch_ab_20261201/` (and if ever packaged, under `checkpoints/l3a_*` / `checkpoints/l3b_*`). Neither `L3A` nor `L3B` modifies `checkpoints/l2_*` or `src/recognition/current_model.json` without explicit user promotion.
+> **Separation Policy:** `L3A` and `L3B` are completely isolated under `outputs/recognition/training_runs/l3_arch_ab_20261201/` (and if ever packaged, under `checkpoints/l3a_*` / `checkpoints/l3b_*`). Neither `L3A` nor `L3B` modifies `checkpoints/l2_*` or `src/recognition/current_model.json` without explicit user promotion.
 
 ---
 

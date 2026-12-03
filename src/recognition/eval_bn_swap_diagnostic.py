@@ -466,7 +466,7 @@ def run_bn_swap_diagnostic() -> dict[str, Any]:
         "cited_source_step1000_raw_retty_from_original_report": {
             "retty300_val_cer_pct": 57.362,
             "retty300_test_cer_pct": 42.941,
-            "source_report": "outputs/recognition/experiments/l2_magazine_ppv6_real40_2x_full4/evaluation/report.json",
+            "source_report": "outputs/recognition/training_runs/l2_magazine_ppv6_real40_2x_full4/evaluation/report.json",
         },
         "metrics": metrics_out,
         "review_html": str(rev_html.relative_to(ROOT).as_posix()),

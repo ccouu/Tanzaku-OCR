@@ -27,16 +27,16 @@ from scripts.data.local_qwen3vl_consensus_labeler import (
     run_l2_v11_batch,
     score_subset,
 )
-from src.stage4.coreml_export import _levenshtein
+from src.deployment.coreml_export import _levenshtein
 
 MODEL_ID = "PaddlePaddle/PaddleOCR-VL-1.6"
-OUT_JSON = ROOT / "outputs/recognition/experiments/l2_v11_clean_singleline_2ep_20261130/evaluation/eval_paddleocr_vl_16_2000.json"
+OUT_JSON = ROOT / "outputs/recognition/training_runs/l2_v11_clean_singleline_2ep_20261130/evaluation/eval_paddleocr_vl_16_2000.json"
 
 HELDOUT_MANIFESTS = [
     ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_test.jsonl",
     ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_val.jsonl",
-    ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl",
-    ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl",
+    ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl",
+    ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl",
 ]
 
 

@@ -18,6 +18,7 @@ import tempfile
 import time
 import uuid
 
+from src.common.paths import resolve_path
 from src.recognition.checkpointing import sha256_file
 from src.notifications.agy_herdr_notifier import AgyHerdrNotifier
 
@@ -753,13 +754,13 @@ def _monitor_colab_job(
 
 def load_job_config(path: Path) -> ColabJobConfig:
     """Load a reusable launcher configuration; local paths are config-relative."""
-    path = Path(path).resolve()
+    path = resolve_path(path).resolve()
     values = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(values, dict):
         raise ValueError("Colab job configuration must be a JSON object")
     for key in ("stage_dir", "source_ckpt"):
         value = Path(values[key])
-        values[key] = value.resolve() if value.is_absolute() else (path.parent / value).resolve()
+        values[key] = resolve_path(value if value.is_absolute() else path.parent / value).resolve()
     for key in ("ckpt_subdirs", "bundle_dirs", "expected_checkpoints", "extra_downloads", "herdr_targets"):
         if key in values and values[key] is not None:
             if not isinstance(values[key], list) or not all(isinstance(v, str) for v in values[key]):

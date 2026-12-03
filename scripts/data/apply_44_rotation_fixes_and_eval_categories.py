@@ -20,25 +20,25 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.recognition.long_line_inference import owned_tokens, window_ranges
-from src.stage4.coreml_export import _canonical_greedy_from_logits, _levenshtein
-from src.stage4.stage4_v2_export import (
+from src.deployment.coreml_export import _canonical_greedy_from_logits, _levenshtein
+from src.deployment.stage4_v2_export import (
     V2_RECOGNIZER_BUCKETS,
     load_pinned_v2_recognizer,
     preprocess_crop_per_crop_std,
 )
 
-OUT_DIR = ROOT / "outputs/recognition/experiments/eval_2259_categories_20261130"
+OUT_DIR = ROOT / "outputs/recognition/evaluation/ad_hoc/eval_2259_categories_20261130"
 LABELS_2259 = ROOT / "reviews/menu_2259_manual_labels.json"
 ROTATIONS_44 = ROOT / "reviews/menu_44_rotation_angles.json"
 
 MANIFESTS: list[tuple[str, str, str, Path]] = [
-    ("phase1", "train", "packed", ROOT / "outputs/recognition/experiments/l2_phase1_8232_5ep_20261127/manifests/phase1_train_ppv6.jsonl"),
-    ("phase2", "train", "packed", ROOT / "outputs/recognition/experiments/l2_v08_fixed_real30_2ep_20261128/manifests/phase2_train_ppv6_fixed.jsonl"),
-    ("batch5", "train", "packed", ROOT / "outputs/recognition/experiments/l2_retty_batch5_200x7_20261128/manifests/batch5_train_ppv6.jsonl"),
-    ("phase1", "val", "eval", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_val.jsonl"),
-    ("phase1", "test", "eval", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl"),
-    ("phase2", "val", "eval", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_val.jsonl"),
-    ("phase2", "test", "eval", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl"),
+    ("phase1", "train", "packed", ROOT / "outputs/recognition/training_runs/l2_phase1_8232_5ep_20261127/manifests/phase1_train_ppv6.jsonl"),
+    ("phase2", "train", "packed", ROOT / "outputs/recognition/training_runs/l2_v08_fixed_real30_2ep_20261128/manifests/phase2_train_ppv6_fixed.jsonl"),
+    ("batch5", "train", "packed", ROOT / "outputs/recognition/training_runs/l2_retty_batch5_200x7_20261128/manifests/batch5_train_ppv6.jsonl"),
+    ("phase1", "val", "eval", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_val.jsonl"),
+    ("phase1", "test", "eval", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl"),
+    ("phase2", "val", "eval", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_val.jsonl"),
+    ("phase2", "test", "eval", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl"),
     ("batch5", "val", "eval", ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_val.jsonl"),
     ("batch5", "test", "eval", ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_test.jsonl"),
 ]

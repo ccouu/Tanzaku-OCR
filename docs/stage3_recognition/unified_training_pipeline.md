@@ -62,7 +62,7 @@ Each JSONL row contains:
 #     pass a tiny-budget recipe with `epochs: 1` and `audit_scope: "smoke_override"`.)
 .venv-recognition\Scripts\python.exe -m src.recognition.pipeline pipeline `
   --config configs/recognition/retty300_a4_b2_recipe.json `
-  --base-dir outputs/recognition/experiments/<exp> `
+  --base-dir outputs/recognition/training_runs/<exp> `
   --job-id <job_id>
 
 # 4. Config-driven Colab A100 bundle preflight (100% local, no Colab) / remote launch
@@ -79,9 +79,10 @@ Future experiments change JSON recipes and manifest/spec inputs. Fix shared impl
 
 ## 4. Compatibility & Known Boundaries
 - **Legacy compatibility:** Existing `TrainConfig` calls (`v72_arm_a`, `v72_arm_b`, `v73`) and legacy V60–V75 manifests remain supported via `adapt_legacy_record`.
-- **Historical workers preserved & data-vs-code archive boundary (2026-12-03):** Archived per-experiment scripts under `outputs/recognition/experiments/*/code/` remain untouched for auditability and are **not** imported by any supported tool. Removing executable imports does **not** make `outputs/` disposable: active evaluation cohort defaults still reference historical manifests, images, and the new-character ledger there, and the desktop runtime references frozen model assets there. Preserve these data assets and historical reproduction paths until a separate inventory and restore check supports relocation.
+- **Historical workers preserved & data-vs-code archive boundary (2026-12-03):** Archived per-experiment scripts under `outputs/recognition/training_runs/*/code/` remain untouched for auditability and are **not** imported by any supported tool. Removing executable imports does **not** make `outputs/` disposable: active evaluation cohort defaults still reference historical manifests, images, and the new-character ledger there, and the desktop runtime references frozen model assets there. Preserve these data assets and historical reproduction paths until a separate inventory and restore check supports relocation.
 - **Restricted checkpoint loading (2026-12-03):** `src/recognition/checkpointing.py` uses restricted deserialization for both inference and resume (with a small NumPy allowlist for legacy RNG snapshots; new snapshots store RNG keys as numbers). Continue supplying explicit checkpoint and vocabulary SHA-256 pins.
 - **Checksum-based CharLM provisioning (2026-12-03):** Active evaluators and the menu inspector load the pinned CharLM v3 from `data/resources/recognition/char_lm_4g_v3_2326.json.gz`. On a new checkout, install it with `.venv-recognition\Scripts\python.exe -m src.recognition.recognition_assets PATH_TO_SUPPLIED_CHARLM_GZ` (verifies SHA-256 before atomic replacement). Historical CharLM builders still write candidate artifacts to their experiment directories.
+- **Canonical output & deployment layout:** Save checkpoint-producing runs and their own evaluation under `outputs/recognition/training_runs/<run>/`, standalone one-off studies under `outputs/recognition/evaluation/ad_hoc/<study>/` (e.g., `eval_ood_100_l4v13_20261202`), reviews and recrop data under `outputs/recognition/inspection/` and `outputs/recognition/curation/`, and export/app artifacts under `outputs/deployment/` (`src.deployment` / `configs/deployment/` / `scripts/deployment/` / `docs/deployment/`). See [workspace_paths.json](../../workspace_paths.json) for historical path mappings.
 - **Known boundaries:**
   - Over-512px source line splitting (`> 128` CTC frames) must be performed during dataset/window preparation; `unified_renderer` rejects texts exceeding `max_width // width_stride` rather than inflating `T` or keeping full labels on partial windows.
   - `src/recognition/colab_runner.py` handles remote Colab orchestration separately (owned/reviewed by Sol6).

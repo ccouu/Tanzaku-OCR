@@ -103,10 +103,10 @@ All `Phase 3 → L2_v09` runs used local RTX 3070 via `src.recognition.pipeline`
 
 | Version | Packaged checkpoint / experiment root | Key evidence |
 |---|---|---|
-| **L2_v01–L2_v06** | `checkpoints/l2_v01/` .. `checkpoints/l2_v06/` | `outputs/recognition/experiments/h4_k41_l2_v01_*` .. `h4_k41_l2_v06_p5pct_pairs_ep04/` |
-| **L2_menu1901** | `checkpoints/l2_menu1901_digit_recovery/` | `outputs/recognition/experiments/l2_1901_digits4_real40_1000/` |
-| **Phase 3 Recrop** | `outputs/recognition/experiments/l2_phase1_phase2_5ep_lr1e4_3e4_20261127/` | `evaluation/report_phase3_final.json`, `report_hfr_genai_blk25.json` |
-| **L2_v07** | `checkpoints/l2_v07/epoch_04.pt` (`ema`) | `outputs/recognition/experiments/l2_short64_128_focus_ep3_4_20261127/evaluation/report_ep3_4_final.json` |
-| **L2_v08 (Promoted)** | `checkpoints/l2_v08/epoch_02.pt` (`ema`) · `src/recognition/current_model.json` | `outputs/recognition/experiments/l2_underline_focus_2ep_20261128/evaluation/report_underline_focus_final.json` |
-| **L2_v09 Candidate** | `outputs/recognition/experiments/l2_retty_batch5_200x7_20261128/downloads/batch5_4ep/epoch_04.pt` | `evaluation/report_batch5_v09_final.json`, `manifests/batch_mixing_audit.json`, `candidates/char_lm_batch5_candidates.json` |
-| **Radical-1000** | `outputs/recognition/experiments/l2_v09_radical_fish_1000_20261128/downloads/radical_1000/epoch_01.pt` | `evaluation/report_complex_kanji.json`, `evaluation/report_radical_1000_final.json` |
+| **L2_v01–L2_v06** | `checkpoints/l2_v01/` .. `checkpoints/l2_v06/` | `outputs/recognition/training_runs/h4_k41_l2_v01_*` .. `h4_k41_l2_v06_p5pct_pairs_ep04/` |
+| **L2_menu1901** | `checkpoints/l2_menu1901_digit_recovery/` | `outputs/recognition/training_runs/l2_1901_digits4_real40_1000/` |
+| **Phase 3 Recrop** | `outputs/recognition/training_runs/l2_phase1_phase2_5ep_lr1e4_3e4_20261127/` | `evaluation/report_phase3_final.json`, `report_hfr_genai_blk25.json` |
+| **L2_v07** | `checkpoints/l2_v07/epoch_04.pt` (`ema`) | `outputs/recognition/training_runs/l2_short64_128_focus_ep3_4_20261127/evaluation/report_ep3_4_final.json` |
+| **L2_v08 (Promoted)** | `checkpoints/l2_v08/epoch_02.pt` (`ema`) · `src/recognition/current_model.json` | `outputs/recognition/training_runs/l2_underline_focus_2ep_20261128/evaluation/report_underline_focus_final.json` |
+| **L2_v09 Candidate** | `outputs/recognition/training_runs/l2_retty_batch5_200x7_20261128/downloads/batch5_4ep/epoch_04.pt` | `evaluation/report_batch5_v09_final.json`, `manifests/batch_mixing_audit.json`, `candidates/char_lm_batch5_candidates.json` |
+| **Radical-1000** | `outputs/recognition/training_runs/l2_v09_radical_fish_1000_20261128/downloads/radical_1000/epoch_01.pt` | `evaluation/report_complex_kanji.json`, `evaluation/report_radical_1000_final.json` |

@@ -80,7 +80,7 @@ def _attach_valid_widths(cohorts: dict[str, list[dict[str, Any]]]) -> None:
     for r in cohorts["heldout_font_resize"]:
         r["valid_width"] = hfr_vw.get(r["id"])
 
-    blk_m = ROOT / "outputs/recognition/experiments/l2_selected2105_short_recovery_1000/manifests/real_neg_clean.jsonl"
+    blk_m = ROOT / "outputs/recognition/training_runs/l2_selected2105_short_recovery_1000/manifests/real_neg_clean.jsonl"
     blk_vw: dict[str, int] = {}
     for line in blk_m.read_text(encoding="utf-8").splitlines():
         if not line.strip():

@@ -327,7 +327,7 @@ def run_crawler(output_dir=None, target=10, start_url=START_URL, delay=2,
     def checkpoint():
         doc = _build_manifest_dict()
         if quality_evaluator is not None:
-            from .tabelog_quality import write_json_atomic
+            from src.data.source_image_io import write_json_atomic
             write_json_atomic(manifest_path, doc)
             write_json_atomic(state_path, dict(
                 updated_at_utc=datetime.now(timezone.utc).isoformat(),
@@ -449,7 +449,7 @@ def run_crawler(output_dir=None, target=10, start_url=START_URL, delay=2,
                                 accepted_this_venue = True
                                 break
                             else:
-                                from .tabelog_quality import append_jsonl, save_accepted_photo_crops, write_json_atomic
+                                from archive.yolo_legacy.src.data.tabelog_quality import append_jsonl, save_accepted_photo_crops, write_json_atomic
                                 try:
                                     blob, info = fetch_image_bytes(client, photo['image_url'], gallery_url, hashes, min_side=min_side)
                                 except AccessBlocked:
@@ -542,7 +542,7 @@ def run_crawler(output_dir=None, target=10, start_url=START_URL, delay=2,
         checkpoint()
         make_contact_sheet(root, records)
         if quality_evaluator is not None:
-            from .tabelog_quality import build_review_site
+            from archive.yolo_legacy.src.data.tabelog_quality import build_review_site
             build_review_site(root, _build_manifest_dict())
     print(json.dumps(dict(downloaded=len(records), unique_restaurants=len(ids), attempted=attempted, blocked=bool(blocked_error), output=str(root))))
     return 0 if len(records)>=target else 1
@@ -580,7 +580,7 @@ def main():
                     if item.get(key):hashes.add(item[key])
     evaluator = None
     if args.yolo_quality:
-        from .tabelog_quality import DEFAULT_YOLO_WEIGHTS, YoloMenuQualityEvaluator
+        from archive.yolo_legacy.src.data.tabelog_quality import DEFAULT_YOLO_WEIGHTS, YoloMenuQualityEvaluator
         evaluator = YoloMenuQualityEvaluator(
             weights_path=args.yolo_weights or DEFAULT_YOLO_WEIGHTS,
             confidence=args.yolo_conf,

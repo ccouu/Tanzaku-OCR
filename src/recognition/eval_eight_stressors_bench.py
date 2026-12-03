@@ -54,7 +54,7 @@ OUT_DIR = ROOT / "outputs/recognition/evaluation/synthetic_eight_stressors_20261
 IMG_DIR = OUT_DIR / "images"
 REVIEW_DIR = OUT_DIR / "review"
 
-HEAVY10_DIR = ROOT / "outputs/recognition/experiments/l2_magazine_heavy_synth40_replay50_real10_full10"
+HEAVY10_DIR = ROOT / "outputs/recognition/training_runs/l2_magazine_heavy_synth40_replay50_real10_full10"
 E10_CKPT = HEAVY10_DIR / "downloads/main_heavy_full10/epoch_10.pt"
 E01_CKPT = HEAVY10_DIR / "downloads/main_heavy_full10/epoch_01.pt"
 HEAVY10_VOCAB = HEAVY10_DIR / "payload/target_vocab_expanded.json"

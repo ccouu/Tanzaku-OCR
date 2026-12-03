@@ -21,7 +21,7 @@ import rawpy
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_RAW_DIR = ROOT / "data/raw/real_mangazine/drive-download-20261124T211046Z-1-001"
 DEFAULT_PROCESSED_DIR = ROOT / "data/processed/recognition/magazine_ppv6_20261124"
-DEFAULT_EXP_DIR = ROOT / "outputs/recognition/experiments/l2_magazine_ppv6_real40_2x_full4"
+DEFAULT_EXP_DIR = ROOT / "outputs/recognition/training_runs/l2_magazine_ppv6_real40_2x_full4"
 MAX_12MP_PIXELS = 4032 * 3024  # 12,192,768 px reference
 
 

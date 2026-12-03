@@ -15,7 +15,9 @@ checkpoints/*.onnx
 venv/
 
 # Local experiment history, model weights and generated bundles.
-/archive/
+/archive/*
+!/archive/yolo_legacy/
+!/archive/recognition_legacy/
 /checkpoints/
 *.pt
 *.pth

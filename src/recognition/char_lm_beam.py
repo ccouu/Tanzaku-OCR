@@ -62,6 +62,17 @@ class DecodeConfig:
     routing: str = "none"  # "none" | "r1_short_greedy" | "r2_short_and_numeric_guard"
     short_greedy_max_chars: int = 2
     allow_mismatched_schema: bool = False
+    # Opt-in confidence-gated adaptive CharLM beam search (default False preserves exact legacy behavior)
+    adaptive_confidence: bool = False
+    tier0_min_prob: float = 0.92
+    tier0_min_margin: float = 4.0
+    tier2_min_prob: float = 0.60
+    tier2_min_margin: float = 1.5
+    tier2_beam_width: int = 8
+    tier2_topk_t: int = 10
+    blank_skip_logp: float = -0.005
+    blank_rescue_margin: float = 2.5
+    confident_frame_margin: float = 4.0
 
 
 class IncompatibleLMSchemaError(ValueError):
@@ -628,6 +639,49 @@ def greedy_decode(logp_tv: torch.Tensor, id_to_char: Mapping[int, str]) -> str:
     return "".join(out)
 
 
+def greedy_decode_with_confidence(
+    logp_tv: torch.Tensor,
+    id_to_char: Mapping[int, str],
+) -> tuple[str, list[float], list[float], float, float]:
+    """Greedy CTC collapse returning (text, char_probs, char_margins, min_prob, min_margin)."""
+    if logp_tv.shape[0] == 0:
+        return "", [], [], 0.0, 0.0
+    top2_lp, top2_ids = torch.topk(logp_tv, k=min(2, logp_tv.shape[1]), dim=-1)
+    best_ids = top2_ids[:, 0].tolist()
+    best_lps = top2_lp[:, 0].tolist()
+    second_lps = top2_lp[:, 1].tolist() if top2_lp.shape[1] > 1 else [float("-inf")] * len(best_ids)
+
+    spans: list[tuple[int, list[int]]] = []
+    prev = 0
+    for t, cid in enumerate(best_ids):
+        if cid != 0:
+            if cid == prev and spans:
+                spans[-1][1].append(t)
+            else:
+                spans.append((cid, [t]))
+        prev = cid
+
+    out_chars: list[str] = []
+    char_probs: list[float] = []
+    char_margins: list[float] = []
+    for cid, frames in spans:
+        ch = id_to_char.get(cid, "")
+        if not ch:
+            continue
+        best_t = max(frames, key=lambda t: best_lps[t])
+        prob = math.exp(best_lps[best_t])
+        margin = float(best_lps[best_t] - second_lps[best_t])
+        out_chars.append(ch)
+        for _ in ch:
+            char_probs.append(prob)
+            char_margins.append(margin)
+
+    text = "".join(out_chars)
+    min_prob = min(char_probs) if char_probs else 0.0
+    min_margin = min(char_margins) if char_margins else 0.0
+    return text, char_probs, char_margins, min_prob, min_margin
+
+
 def ctc_beam_decode_stateless(
     logp_tv: torch.Tensor,
     id_to_char: Mapping[int, str],
@@ -639,6 +693,11 @@ def ctc_beam_decode_stateless(
     digit_neutral: bool = True,
     bwd_lm: ImmutableCharNGramLM | None = None,
     allow_mismatched_schema: bool = False,
+    adaptive_frames: bool = False,
+    blank_skip_logp: float = -0.005,
+    blank_rescue_margin: float = 2.5,
+    confident_frame_margin: float = 4.0,
+    stats: dict[str, int] | None = None,
 ) -> str:
     """TRUE CTC prefix beam search: alpha_lm==0.0 (or lm is None) performs genuine plain CTC beam, never silent argmax."""
     use_lm = lm is not None and alpha_lm > 0.0
@@ -658,9 +717,39 @@ def ctc_beam_decode_stateless(
     vals_list = vals_t.tolist()
     idxs_list = idxs_t.tolist()
 
+    frames_skipped = 0
+    frames_expanded = 0
+    lm_calls = 0
+
     for t in range(T):
         p_blk_t = p_blk_arr[t]
-        cands = [(i + 1, v) for i, v in zip(idxs_list[t], vals_list[t])]
+        row_vals = vals_list[t]
+        row_idxs = idxs_list[t]
+
+        if adaptive_frames:
+            top1_nb = row_vals[0]
+            # High-confidence blank frame: skip expansion unless borderline deletion rescue triggers
+            if p_blk_t >= blank_skip_logp and (p_blk_t - top1_nb) >= blank_rescue_margin:
+                frames_skipped += 1
+                beams = {
+                    pref: (_logsumexp2(pb, pnb) + p_blk_t, NEG_INF, lms)
+                    for pref, (pb, pnb, lms) in beams.items()
+                }
+                continue
+            # Confident non-blank frame: only expand top-1 candidate instead of full topk_t
+            top2_nb = row_vals[1] if len(row_vals) > 1 else NEG_INF
+            runner_up = p_blk_t if p_blk_t > top2_nb else top2_nb
+            if top1_nb > p_blk_t and (top1_nb - runner_up) >= confident_frame_margin:
+                cands = [(row_idxs[0] + 1, top1_nb)]
+            elif p_blk_t > top1_nb and (p_blk_t - top1_nb) < blank_rescue_margin:
+                # Borderline blank frame: include top-2 non-blank to rescue deletions
+                cands = [(i + 1, v) for i, v in zip(row_idxs[:2], row_vals[:2])]
+            else:
+                cands = [(i + 1, v) for i, v in zip(row_idxs, row_vals)]
+        else:
+            cands = [(i + 1, v) for i, v in zip(row_idxs, row_vals)]
+
+        frames_expanded += 1
         next_beams: dict[tuple[str, ...], list[float]] = {}
 
         def _acc(pref, pb, pnb, lms):
@@ -693,6 +782,7 @@ def ctc_beam_decode_stateless(
                             if sl is None:
                                 sl = lm.step_logp(p3, p2, p1, ch, digit_neutral=digit_neutral)
                                 lm_cache[key] = sl
+                                lm_calls += 1
                         _acc(pref + (ch,), NEG_INF, pb + lp_c, lms + sl)
                 else:
                     sl = 0.0
@@ -702,6 +792,7 @@ def ctc_beam_decode_stateless(
                         if sl is None:
                             sl = lm.step_logp(p3, p2, p1, ch, digit_neutral=digit_neutral)
                             lm_cache[key] = sl
+                            lm_calls += 1
                     _acc(pref + (ch,), NEG_INF, ptot + lp_c, lms + sl)
 
         ranked = sorted(
@@ -710,6 +801,12 @@ def ctc_beam_decode_stateless(
             reverse=True,
         )[:beam_width]
         beams = {k: (v[0], v[1], v[2]) for k, v in ranked}
+
+    if stats is not None:
+        stats["frames_total"] = stats.get("frames_total", 0) + T
+        stats["frames_skipped"] = stats.get("frames_skipped", 0) + frames_skipped
+        stats["frames_expanded"] = stats.get("frames_expanded", 0) + frames_expanded
+        stats["lm_calls"] = stats.get("lm_calls", 0) + lm_calls
 
     if not use_lm or bwd_lm is None:
         best = max(
@@ -735,9 +832,17 @@ def decode_with_config(
     config: DecodeConfig,
     lm: ImmutableCharNGramLM | None = None,
     bwd_lm: ImmutableCharNGramLM | None = None,
+    stats: dict[str, int] | None = None,
 ) -> dict:
-    """Stateless, thread-safe decode entrypoint supporting explicit routing candidates."""
-    greedy_text = greedy_decode(logp_tv, id_to_char)
+    """Stateless, thread-safe decode entrypoint supporting explicit routing & adaptive confidence tiers."""
+    if config.adaptive_confidence:
+        greedy_text, char_probs, char_margins, min_prob, min_margin = greedy_decode_with_confidence(
+            logp_tv, id_to_char
+        )
+    else:
+        greedy_text = greedy_decode(logp_tv, id_to_char)
+        char_probs, char_margins, min_prob, min_margin = [], [], 0.0, 0.0
+
     if config.mode == "greedy":
         return {"text": greedy_text, "greedy": greedy_text, "lm_alternative": None, "route_used": "greedy"}
 
@@ -752,15 +857,72 @@ def decode_with_config(
     # Candidate R1: inference-only short predicted canonical greedy fallback (<= short_greedy_max_chars)
     if config.routing in ("r1_short_greedy", "r2_short_and_numeric_guard"):
         if len(g_canon) <= config.short_greedy_max_chars:
-            return {
+            res = {
                 "text": greedy_text,
                 "greedy": greedy_text,
                 "lm_alternative": None,
                 "route_used": "short_greedy_fallback",
             }
+            if config.adaptive_confidence:
+                res.update({"confidence_tier": 0, "min_prob": min_prob, "min_margin": min_margin, "char_probs": char_probs})
+            return res
 
     use_bwd = bwd_lm if config.mode == "bidir4g_dn" else None
     dn = False if config.mode == "beam4g_raw" else config.digit_neutral
+
+    if config.adaptive_confidence:
+        # Tier 0: high-confidence crop -> skip CharLM beam search completely
+        if char_probs and min_prob >= config.tier0_min_prob and min_margin >= config.tier0_min_margin:
+            return {
+                "text": greedy_text,
+                "greedy": greedy_text,
+                "lm_alternative": None,
+                "route_used": "adaptive_tier0_greedy_skip",
+                "confidence_tier": 0,
+                "min_prob": min_prob,
+                "min_margin": min_margin,
+                "char_probs": char_probs,
+            }
+        # Tier 2: high-uncertainty crop -> deeper CharLM beam search (wider beam + higher topk)
+        if not char_probs or min_prob < config.tier2_min_prob or min_margin < config.tier2_min_margin:
+            eff_bw = config.tier2_beam_width
+            eff_topk = config.tier2_topk_t
+            tier = 2
+            route_tag = "adaptive_tier2_deep_charlm_beam"
+        else:
+            # Tier 1: moderate uncertainty -> standard CharLM beam search with frame-adaptive pruning
+            eff_bw = config.beam_width
+            eff_topk = config.topk_t
+            tier = 1
+            route_tag = "adaptive_tier1_std_charlm_beam"
+
+        lm_text = ctc_beam_decode_stateless(
+            logp_tv,
+            id_to_char,
+            lm=lm,
+            alpha_lm=config.alpha_lm,
+            beam_width=eff_bw,
+            topk_t=eff_topk,
+            digit_neutral=dn,
+            bwd_lm=use_bwd,
+            allow_mismatched_schema=config.allow_mismatched_schema,
+            adaptive_frames=True,
+            blank_skip_logp=config.blank_skip_logp,
+            blank_rescue_margin=config.blank_rescue_margin,
+            confident_frame_margin=config.confident_frame_margin,
+            stats=stats,
+        )
+        return {
+            "text": lm_text,
+            "greedy": greedy_text,
+            "lm_alternative": None,
+            "route_used": route_tag,
+            "confidence_tier": tier,
+            "min_prob": min_prob,
+            "min_margin": min_margin,
+            "char_probs": char_probs,
+        }
+
     lm_text = ctc_beam_decode_stateless(
         logp_tv,
         id_to_char,
@@ -771,6 +933,7 @@ def decode_with_config(
         digit_neutral=dn,
         bwd_lm=use_bwd,
         allow_mismatched_schema=config.allow_mismatched_schema,
+        stats=stats,
     )
 
     # Candidate R2: R1 + numeric-span disagreement guard (retains greedy and exposes LM alternative)

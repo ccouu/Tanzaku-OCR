@@ -40,8 +40,8 @@ VOCAB_SPECS = [
     ("v1901_research", "research_parent_1901", ROOT / "checkpoints/l2_menu1901_digit_recovery/vocab.json"),
     ("v1954_retty300", "candidate_branch_retty300", ROOT / "data/processed/recognition/vocab_l2_retty300_v1.json"),
     ("v1971_tabelog500", "candidate_branch_tabelog500", ROOT / "data/processed/recognition/vocab_l2_tabelog500_v1.json"),
-    ("v2012_union", "candidate_union_2012", ROOT / "outputs/recognition/experiments/l2_retty300_allreal3x_replay120k_full5/payload/target_vocab_2012.json"),
-    ("v2051_latest", "candidate_latest_2051", ROOT / "outputs/recognition/experiments/l2_retty_next300_newchar_gated_a4_b2/payload/target_vocab_active.json"),
+    ("v2012_union", "candidate_union_2012", ROOT / "outputs/recognition/training_runs/l2_retty300_allreal3x_replay120k_full5/payload/target_vocab_2012.json"),
+    ("v2051_latest", "candidate_latest_2051", ROOT / "outputs/recognition/training_runs/l2_retty_next300_newchar_gated_a4_b2/payload/target_vocab_active.json"),
 ]
 
 LM_SPECS = [
@@ -56,14 +56,14 @@ LM_SPECS = [
 ]
 
 SOURCE_MANIFESTS = [
-    ("manual16112026", "train", ROOT / "outputs/recognition/experiments/l2_vocab1901_minoroverlap_two_stage/manifests/new_tabelog_train_full_ok.jsonl"),
-    ("tabelog200", "train", ROOT / "outputs/recognition/experiments/l2_1901_tabelog200_auto1000/manifests/new_train_all_ok.jsonl"),
-    ("tabelog500", "train", ROOT / "outputs/recognition/experiments/l2_menu1901_tabelog500_classifier4_full2/manifests/new_train_all_ok.jsonl"),
-    ("retty300", "train", ROOT / "outputs/recognition/experiments/l2_menu1901_retty300_auto_classifier4_full2/manifests/new_train_all_ok.jsonl"),
-    ("retty_next300", "train", ROOT / "outputs/recognition/experiments/l2_retty_next300_newchar_gated_a4_b2/manifests/retty_next300_train_eligible.jsonl"),
+    ("manual16112026", "train", ROOT / "outputs/recognition/training_runs/l2_vocab1901_minoroverlap_two_stage/manifests/new_tabelog_train_full_ok.jsonl"),
+    ("tabelog200", "train", ROOT / "outputs/recognition/training_runs/l2_1901_tabelog200_auto1000/manifests/new_train_all_ok.jsonl"),
+    ("tabelog500", "train", ROOT / "outputs/recognition/training_runs/l2_menu1901_tabelog500_classifier4_full2/manifests/new_train_all_ok.jsonl"),
+    ("retty300", "train", ROOT / "outputs/recognition/training_runs/l2_menu1901_retty300_auto_classifier4_full2/manifests/new_train_all_ok.jsonl"),
+    ("retty_next300", "train", ROOT / "outputs/recognition/training_runs/l2_retty_next300_newchar_gated_a4_b2/manifests/retty_next300_train_eligible.jsonl"),
     ("retty_next300_all_vlm", "mixed", ROOT / "data/processed/recognition/retty_quality_next300_vlm_20261122/labeled_crops.jsonl"),
     ("retty300_all_vlm", "mixed", ROOT / "data/processed/recognition/retty_quality300_vlm_20261121/labeled_crops.jsonl"),
-    ("real_union_14698", "train", ROOT / "outputs/recognition/experiments/l2_vocab2012_extra58_a4_b2/manifests/real_train_clean_14698.jsonl"),
+    ("real_union_14698", "train", ROOT / "outputs/recognition/training_runs/l2_vocab2012_extra58_a4_b2/manifests/real_train_clean_14698.jsonl"),
 ]
 
 
@@ -233,7 +233,7 @@ def main() -> int:
             flagged_chars_2051.append(row)
 
     # Also record quarantined unsupported chars from retty_next300 ledger
-    n300_ledger = json.loads((ROOT / "outputs/recognition/experiments/l2_retty_next300_newchar_gated_a4_b2/payload/new_char_ledger.json").read_text(encoding="utf-8"))
+    n300_ledger = json.loads((ROOT / "outputs/recognition/training_runs/l2_retty_next300_newchar_gated_a4_b2/payload/new_char_ledger.json").read_text(encoding="utf-8"))
     quarantined_n300_rows = [
         {"char": ch, **classify_token(ch), "status": "already_quarantined_in_next300_ledger"}
         for ch in n300_ledger.get("quarantined_chars", [])

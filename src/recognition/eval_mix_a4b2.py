@@ -37,9 +37,9 @@ from src.recognition.eval_heavy10_experiment import _load_challenge_probe
 from src.recognition.eval_magazine_experiment import _load_arm, _predict_fp32_canonical_greedy
 from src.recognition.eval_stressor_guided_full10 import _load_manifest_rows, _score_probe_breakdowns
 
-BASE_MIX_EXP = ROOT / "outputs/recognition/experiments/l2_mix_blank10_menu25_mag1x_heavy20_a4b2_20261125"
-STRESSOR_EXP = ROOT / "outputs/recognition/experiments/l2_stressor_guided_real10_replay50_heavy40_full10"
-FLOOR_SUITE = ROOT / "outputs/recognition/experiments/l2_floor_compare_followup_20261126"
+BASE_MIX_EXP = ROOT / "outputs/recognition/training_runs/l2_mix_blank10_menu25_mag1x_heavy20_a4b2_20261125"
+STRESSOR_EXP = ROOT / "outputs/recognition/training_runs/l2_stressor_guided_real10_replay50_heavy40_full10"
+FLOOR_SUITE = ROOT / "outputs/recognition/training_runs/l2_floor_compare_followup_20261126"
 
 
 def _eval_arm(

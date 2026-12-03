@@ -138,3 +138,76 @@ def test_build_from_cleaned_files(tmp_path: Path):
     lm = CharNGramLM.build_from_cleaned_files(lex_path, cleaned_dir, char_to_id)
     assert "レ" in lm.uni
     assert "歩" not in lm.uni
+
+
+def test_adaptive_confidence_charlm_beam_routing():
+    from src.recognition.char_lm_beam import DecodeConfig, ImmutableCharNGramLM, decode_with_config
+
+    chars = list("焼餃子塩拉麺")
+    c2i = {c: i + 1 for i, c in enumerate(chars)}
+    i2c = {i + 1: c for i, c in enumerate(chars)}
+    lm = ImmutableCharNGramLM.from_weighted_strings([("焼餃子", 50), ("塩拉麺", 50)], c2i, digit_neutral=True)
+    cfg = DecodeConfig(
+        mode="beam4g_dn",
+        alpha_lm=0.30,
+        beam_width=5,
+        topk_t=6,
+        digit_neutral=True,
+        routing="r1_short_greedy",
+        adaptive_confidence=True,
+    )
+
+    # Tier 0: very high confidence -> greedy skip, 0 beam frames expanded
+    hi = torch.full((6, len(chars) + 1), -12.0)
+    hi[0, 0] = 0.0
+    hi[1, c2i["焼"]] = 0.0
+    hi[2, c2i["餃"]] = 0.0
+    hi[3, c2i["子"]] = 0.0
+    hi[4, 0] = 0.0
+    hi[5, 0] = 0.0
+    hi_lp = torch.log_softmax(hi, dim=-1)
+    st0: dict[str, int] = {}
+    r0 = decode_with_config(hi_lp, i2c, cfg, lm=lm, stats=st0)
+    assert r0["route_used"] == "adaptive_tier0_greedy_skip"
+    assert r0["confidence_tier"] == 0
+    assert r0["text"] == "焼餃子"
+    assert st0.get("frames_expanded", 0) == 0
+
+    # Tier 2: ambiguous character -> deep CharLM beam resolves to LM-supported "焼餃子"
+    lo = torch.full((5, len(chars) + 1), -10.0)
+    lo[0, 0] = 0.0
+    lo[1, c2i["焼"]] = 0.0
+    lo[2, c2i["塩"]] = 0.0
+    lo[2, c2i["餃"]] = -0.25  # close competitor; CharLM should prefer 焼餃子
+    lo[3, c2i["子"]] = 0.0
+    lo[4, 0] = 0.0
+    lo_lp = torch.log_softmax(lo, dim=-1)
+    st2: dict[str, int] = {}
+    r2 = decode_with_config(lo_lp, i2c, cfg, lm=lm, stats=st2)
+    assert r2["route_used"] == "adaptive_tier2_deep_charlm_beam"
+    assert r2["confidence_tier"] == 2
+    assert r2["text"] == "焼餃子"
+    assert st2.get("frames_skipped", 0) >= 1
+
+
+def test_confidence_masked_fuzzy_trie_locks_confident_chars():
+    from src.recognition.lexicon_lookup import EditPolicyConfig, LexiconEntry, LexiconIndex, search_span_exact_and_fuzzy
+
+    entries = [
+        LexiconEntry(0, "焼餃子", "焼餃子", "curated_core", ("t",), "dish", "High", "High", 1, ()),
+        LexiconEntry(1, "煮餃子", "煮餃子", "curated_core", ("t",), "dish", "High", "High", 2, ()),
+        LexiconEntry(2, "煮豚塩拉麺", "煮豚塩拉麺", "curated_core", ("t",), "dish", "High", "High", 3, ()),
+    ]
+    idx = LexiconIndex(entries, metadata={})
+    policy = EditPolicyConfig(len1_max_edits=0, len2_max_edits=1, len3_5_max_edits=2, len6plus_max_edits=2)
+    # Query "焼塩子": char 0 ('焼') & char 2 ('子') are 0.99 confident; char 1 ('塩') is 0.45 uncertain
+    hits_masked, visits_masked, _ = search_span_exact_and_fuzzy(
+        idx, "焼塩子", max_edits=2, policy=policy, char_probs=[0.99, 0.45, 0.99], lock_prob_threshold=0.95
+    )
+    hits_unmasked, visits_unmasked, _ = search_span_exact_and_fuzzy(
+        idx, "焼塩子", max_edits=2, policy=policy
+    )
+    masked_terms = [h[0].canonical_term for h in hits_masked]
+    assert "焼餃子" in masked_terms
+    assert "煮餃子" not in masked_terms  # locked '焼' prevents mutating 焼 -> 煮
+    assert visits_masked < visits_unmasked

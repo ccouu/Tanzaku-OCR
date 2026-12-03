@@ -1,7 +1,7 @@
 /// Shared Stage 4 Lexicon V3 Trie + Protected Spans + Particle Guard + Read-Only Translation Lookup.
 ///
 /// Exact Dart port of the core segmentation & translation formatting semantics in
-/// `src/recognition/lexicon_lookup/` and `src/stage4/desktop_backend.py`:
+/// `src/recognition/lexicon_lookup/` and `src/deployment/desktop_backend.py`:
 ///   - O(L) exact-match pre-pass on the 12,471-entry Lexicon V3 index (never starved by fuzzy DFS)
 ///   - Protected number/price spans (`1800円`, `¥1,280`)
 ///   - Particle protection (`でのをにとはがもや` — preserves `季節/の/先付/と/前菜` while protecting compounds
@@ -189,30 +189,39 @@ class LexiconV3Index {
 
   /// Bounded Levenshtein Trie DFS returning up to [maxCandidates] fuzzy neighbors
   /// within [maxEditDistance] of [query] (excluding exact matches).
+  /// Uses reusable depth row buffers and a strict node-visit cap.
   List<LexiconFuzzyHit> fuzzyMatches(
     String query, {
     int maxEditDistance = 1,
     int maxCandidates = 15,
+    int maxNodeVisits = 4000,
   }) {
     final q = query.runes.toList(growable: false);
     final m = q.length;
     if (m < 2 || maxEditDistance <= 0) return const [];
     final hits = <LexiconFuzzyHit>[];
-    final initialRow = List<int>.generate(m + 1, (i) => i);
+    final maxDepth = m + maxEditDistance;
+    final rowBufs = List<List<int>>.generate(
+      maxDepth + 2,
+      (_) => List<int>.filled(m + 1, 0),
+    );
+    for (var i = 0; i <= m; i++) {
+      rowBufs[0][i] = i;
+    }
     var visitedNodes = 0;
-    const maxNodeVisits = 6000;
 
-    void dfs(_TrieNode node, int depth, List<int> prevRow) {
+    void dfs(_TrieNode node, int depth) {
       if (visitedNodes >= maxNodeVisits || hits.length >= maxCandidates * 3) {
         return;
       }
       visitedNodes++;
-      if (depth > m + maxEditDistance) return;
+      if (depth > maxDepth) return;
+      final prevRow = rowBufs[depth];
+      final curRow = rowBufs[depth + 1];
 
       for (final entry in node.children.entries) {
         final cp = entry.key;
         final child = entry.value;
-        final curRow = List<int>.filled(m + 1, 0);
         curRow[0] = prevRow[0] + 1;
         var rowMin = curRow[0];
         for (var j = 1; j <= m; j++) {
@@ -232,13 +241,13 @@ class LexiconV3Index {
             dbId: child.dbId,
           ));
         }
-        if (rowMin <= maxEditDistance && depth < m + maxEditDistance) {
-          dfs(child, depth + 1, curRow);
+        if (rowMin <= maxEditDistance && depth < maxDepth) {
+          dfs(child, depth + 1);
         }
       }
     }
 
-    dfs(_root, 0, initialRow);
+    dfs(_root, 0);
     hits.sort((a, b) {
       final c = a.editDistance.compareTo(b.editDistance);
       if (c != 0) return c;
@@ -250,6 +259,275 @@ class LexiconV3Index {
       return hits.sublist(0, maxCandidates);
     }
     return hits;
+  }
+
+  static const Set<int> _kNarrowPitchCps = {
+    0x31, 0x6C, 0x49, 0x7C, 0x30FB, 0x3001, 0x3002, 0x2E, 0x2C,
+    0x28, 0x29, 0xFF08, 0xFF09, 0x300C, 0x300D, 0x300E, 0x300F,
+    0x30FC, 0x2D, 0x2010, 0x2F, 0xFF0F, 0x20,
+  };
+
+  /// Stage-2 Top-10 Logit-Constrained Trie Search with CTC Pitch-Guided Deletion Rescue.
+  /// Walks only Trie edges supported by top-K CTC logits at uncertain positions,
+  /// allows skipping low-confidence insertions, and rescues deleted characters inside
+  /// double-wide inter-peak gaps exhibiting a blank-logit dip.
+  List<LexiconFuzzyHit> searchLogitConstrainedTrie(
+    List<List<double>> logpTC,
+    Map<int, String> idToChar, {
+    double thresholdProb = 0.90,
+    double confidentMargin = 3.0,
+    int topkUncertain = 10,
+    double skipProbThreshold = 0.70,
+    int maxSkips = 1,
+    bool enablePitchDeletionRescue = true,
+    double pitchGapRatio = 1.5,
+    double deletionRescueMargin = 3.5,
+    int deletionTopk = 3,
+    int maxInserts = 1,
+    int maxNodeVisits = 4000,
+    int maxCandidates = 10,
+  }) {
+    final tLen = logpTC.length;
+    if (tLen == 0) return const [];
+    final kFetch = math.max(topkUncertain, math.max(deletionTopk, 2));
+
+    // Extract top-K non-blank per frame via zero-sort linear scan
+    final pBlk = List<double>.filled(tLen, -1e9);
+    final nbIds = List<List<int>>.generate(tLen, (_) => List<int>.filled(kFetch, 0));
+    final nbVals = List<List<double>>.generate(tLen, (_) => List<double>.filled(kFetch, -1e9));
+    final nbCounts = List<int>.filled(tLen, 0);
+
+    for (var t = 0; t < tLen; t++) {
+      final row = logpTC[t];
+      pBlk[t] = row[0];
+      final outI = nbIds[t];
+      final outV = nbVals[t];
+      var cnt = 0;
+      for (var c = 1; c < row.length; c++) {
+        final v = row[c];
+        if (v <= -1e8) continue;
+        if (cnt < kFetch) {
+          var pos = cnt;
+          while (pos > 0 && v > outV[pos - 1]) {
+            outV[pos] = outV[pos - 1];
+            outI[pos] = outI[pos - 1];
+            pos--;
+          }
+          outV[pos] = v;
+          outI[pos] = c;
+          cnt++;
+        } else if (v > outV[kFetch - 1]) {
+          var pos = kFetch - 1;
+          while (pos > 0 && v > outV[pos - 1]) {
+            outV[pos] = outV[pos - 1];
+            outI[pos] = outI[pos - 1];
+            pos--;
+          }
+          outV[pos] = v;
+          outI[pos] = c;
+        }
+      }
+      nbCounts[t] = cnt;
+    }
+
+    // 1. Greedy emitted spans
+    final spanCids = <int>[];
+    final spanStarts = <int>[];
+    final spanEnds = <int>[];
+    final spanPeaks = <int>[];
+    var prev = 0;
+    for (var t = 0; t < tLen; t++) {
+      final cid = (nbCounts[t] > 0 && nbVals[t][0] > pBlk[t]) ? nbIds[t][0] : 0;
+      if (cid != 0) {
+        if (cid == prev && spanCids.isNotEmpty) {
+          final last = spanCids.length - 1;
+          spanEnds[last] = t;
+          if (nbVals[t][0] > nbVals[spanPeaks[last]][0]) {
+            spanPeaks[last] = t;
+          }
+        } else {
+          spanCids.add(cid);
+          spanStarts.add(t);
+          spanEnds.add(t);
+          spanPeaks.add(t);
+        }
+      }
+      prev = cid;
+    }
+
+    int? normSingleCp(int cid) {
+      final raw = idToChar[cid];
+      if (raw == null || raw.isEmpty) return null;
+      final canon = canonicalizeOcrText(raw);
+      if (canon.isEmpty || canon.trim().isEmpty) return null;
+      final r = canon.runes;
+      return r.length == 1 ? r.first : null;
+    }
+
+    List<({int cp, double lp})> frameCands(int t, int k) {
+      final best = <int, double>{};
+      final lim = math.min(k, nbCounts[t]);
+      for (var i = 0; i < lim; i++) {
+        final cp = normSingleCp(nbIds[t][i]);
+        if (cp == null) continue;
+        final lp = nbVals[t][i];
+        final prevLp = best[cp];
+        if (prevLp == null || lp > prevLp) best[cp] = lp;
+      }
+      final list = best.entries.map((e) => (cp: e.key, lp: e.value)).toList()
+        ..sort((a, b) => b.lp.compareTo(a.lp));
+      return list;
+    }
+
+    final positions = <({
+      int cp,
+      int peakT,
+      int startT,
+      int endT,
+      double prob,
+      List<({int cp, double lp})> cands,
+      bool allowSkip,
+    })>[];
+
+    for (var i = 0; i < spanCids.length; i++) {
+      final cp = normSingleCp(spanCids[i]);
+      if (cp == null) continue;
+      final pt = spanPeaks[i];
+      final top1Lp = nbVals[pt][0];
+      final top2Nb = nbCounts[pt] > 1 ? nbVals[pt][1] : -1e9;
+      final runnerUp = pBlk[pt] > top2Nb ? pBlk[pt] : top2Nb;
+      final prob = math.exp(top1Lp);
+      final margin = top1Lp - runnerUp;
+      final isConf = prob >= thresholdProb && margin >= confidentMargin;
+      final cands = isConf ? [(cp: cp, lp: top1Lp)] : frameCands(pt, topkUncertain);
+      positions.add((
+        cp: cp,
+        peakT: pt,
+        startT: spanStarts[i],
+        endT: spanEnds[i],
+        prob: prob,
+        cands: cands.isNotEmpty ? cands : [(cp: cp, lp: top1Lp)],
+        allowSkip: prob < skipProbThreshold,
+      ));
+    }
+
+    final pLen = positions.length;
+    if (pLen == 0) return const [];
+
+    // 2. Estimate character pitch P & detect wide gaps with blank-logit dips
+    final gapCands = <int, List<({int cp, double lp})>>{};
+    if (enablePitchDeletionRescue) {
+      final deltas = <int>[];
+      for (var i = 0; i < pLen - 1; i++) {
+        final a = positions[i];
+        final b = positions[i + 1];
+        if (a.prob >= 0.90 &&
+            b.prob >= 0.90 &&
+            !_kNarrowPitchCps.contains(a.cp) &&
+            !_kNarrowPitchCps.contains(b.cp)) {
+          deltas.add(b.peakT - a.peakT);
+        }
+      }
+      double? pitch;
+      if (deltas.length >= 3) {
+        deltas.sort();
+        pitch = deltas[deltas.length ~/ 2].toDouble();
+      }
+
+      final gapBounds = <(int, int, int)>[
+        (0, 0, math.max(0, positions[0].startT - 1)),
+        for (var i = 0; i < pLen - 1; i++)
+          (i + 1, positions[i].endT + 2, positions[i + 1].startT - 1),
+        (pLen, positions[pLen - 1].endT + 2, tLen),
+      ];
+      for (final (gapIdx, tLo, tHi) in gapBounds) {
+        if (tHi <= tLo) continue;
+        if (gapIdx > 0 && gapIdx < pLen) {
+          final spanDt = positions[gapIdx].peakT - positions[gapIdx - 1].peakT;
+          final minReq = pitch != null ? pitchGapRatio * pitch : 4.0;
+          if (spanDt < minReq) continue;
+        } else {
+          final minEdge = pitch != null ? 0.8 * pitch : 3.0;
+          if ((tHi - tLo) < minEdge) continue;
+        }
+        int? bestT;
+        var bestDiff = deletionRescueMargin;
+        for (var t = tLo; t < tHi; t++) {
+          if (nbCounts[t] == 0) continue;
+          final diff = pBlk[t] - nbVals[t][0];
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestT = t;
+          }
+        }
+        if (bestT != null) {
+          final gc = frameCands(bestT, deletionTopk);
+          if (gc.isNotEmpty) gapCands[gapIdx] = gc;
+        }
+      }
+    }
+
+    // 3. Walk Trie constrained strictly by logit candidates
+    var visits = 0;
+    final bestScoreByTerm = <String, ({LexiconFuzzyHit hit, double score})>{};
+
+    void walk(
+      _TrieNode node,
+      int pos,
+      int skips,
+      int inserts,
+      int edits,
+      double score,
+      bool triedGap,
+    ) {
+      if (visits >= maxNodeVisits) return;
+      if (!triedGap && inserts < maxInserts) {
+        final gc = gapCands[pos];
+        if (gc != null) {
+          for (final c in gc) {
+            final child = node.children[c.cp];
+            if (child == null) continue;
+            visits++;
+            if (visits >= maxNodeVisits) return;
+            walk(child, pos, skips, inserts + 1, edits + 1, score + c.lp, true);
+          }
+        }
+      }
+      if (pos == pLen) {
+        final term = node.terminalTerm;
+        if (term != null) {
+          final prevHit = bestScoreByTerm[term];
+          if (prevHit == null || score > prevHit.score) {
+            bestScoreByTerm[term] = (
+              hit: LexiconFuzzyHit(
+                term: term,
+                editDistance: math.max(1, edits),
+                dbId: node.dbId,
+              ),
+              score: score,
+            );
+          }
+        }
+        return;
+      }
+      final p = positions[pos];
+      for (final c in p.cands) {
+        final child = node.children[c.cp];
+        if (child == null) continue;
+        visits++;
+        if (visits >= maxNodeVisits) return;
+        final isSub = c.cp != p.cp ? 1 : 0;
+        walk(child, pos + 1, skips, inserts, edits + isSub, score + c.lp, false);
+      }
+      if (p.allowSkip && skips < maxSkips) {
+        walk(node, pos + 1, skips + 1, inserts, edits + 1, score - 1.5, false);
+      }
+    }
+
+    walk(_root, 0, 0, 0, 0, 0.0, false);
+    final ranked = bestScoreByTerm.values.toList()
+      ..sort((a, b) => b.score.compareTo(a.score));
+    return ranked.take(maxCandidates).map((e) => e.hit).toList(growable: false);
   }
 }
 
@@ -275,6 +553,52 @@ class LexiconV3Pipeline {
 
   final LexiconV3Index index;
   final ReadOnlyTranslationStore store;
+  final Map<String, TranslationRecord?> _termCache = <String, TranslationRecord?>{};
+  static const int _kMaxTermCache = 10000;
+
+  /// Pre-fetch SQLite translations for all exact terms on a page in a single bridge call.
+  Future<void> prefetchPageTerms(Iterable<String> decodedLines) async {
+    final missing = <String>{};
+    for (final line in decodedLines) {
+      if (line.trim().isEmpty) continue;
+      for (final seg in segment(line)) {
+        if (seg.kind == 'exact' && !_termCache.containsKey(seg.text)) {
+          missing.add(seg.text);
+        }
+      }
+    }
+    if (missing.isEmpty) return;
+    if (_termCache.length + missing.length > _kMaxTermCache) {
+      _termCache.clear();
+    }
+    final fetched = await store.lookupTerms(missing);
+    for (final t in missing) {
+      _termCache[t] = fetched[t];
+    }
+  }
+
+  Future<Map<String, TranslationRecord>> _lookupTermsCached(Set<String> terms) async {
+    if (terms.isEmpty) return const {};
+    final missing = <String>{};
+    for (final t in terms) {
+      if (!_termCache.containsKey(t)) missing.add(t);
+    }
+    if (missing.isNotEmpty) {
+      if (_termCache.length + missing.length > _kMaxTermCache) {
+        _termCache.clear();
+      }
+      final fetched = await store.lookupTerms(missing);
+      for (final t in missing) {
+        _termCache[t] = fetched[t];
+      }
+    }
+    final out = <String, TranslationRecord>{};
+    for (final t in terms) {
+      final hit = _termCache[t];
+      if (hit != null) out[t] = hit;
+    }
+    return out;
+  }
 
   /// Segment `decodedOcr` using bounded DP prioritizing longest exact lexicon matches,
   /// protected price/number spans, and particles between exact terms (preserving compounds).
@@ -378,6 +702,9 @@ class LexiconV3Pipeline {
     String decodedOcr, {
     List<List<double>>? logpTC,
     Map<String, int>? charToId,
+    Map<int, String>? idToChar,
+    double? minProb,
+    double? minMargin,
   }) async {
     if (decodedOcr.trim().isEmpty) {
       return const CropTranslation(
@@ -394,7 +721,7 @@ class LexiconV3Pipeline {
       for (final s in segs)
         if (s.kind == 'exact') s.text,
     };
-    final trMap = await store.lookupTerms(exactTerms);
+    final trMap = await _lookupTermsCached(exactTerms);
     final phrasePlan = await store.lookupPhrasePlan(decodedOcr);
 
     final components = <TranslationComponent>[];
@@ -454,35 +781,60 @@ class LexiconV3Pipeline {
       compEnParts.add('[${seg.text}]');
     }
 
-    // CTC-rescored Fuzzy Dictionary Lookup (never overwrites decodedOcr; suggestion-only)
+    // 3-Stage Fuzzy Cascade (never overwrites decodedOcr; suggestion-only):
+    // Skip fuzzy completely on Tier-0 high-confidence OCR (minProb >= 0.92 & minMargin >= 4.0).
     final suggestions = <FuzzySuggestion>[];
     final trimmed = decodedOcr.trim();
-    final needsFuzzy = hasUnmatched && !_symbolOnlyRe.hasMatch(trimmed);
+    final isHighConfOcr = (minProb != null && minProb >= 0.92) &&
+        (minMargin != null && minMargin >= 4.0);
+    final needsFuzzy = hasUnmatched && !isHighConfOcr && !_symbolOnlyRe.hasMatch(trimmed);
     if (needsFuzzy) {
       final candidateSpecs = <({String sourceSpan, String fullLine, LexiconFuzzyHit hit})>[];
       final seenTerms = <String>{};
 
-      // 1. Whole-line fuzzy lookup (best for 1-char OCR typo on a dish name)
-      final wholeLen = trimmed.runes.length;
-      if (wholeLen >= 3 && wholeLen <= 14 && !exactTerms.contains(trimmed)) {
-        final maxEd = wholeLen >= 6 ? 2 : 1;
-        for (final hit in index.fuzzyMatches(trimmed, maxEditDistance: maxEd, maxCandidates: 15)) {
-          if (seenTerms.add(hit.term)) {
+      // Stage 2: Top-10 Logit-Constrained Trie + CTC Pitch-Guided Deletion Rescue (~0.25 ms)
+      if (logpTC != null && logpTC.isNotEmpty && idToChar != null) {
+        final logitHits = index.searchLogitConstrainedTrie(
+          logpTC,
+          idToChar,
+          maxCandidates: 10,
+        );
+        for (final hit in logitHits) {
+          if (hit.term != trimmed && seenTerms.add(hit.term)) {
             candidateSpecs.add((sourceSpan: trimmed, fullLine: hit.term, hit: hit));
           }
         }
       }
 
-      // 2. Unmatched span fuzzy lookup (if whole line didn't match)
+      // Stage 3: Bounded ed=1 Levenshtein fallback ONLY when Stage 2 returned 0 hits
       if (candidateSpecs.isEmpty) {
-        for (final span in unmatchedSpans) {
-          final sLen = span.runes.length;
-          if (sLen < 2 || sLen > 12) continue;
-          final maxEd = sLen >= 6 ? 2 : 1;
-          for (final hit in index.fuzzyMatches(span, maxEditDistance: maxEd, maxCandidates: 10)) {
+        final wholeLen = trimmed.runes.length;
+        if (wholeLen >= 3 && wholeLen <= 14 && !exactTerms.contains(trimmed)) {
+          for (final hit in index.fuzzyMatches(
+            trimmed,
+            maxEditDistance: 1,
+            maxCandidates: 15,
+            maxNodeVisits: 4000,
+          )) {
             if (seenTerms.add(hit.term)) {
-              final replaced = trimmed.replaceFirst(span, hit.term);
-              candidateSpecs.add((sourceSpan: span, fullLine: replaced, hit: hit));
+              candidateSpecs.add((sourceSpan: trimmed, fullLine: hit.term, hit: hit));
+            }
+          }
+        }
+        if (candidateSpecs.isEmpty) {
+          for (final span in unmatchedSpans) {
+            final sLen = span.runes.length;
+            if (sLen < 2 || sLen > 12) continue;
+            for (final hit in index.fuzzyMatches(
+              span,
+              maxEditDistance: 1,
+              maxCandidates: 10,
+              maxNodeVisits: 4000,
+            )) {
+              if (seenTerms.add(hit.term)) {
+                final replaced = trimmed.replaceFirst(span, hit.term);
+                candidateSpecs.add((sourceSpan: span, fullLine: replaced, hit: hit));
+              }
             }
           }
         }
@@ -523,7 +875,7 @@ class LexiconV3Pipeline {
         final topScored = scored.take(3).toList();
         if (topScored.isNotEmpty) {
           final fuzzTerms = topScored.map((e) => e.hit.term).toSet();
-          final fuzzTrMap = await store.lookupTerms(fuzzTerms);
+          final fuzzTrMap = await _lookupTermsCached(fuzzTerms);
           for (final item in topScored) {
             final en = (fuzzTrMap[item.hit.term]?.nameEn ?? '').trim();
             suggestions.add(FuzzySuggestion(

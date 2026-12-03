@@ -1035,3 +1035,78 @@ def split_mixed_fontsize_polygon(
             )
         )
     return out
+
+
+def measure_polygon_curvature(pts: Any, orientation_flag: int = 0) -> dict[str, Any]:
+    """Measure true centerline curvature (max chord deviation / median local thickness).
+
+    Distinguishes genuinely curved lines (`curvature_ratio >= 0.18`) from straight lines
+    that merely happen to have `>4` polygon vertices.
+    """
+    arr = np.asarray(pts, dtype=np.float64).reshape(-1, 2)
+    if len(arr) < 4:
+        return {"is_truly_curved": False, "curvature_ratio": 0.0, "arc_chord_ratio": 1.0, "vertex_count": int(len(arr))}
+
+    mean = arr.mean(axis=0)
+    centered = arr - mean
+    _, _, vt = np.linalg.svd(centered, full_matrices=False)
+    major = vt[0]
+    if orientation_flag == 0 and major[0] < 0:
+        major = -major
+    elif orientation_flag == 1 and major[1] < 0:
+        major = -major
+    minor = np.array([-major[1], major[0]], dtype=np.float64)
+
+    proj_u = centered @ major
+    proj_v = centered @ minor
+    u_min, u_max = float(proj_u.min()), float(proj_u.max())
+    span = u_max - u_min
+    if span < 6.0:
+        return {"is_truly_curved": False, "curvature_ratio": 0.0, "arc_chord_ratio": 1.0, "vertex_count": int(len(arr))}
+
+    n_slices = 20
+    u_samples = np.linspace(u_min + 0.04 * span, u_max - 0.04 * span, n_slices)
+    mids_u: list[float] = []
+    mids_v: list[float] = []
+    hs: list[float] = []
+    n = len(arr)
+    for uk in u_samples:
+        vs: list[float] = []
+        for i in range(n):
+            u0, v0 = float(proj_u[i]), float(proj_v[i])
+            u1, v1 = float(proj_u[(i + 1) % n]), float(proj_v[(i + 1) % n])
+            if (u0 <= uk <= u1) or (u1 <= uk <= u0):
+                du = u1 - u0
+                if abs(du) > 1e-6:
+                    t = (uk - u0) / du
+                    if 0.0 <= t <= 1.0:
+                        vs.append(v0 + t * (v1 - v0))
+        if len(vs) >= 2:
+            h_loc = max(vs) - min(vs)
+            if h_loc >= 1.5:
+                mids_u.append(float(uk))
+                mids_v.append(0.5 * (max(vs) + min(vs)))
+                hs.append(h_loc)
+
+    if len(mids_v) < 6:
+        return {"is_truly_curved": False, "curvature_ratio": 0.0, "arc_chord_ratio": 1.0, "vertex_count": int(len(arr))}
+
+    med_h = max(1.0, float(np.median(hs)))
+    mv = np.asarray(mids_v, dtype=np.float64)
+    mu = np.asarray(mids_u, dtype=np.float64)
+    chord_v = np.linspace(mv[0], mv[-1], len(mv))
+    max_dev = float(np.max(np.abs(mv - chord_v)))
+    curv_ratio = max_dev / med_h
+
+    pts_mid = np.stack([mu, mv], axis=1)
+    arc_len = float(np.sum(np.linalg.norm(np.diff(pts_mid, axis=0), axis=1)))
+    chord_len = max(1e-6, float(np.linalg.norm(pts_mid[-1] - pts_mid[0])))
+    arc_chord = arc_len / chord_len
+
+    return {
+        "is_truly_curved": bool(curv_ratio >= 0.18),
+        "curvature_ratio": round(curv_ratio, 4),
+        "arc_chord_ratio": round(arc_chord, 4),
+        "vertex_count": int(len(arr)),
+        "median_thickness_px": round(med_h, 2),
+    }

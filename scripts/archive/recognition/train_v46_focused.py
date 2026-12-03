@@ -164,7 +164,14 @@ def run(args):
                 rng_python=random.getstate(),rng_numpy=np.random.get_state(),rng_torch=torch.get_rng_state(),rng_cuda=torch.cuda.get_rng_state_all())
         if not (work/'source.zip').exists():
             with zipfile.ZipFile(work/'source.zip','w',zipfile.ZIP_DEFLATED) as z:
-                for p in [Path(__file__),Path('scripts/recognition/prepare_v46.py'),Path('scripts/recognition/run_v46.ps1'),Path('scripts/recognition/cleanup_after_v46.py'),*Path('src/recognition').glob('*.py')]:z.write(p,p.as_posix())
+                for p in [
+                    Path(__file__),
+                    Path(__file__).with_name('prepare_v46.py'),
+                    Path('archive/recognition_legacy/scripts/recognition/run_v46.ps1'),
+                    Path('archive/recognition_legacy/scripts/recognition/cleanup_after_v46.py'),
+                    *Path('src/recognition').glob('*.py'),
+                ]:
+                    z.write(p,p.as_posix())
         if args.resume and (work/'last.pt').exists():
             ck=torch.load(work/'last.pt',map_location='cpu',weights_only=False)
             assert ck['vocab']==vocab

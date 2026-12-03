@@ -80,10 +80,10 @@ def evaluate(model, i2c, device, standing: dict) -> dict:
             fp += 1
     out["blk25"] = {"n": len(blk_rows), "fp": fp, "fpr_pct": round(100.0 * fp / max(1, len(blk_rows)), 2)}
 
-    bdr_m = REPO / "outputs/recognition/experiments/l2_mix25_25_45_5_lr1e4_5e4_20261126/manifests/rendered_border_ink_blanks_2048.jsonl"
+    bdr_m = REPO / "outputs/recognition/training_runs/l2_mix25_25_45_5_lr1e4_5e4_20261126/manifests/rendered_border_ink_blanks_2048.jsonl"
     rows = [json.loads(l) for l in bdr_m.read_text(encoding="utf-8").splitlines() if l.strip()][:200]
     fp2 = 0
-    base = REPO / "outputs/recognition/experiments/l2_mix25_25_45_5_lr1e4_5e4_20261126/images"
+    base = REPO / "outputs/recognition/training_runs/l2_mix25_25_45_5_lr1e4_5e4_20261126/images"
     for r in rows:
         with Image.open(base / r["image_rel"]) as im:
             pr = _predict_fp32_canonical_greedy(

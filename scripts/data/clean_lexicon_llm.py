@@ -15,7 +15,7 @@ def main() -> int:
     p.add_argument(
         "--lexicon",
         type=Path,
-        default=ROOT / "outputs" / "recognition" / "experiments" / "h4_k41_l2_v06_p5pct_pairs_ep04" / "payload" / "menu_lexicon.json",
+        default=ROOT / "outputs" / "recognition" / "training_runs" / "h4_k41_l2_v06_p5pct_pairs_ep04" / "payload" / "menu_lexicon.json",
     )
     p.add_argument("--hotpepper", type=Path, default=ROOT / "data" / "raw" / "hotpepper_menus" / "hotpepper_menus.jsonl")
     p.add_argument("--out-dir", type=Path, default=ROOT / "data" / "processed" / "lexicon_cleaned_argon")

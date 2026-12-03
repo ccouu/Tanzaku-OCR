@@ -17,15 +17,16 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-from scripts.data.normalize_and_redetect_sources import (
+from archive.yolo_legacy.scripts.data.normalize_and_redetect_sources import (
     load_source_records_from_manifest,
     main as cli_main,
 )
-from scripts.yolo_crop_canvas_pipeline import build_vlm_prompt
+from src.data.crop_canvas import build_vlm_prompt
 from src.data.menu_selection_review import (
     MANIFEST_SCHEMA_VERSION,
     filter_records_by_selection_manifest,
 )
+from archive.yolo_legacy.src.data.yolo_redetection import run_orientation_normalization_and_redetection
 from src.data.source_page_screening import (
     DEFAULT_ROTATION_CONFIDENCE_THRESHOLD,
     NORMALIZATION_SCHEMA_VERSION,
@@ -37,9 +38,8 @@ from src.data.source_page_screening import (
     normalize_source_image,
     parse_page_screening_record,
     rotation_affine_matrices,
-    run_orientation_normalization_and_redetection,
 )
-from src.data.tabelog_quality import YoloMenuQualityEvaluator, sha256_file
+from archive.yolo_legacy.src.data.tabelog_quality import YoloMenuQualityEvaluator, sha256_file
 
 
 def _make_asymmetric_canvas(width: int = 240, height: int = 160) -> Image.Image:

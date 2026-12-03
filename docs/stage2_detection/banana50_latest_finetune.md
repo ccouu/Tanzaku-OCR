@@ -60,8 +60,8 @@ Originalcheckpointsfile is never replaced automatically. `runs/menu_obb/weights/
 keepsbest/last;results.csv records epochs. evaluation_report.json comparesbaseline
 andfinetunedmetrics,butdoesnotestablishretentiononolderrealmenus.
 
-Code:`scripts/stage2_yolo/finetune_banana_latest.py`.
-Hiddenlauncher:`scripts/stage2_yolo/run_banana_finetune.ps1`.
+Code:`archive/yolo_legacy/scripts/stage2_yolo/finetune_banana_latest.py`.
+Hiddenlauncher:`archive/yolo_legacy/scripts/stage2_yolo/run_banana_finetune.ps1`.
 Output:`outputs/detection/training/banana50_finetune_v3/`.
 
 LauncherstagedafteractiveV37recognitionpilot:uses native Wait-Process on the

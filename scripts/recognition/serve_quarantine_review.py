@@ -15,7 +15,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 BATCH = ROOT / 'data/raw/tabelog_selected_menu_manual/16112026'
-DEFAULT_MANIFEST = ROOT / 'outputs/recognition/experiments/l2_dishlex_tabelog30_yolo20_synth50_1000/manifests/new_tabelog_train_quarantine.jsonl'
+DEFAULT_MANIFEST = ROOT / 'outputs/recognition/training_runs/l2_dishlex_tabelog30_yolo20_synth50_1000/manifests/new_tabelog_train_quarantine.jsonl'
 DEFAULT_OUTPUT = ROOT / 'outputs/recognition/review/tabelog_16112026_quarantine'
 REASONS = {'oov_1779', 'core_overlap_review_required'}
 

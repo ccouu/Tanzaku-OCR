@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from src.detection.line_crops import (
+from archive.yolo_legacy.src.detection.line_crops import (
     MINOR_OVERLAP_POLICY_VERSION,
     box,
     classify_boxes_core_overlaps,

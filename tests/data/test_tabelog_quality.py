@@ -12,7 +12,7 @@ from PIL import Image
 import pytest
 
 from src.data import tabelog_collection as crawler
-from src.data import tabelog_quality as tq
+from archive.yolo_legacy.src.data import tabelog_quality as tq
 
 
 def _jpeg_bytes(size=(640, 480), color="navy", exif_orientation: int | None = None) -> bytes:

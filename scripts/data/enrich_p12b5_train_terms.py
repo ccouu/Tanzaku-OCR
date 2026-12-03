@@ -27,9 +27,9 @@ OUT_JSONL = ROOT / "data/processed/recognition/p1_p2_b5_train_term_candidates_20
 OUT_SUMMARY = ROOT / "data/processed/recognition/p1_p2_b5_train_term_enrichment_summary.json"
 
 MANIFESTS = [
-    ("phase1", ROOT / "outputs/recognition/experiments/l2_phase1_8232_5ep_20261127/manifests/phase1_train_ppv6.jsonl"),
-    ("phase2", ROOT / "outputs/recognition/experiments/l2_v08_fixed_real30_2ep_20261128/manifests/phase2_train_ppv6_fixed.jsonl"),
-    ("batch5", ROOT / "outputs/recognition/experiments/l2_retty_batch5_200x7_20261128/manifests/batch5_train_ppv6.jsonl"),
+    ("phase1", ROOT / "outputs/recognition/training_runs/l2_phase1_8232_5ep_20261127/manifests/phase1_train_ppv6.jsonl"),
+    ("phase2", ROOT / "outputs/recognition/training_runs/l2_v08_fixed_real30_2ep_20261128/manifests/phase2_train_ppv6_fixed.jsonl"),
+    ("batch5", ROOT / "outputs/recognition/training_runs/l2_retty_batch5_200x7_20261128/manifests/batch5_train_ppv6.jsonl"),
 ]
 
 MODEL_NAME = "gemini-3.8-flash"

@@ -1,7 +1,7 @@
 import math
 import numpy as np
 from PIL import Image
-from src.detection.line_crops import process,overlap,recognition_input,rectify,inside
+from archive.yolo_legacy.src.detection.line_crops import process,overlap,recognition_input,rectify,inside
 
 
 def rect(x,y,w,h,angle=0,label='dish_horizontal',conf=.9,id='a'):

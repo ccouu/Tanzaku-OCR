@@ -2,7 +2,7 @@
 
 Current cropper default is V5all130, `outputs/detection/training/banana130_finetune_v5/yolo11n_menu_obb_banana130_best.pt`, SHA `0cab3e1205c964621fa7f9d7e9647262895a9009260a174e3bb99174d8d5bf99`. Its frozen snapshot `data/datasets/detection/banana130_v5/training_manifest.json` has130latestreviewedpages,117train/13validationmenus andtwoorientationclasses. Combinedvalidationprecision0.973176/recall0.949834/mAP50 0.988415/mAP50–95 0.929709. Sourcecheckpointunchanged; score is model-selection evidence, not independenttext-tightness/handwritingaccuracy.
 
-V3/V4 later-batch comparisons are retained below their own guides. Reviewed boxes began from detectorproposals, so greater IoU againstthem doesnotprove fewerclippedstrokes. Currentlinecropmerging/duplicatehandling lives in `src/detection/line_crops.py` and [the pipeline guide](../data/yolo_crop_canvas_pipeline.md). Confirmed text-free proposals can be reviewed as background negatives; faint/unreadable text is not automatically blank.
+V3/V4 later-batch comparisons are retained below their own guides. Reviewed boxes began from detectorproposals, so greater IoU againstthem doesnotprove fewerclippedstrokes. Currentlinecropmerging/duplicatehandling lives in `archive/yolo_legacy/src/detection/line_crops.py` and [the pipeline guide](../data/yolo_crop_canvas_pipeline.md). Confirmed text-free proposals can be reviewed as background negatives; faint/unreadable text is not automatically blank.
 
 Stage3 is implemented throughV76 withV77authorized. Current [recognitionstatus](../stage3_recognition/current_status.md) replaces the old statement that it has not started. OCRlabels fromVLM andhuman-reviewed detectorboxes are distinct evidence.
 
@@ -48,7 +48,7 @@ verification state remain traceable where supplied by Stage 1.
 
 ## Stage 2.1 — Initial box proposals
 
-Implemented [predict_initial_boxes.py](../../src/detection/predict_initial_boxes.py)
+Implemented [predict_initial_boxes.py](../../archive/yolo_legacy/src/detection/predict_initial_boxes.py)
 using local PP-OCRv4 DBNet ONNX detection through RapidOCR 1.4.4. All 5,716
 images were processed, producing **34,454 candidate boxes**, including 29,786
 on pages, with zero inference failures. No OCR transcription or LLM calls were used.
@@ -60,7 +60,7 @@ training labels automatically. See [prediction_report.json](../../data/annotatio
 
 ## Stage 2.2 — Manual review and two-class labels
 
-Implemented the [local canvas editor](../../src/detection/review/obb_review_ui.py)
+Implemented the [local canvas editor](../../archive/yolo_legacy/src/detection/review/obb_review_ui.py)
 at `http://localhost:7860`: draw, move, resize, rotate, change class, delete,
 undo, and save-and-next. It validates geometry and image identity, detects stale
 edits, requires confirmation for empty negatives, and separates reviewed labels
@@ -129,11 +129,11 @@ and the final epoch, then downloaded and checksum-verified locally.
 **Epoch 100 recovery checkpoints were retained.** Final results were retrieved,
 and the Colab GPU was released.
 
-Implementation: [prepare_training.py](../../src/detection/prepare_training.py),
-[train_yolo_obb.py](../../src/detection/train_yolo_obb.py),
-[colab_pipeline.py](../../src/detection/colab_pipeline.py),
-[colab_transfer.py](../../src/detection/colab_transfer.py), and
-[monitor_colab.py](../../src/detection/monitor_colab.py).
+Implementation: [prepare_training.py](../../archive/yolo_legacy/src/detection/prepare_training.py),
+[train_yolo_obb.py](../../archive/yolo_legacy/src/detection/train_yolo_obb.py),
+[colab_pipeline.py](../../archive/yolo_legacy/src/detection/colab_pipeline.py),
+[colab_transfer.py](../../archive/yolo_legacy/src/detection/colab_transfer.py), and
+[monitor_colab.py](../../archive/yolo_legacy/src/detection/monitor_colab.py).
 A [Colab notebook](../../notebooks/stage2_detection/colab_stage2_yolo_obb.ipynb) provides reproducible
 code. See [stage2_training_v2.md](stage2_training_v2.md) for commands/recovery;
 [stage2_training.md](../history/stage2_training_v1.md) describes the earlier snapshot.
@@ -175,7 +175,7 @@ source sidecars, and collection completeness. No visual inspection tools were
 used; the photos remain unreviewed and unlabelled. Originals and source metadata
 are in [data/raw/tabelog_test_100/](../../data/raw/tabelog_test_100).
 
-[test_local_photos.py](../../src/detection/test_local_photos.py) ran the saved
+[test_local_photos.py](../../archive/yolo_legacy/src/detection/test_local_photos.py) ran the saved
 checkpoint on CPU, input 640, confidence threshold 0.25:
 
 | Result | Value |

@@ -493,7 +493,7 @@ def main() -> int:
     ap.add_argument("--parent-vocab", required=True)
     ap.add_argument("--out-vocab", required=True)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--fonts-dir", default="outputs/recognition/experiments/h4_k41_l2_v06_p5pct_pairs_ep04/payload/fonts/train")
+    ap.add_argument("--fonts-dir", default="outputs/recognition/training_runs/h4_k41_l2_v06_p5pct_pairs_ep04/payload/fonts/train")
     ap.add_argument("--split-audit", default=None)
     ap.add_argument("--batch-id", default="tabelog_selected_menu_manual/16112026")
     args = ap.parse_args()

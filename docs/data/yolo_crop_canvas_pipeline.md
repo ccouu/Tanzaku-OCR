@@ -1,3 +1,5 @@
+> Archived YOLO workflow for historical reproduction. Use the [PP-OCRv6 crop and canvas pipeline](ppocrv6_crop_canvas_pipeline.md) for new data.
+
 # YOLO11n-OBB Line Cropping & Token-Efficient VLM Contact-Sheet Pipeline
 
 **2026-11-24 detector decision:** future experiment cropping uses [PP-OCRv6_small_det polygon cropping](ppocrv6_crop_canvas_pipeline.md). This YOLO document and implementation remain preserved for fallback, historical reproduction and shared packing/labeling. Existing `build`, collection quality gates, desktop and iPhone remain YOLO-backed until separately integrated. Detector “defaults” below refer to this legacy YOLO route.
@@ -8,7 +10,7 @@ For full automation from scraping through four-epoch new-row fitting and two-epo
 
 Updated 2026-11-20. **Required ordering: VLM labeling → validated CTC label export → CTC character inventory/vocabulary candidate → separate LLM culinary-term extraction → optional LM/trie candidates.** **Implementation boundary:** `build`, `pack` and `parse` are implemented in the script. The post-labeling eligibility gates, reviewed delta updates and activation checks below are workflow requirements; they are **not all enforced automatically by that script**. Historical batch outputs are not proof of deployment or recognition support for new characters.
 
-- **Pipeline Script**: [`scripts/yolo_crop_canvas_pipeline.py`](../../scripts/yolo_crop_canvas_pipeline.py)
+- **Pipeline Script**: [`archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py`](../../archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py)
 - **Default Detector Checkpoint**: `outputs/detection/training/banana130_finetune_v5/yolo11n_menu_obb_banana130_best.pt` (V5).
 - V5 was selected by combined latest-label validation mAP50–95; V3 has higher recall. Neither is proven superior in actual stroke-tightness because most reviewed boxes originated from V3 proposals. Use `--weights` to override; missing weights produce an error rather than silently selecting an older detector.
 - The script prepares canvases/prompts and parses supplied responses. It does not send images to a VLM service automatically.
@@ -27,12 +29,12 @@ Old collection `data/processed/gemini_banana_mobile_menus_50_crops/` covers001�
 
 Contact sheets combine numbered crops into fewer image attachments. Actual visual-token costs depend on the VLM, image sizes and layout.
 
-[`scripts/yolo_crop_canvas_pipeline.py`](../../scripts/yolo_crop_canvas_pipeline.py) automates the complete 3-step loop:
+[`archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py`](../../archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py) automates the complete 3-step loop:
 
 1. **`build` (YOLO11n-OBB Cropping + Contact-Sheet Packing)**
    - Runs V5 oriented bounding-box detection at default confidence **0.35**, NMS IoU 0.7, maximum 300 detections/page. A lower threshold such as0.25 is an explicit collection experiment, not the default.
-   - Uses `src/detection/line_crops.py`: rotated-IoU duplicate suppression (0.65), containment handling, and aligned fragment merging only when intersection/smaller-core area is at least 20%. Neighboring rows and merely adjacent words are not automatically merged.
-   - Adds reading-axis head/tail margins of 12% of line height and perpendicular margins of 8%. Added padding shrinks near neighbors; detected cores are never eroded to manufacture separation. Remaining core overlaps (`iom > 0.02`) are classified under `minor_overlap_v1_strict_lt10pct` in `src/detection/line_crops.py`: pairs with **both** `intersection_area/core_area < 0.10`, **both** perpendicular intrusion fractions `< 0.10`, compatible reading axes (`<= 8°`), and finite non-degenerate geometry are marked `minor_allowed` (`minor_overlap_allowed=True`, `review_required=False`, `legacy_review_required=True`); any major/crossing/asymmetric conflict vetoes the crop to `major_review` (`review_required=True`). All conflicts and measurements remain preserved in `line_processing.json`, crop/slot metadata, and generated prompts.
+   - Uses `archive/yolo_legacy/src/detection/line_crops.py`: rotated-IoU duplicate suppression (0.65), containment handling, and aligned fragment merging only when intersection/smaller-core area is at least 20%. Neighboring rows and merely adjacent words are not automatically merged.
+   - Adds reading-axis head/tail margins of 12% of line height and perpendicular margins of 8%. Added padding shrinks near neighbors; detected cores are never eroded to manufacture separation. Remaining core overlaps (`iom > 0.02`) are classified under `minor_overlap_v1_strict_lt10pct` in `archive/yolo_legacy/src/detection/line_crops.py`: pairs with **both** `intersection_area/core_area < 0.10`, **both** perpendicular intrusion fractions `< 0.10`, compatible reading axes (`<= 8°`), and finite non-degenerate geometry are marked `minor_allowed` (`minor_overlap_allowed=True`, `review_required=False`, `legacy_review_required=True`); any major/crossing/asymmetric conflict vetoes the crop to `major_review` (`review_required=True`). All conflicts and measurements remain preserved in `line_processing.json`, crop/slot metadata, and generated prompts.
    - Canonicalizes each 4-corner OBB polygon `[TL, TR, BR, BL]` so angled or tilted mobile captures are perspective-rectified upright via homography (`PIL.Image.Transform.PERSPECTIVE`).
    - Saves **two synchronized versions** of every detected line:
      - `crops_display/<menu>__line<NN>.png`: Upright, native-aspect RGB crop used on the VLM contact-sheet canvas so complex kanji strokes remain sharp and unrotated.
@@ -60,7 +62,7 @@ Contact sheets combine numbered crops into fewer image attachments. Actual visua
 Run on your menu photo folder using the compatible local environment and a new output directory:
 
 ```powershell
-.\.venv-recognition\Scripts\python.exe scripts/yolo_crop_canvas_pipeline.py build `
+.\.venv-recognition\Scripts\python.exe archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py build `
   --input data/raw/gemini_banana_mobile_menus_50 `
   --output data/processed/gemini_banana_50_crops `
   --device 0 `
@@ -97,21 +99,21 @@ Attach `canvases/canvas_001.png` (or several canvases at once) in your prompt an
 **Real-photo content, rotation & re-detection gate (updated 2026-11-22):** For all future real-photo batches (Retty/Tabelog/mobile captures), execute the mandatory ordered sequence **before** crop transcription:
 1. Emit the canonical rotation-aware source-page screening prompt (`source_page_screening_v2_rotation_aware`):
    ```powershell
-   .\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py emit-prompt --out <batch>/screening_prompt.txt
+   .\.venv-recognition\Scripts\python.exe archive/yolo_legacy/scripts/data/normalize_and_redetect_sources.py emit-prompt --out <batch>/screening_prompt.txt
    ```
 2. Inspect EXIF-upright full source photos and save `screening_decisions.jsonl` with separate `page_decision` (`MENU` / `NON_MENU` / `SEVERE_DISTORTION` / `REVIEW`) and `rotation_state` (`assessed` / `unknown` / `ambiguous_mixed`), `rotation_correction_cw_degrees` (`0`/`90`/`180`/`270` = **clockwise rotation TO APPLY to EXIF-transposed pixels**, never observed tilt, never coerced from missing/unknown), `rotation_confidence` (conservative threshold `>= 0.90`), `rotation_reason`, and `residual_distortion_after_rotation`. Genuine native Japanese vertical columns (`縦書き`) have upright glyphs (`0°`), and landscape aspect ratio does not imply rotation. Correctable `90/180/270` roll is no longer automatically `SEVERE_DISTORTION`; assess residual distortion after intended correction, and never rotate `NON_MENU` into eligibility.
-3. Validate and run lossless orientation normalization + full YOLO11n-OBB re-detection (`src/data/source_page_screening.py` via `scripts/data/normalize_and_redetect_sources.py`):
+3. Validate and run lossless orientation normalization + full YOLO11n-OBB re-detection (`src/data/source_page_screening.py` via `archive/yolo_legacy/scripts/data/normalize_and_redetect_sources.py`):
    ```powershell
-   .\.venv-recognition\Scripts\python.exe scripts/data/normalize_and_redetect_sources.py run `
+   .\.venv-recognition\Scripts\python.exe archive/yolo_legacy/scripts/data/normalize_and_redetect_sources.py run `
      --collection-manifest <collection_dir>/manifest.json `
      --screening-jsonl <batch>/screening_decisions.jsonl `
      --output <batch>/oriented_yolo_crops `
      --device 0
    ```
-   This preserves original source bytes/SHA-256 (for selection/split continuity), writes EXIF-stripped lossless `oriented_sources/<source_id>.png` with invertible 3×3 coordinate transforms, **re-runs** YOLO V5 and `src/detection/line_crops.py` on the corrected pixels (never merely swapping `dish_vertical`/`dish_horizontal` labels on old boxes), retains first-round detections as provisional quality-screen evidence, and packs fresh `canvases/` in the corrected coordinate frame.
-4. **Legacy vs. new boundary:** `scripts/yolo_crop_canvas_pipeline.py build` remains available for upright synthetic/generated batches (`gemini_banana`), while `normalize_and_redetect_sources.py run` is mandatory for future real-photo batches after source-page screening. Historical screening records lacking rotation fields fail closed and require explicit re-screening. Existing historical real-menu crops are **not** retroactively modified or claimed fixed by this update.
+   This preserves original source bytes/SHA-256 (for selection/split continuity), writes EXIF-stripped lossless `oriented_sources/<source_id>.png` with invertible 3×3 coordinate transforms, **re-runs** YOLO V5 and `archive/yolo_legacy/src/detection/line_crops.py` on the corrected pixels (never merely swapping `dish_vertical`/`dish_horizontal` labels on old boxes), retains first-round detections as provisional quality-screen evidence, and packs fresh `canvases/` in the corrected coordinate frame.
+4. **Legacy vs. new boundary:** `archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py build` remains available for upright synthetic/generated batches (`gemini_banana`), while `normalize_and_redetect_sources.py run` was used for historical real-photo batches after source-page screening. Historical screening records lacking rotation fields fail closed and require explicit re-screening. Existing historical real-menu crops are **not** retroactively modified or claimed fixed by this update.
 
-The generated crop-transcription prompt (`build_vlm_prompt` in `scripts/yolo_crop_canvas_pipeline.py`) includes both the source-quality sidecar rule (Rule 10) and the crop-level orientation mismatch safeguard (Rule 11):
+The generated crop-transcription prompt (`build_vlm_prompt` in `archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py`) includes both the source-quality sidecar rule (Rule 10) and the crop-level orientation mismatch safeguard (Rule 11):
 
 ```text
 10. Source-page quality/context eligibility is tracked separately in stable-ID sidecars
@@ -151,7 +153,7 @@ Keep source/crop quality decisions in a stable-ID sidecar (e.g. `source_quality.
 Once you save the VLM transcriptions to `responses.txt`:
 
 ```powershell
-python scripts/yolo_crop_canvas_pipeline.py parse `
+python archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py parse `
   --output data/processed/gemini_banana_50_crops `
   --responses data/processed/gemini_banana_50_crops/responses.txt `
   --keep-status OK
@@ -160,7 +162,7 @@ python scripts/yolo_crop_canvas_pipeline.py parse `
 **Diagnostic export only:** the following can retain truncated examples for review. It does not make them valid CTC training samples; current training excludes TRUNCATED unless a correctly aligned visible-text label is independently established:
 
 ```powershell
-python scripts/yolo_crop_canvas_pipeline.py parse `
+python archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py parse `
   --output data/processed/gemini_banana_50_crops `
   --responses data/processed/gemini_banana_50_crops/responses.txt `
   --keep-status OK TRUNCATED
@@ -173,7 +175,7 @@ python scripts/yolo_crop_canvas_pipeline.py parse `
 If you want to change the number of crops per canvas (e.g., from `25` to `20`) after YOLO cropping has already finished:
 
 ```powershell
-python scripts/yolo_crop_canvas_pipeline.py pack `
+python archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py pack `
   --output data/processed/gemini_banana_50_crops `
   --items-per-canvas 20
 ```
@@ -237,7 +239,7 @@ The gate report should list counts/exclusions, split membership, asset compatibi
 ### Step 4.1: Parallel VLM Canvas Transcription Best Practices
 - Batch `5–6` canvases per parallel vision subagent (up to 5 subagents per batch) using `=== canvas_XXX.png ===` headers and `[ID] | <exact text> | <OK | TRUNCATED | NOISE | UNCERTAIN>`.
 - Extract completed subagent outputs programmatically from their transcripts into `<output_dir>/vlm_responses.txt` in numerical order (`001..NNN`) to prevent truncation.
-- Run `scripts/yolo_crop_canvas_pipeline.py parse`, inspect `parse_summary.json`, and perform the original-response/manifest bijection checks in Step4.0 before proceeding.
+- Run `archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py parse`, inspect `parse_summary.json`, and perform the original-response/manifest bijection checks in Step4.0 before proceeding.
 
 ### Step 4.2: Full-Label CTC Character Inventory & Append-Only Dictionary Extension
 - Preserve original text and apply the source bundle's agreed canonical policy to training labels/terms: full-width decimal digits (`０–９ -> 0–9`) and ASCII/full-width parentheses handling. Keep visual lookalikes distinct; do not apply a broad Unicode/NFKC or confusable-skeleton rewrite as an undocumented extra normalization.

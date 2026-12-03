@@ -10,7 +10,7 @@ from scripts.recognition import prepare_v42 as prior
 from scripts.recognition.train_v38_yolo25 import BucketCrops
 from outputs.recognition.application_pilot import glyph_mask, appearance
 from outputs.recognition.v36_yolo_fullpasses import load, dump_rows
-from src.detection.line_crops import recognition_input
+from archive.yolo_legacy.src.detection.line_crops import recognition_input
 from src.recognition.label_normalization import normalize_digits
 from src.recognition.metrics import align_errors, summarise
 from src.recognition.font_training import row_canvas

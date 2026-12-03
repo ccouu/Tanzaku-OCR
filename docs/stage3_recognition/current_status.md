@@ -18,9 +18,9 @@ Documentation snapshot: 2026-11-15, through reviewed V76 results and the authori
 |---|---|---|
 | User-promoted recognizer | **L2_v06 epoch2 EMA**, H4, 1,779 characters + blank 0 | `checkpoints/l2_v06/epoch_02.pt`; registry `src/recognition/current_model.json` |
 | Rollback | V43 RAW; older V38 retained locally | `checkpoints/menu_recognizer_v43.pt`; previous registry `checkpoints/l2_v06/previous_registry_v43.json` |
-| Preferred reviewed YOLO-adaptation reference | **V75 epoch 4 raw**, retention-eligible, **not promoted** | `outputs/recognition/experiments/v75_v74_new_clean_yolo_fullpasses5_colab/downloads/epoch_04.pt` |
-| Alternative spacing candidate | V76 Attempt 2, epoch 1 raw, eligible under its declared guards, **not a proven improvement over V75** | `outputs/recognition/experiments/v76_v75_dynamic_spacing_fullpasses5_colab/downloads/epoch_01.pt` |
-| Next authorized experiment | V77: two independent matched 500-update arms from V75 raw, standard versus standard/tight synthetic mixture | `outputs/recognition/experiments/v77_v75_tight_gap_matched500_colab/WORK_PLAN.md`; results not reviewed in this snapshot |
+| Preferred reviewed YOLO-adaptation reference | **V75 epoch 4 raw**, retention-eligible, **not promoted** | `outputs/recognition/training_runs/v75_v74_new_clean_yolo_fullpasses5_colab/downloads/epoch_04.pt` |
+| Alternative spacing candidate | V76 Attempt 2, epoch 1 raw, eligible under its declared guards, **not a proven improvement over V75** | `outputs/recognition/training_runs/v76_v75_dynamic_spacing_fullpasses5_colab/downloads/epoch_01.pt` |
+| Next authorized experiment | V77: two independent matched 500-update arms from V75 raw, standard versus standard/tight synthetic mixture | `outputs/recognition/training_runs/v77_v75_tight_gap_matched500_colab/WORK_PLAN.md`; results not reviewed in this snapshot |
 
 V75 SHA-256: `275d530bc4df0ea63ed812e3bf6b4afeda4f8a695267b3d1513673bf3eedd94b`.
 V76 selected SHA-256: `215c60668bab8750394d71e9c71305fab8162321a4830685092edbc1c6e0de38`.
@@ -49,7 +49,7 @@ V60–V65 had zero native-vertical training examples. V66/V67 adaptation from th
 
 If proportional H64 width exceeds 512, split into windows of width at most 512 with 100 H64-normalized pixels of overlap. A 374×34 strip is approximately 704×64, not 512×47 plus height padding. Training windows require correct partial labels and complete glyph coverage; never copy the entire label onto each window. Real training splits used CTC forced alignment; their validity audit is not a substitute for human review. Test/inference boundaries must be **label-independent**, with coordinate-based overlap ownership/merging.
 
-**Implementation caveat:** this policy is implemented in the isolated V76 training/review adapters, not universally in the shared export API. `src/detection/line_crops.py:recognition_input()` and `scripts/yolo_crop_canvas_pipeline.py` still produce width-fitting/height-letterboxed `crops_ctc` for extreme lines. Generic `src/recognition/data.py:preprocess()` can width-compress. `predict_long()` splits only with explicit `mode='overlap512'`; its default is `wide768`. Rebuild from native `crops_display`, not already downscaled CTC exports, for the corrected path. See [crop pipeline guide](../data/yolo_crop_canvas_pipeline.md).
+**Implementation caveat:** this policy is implemented in the isolated V76 training/review adapters, not universally in the shared export API. `archive/yolo_legacy/src/detection/line_crops.py:recognition_input()` and `archive/yolo_legacy/scripts/yolo_crop_canvas_pipeline.py` still produce width-fitting/height-letterboxed `crops_ctc` for extreme lines. Generic `src/recognition/data.py:preprocess()` can width-compress. `predict_long()` splits only with explicit `mode='overlap512'`; its default is `wide768`. Rebuild from native `crops_display`, not already downscaled CTC exports, for the corrected path. See [crop pipeline guide](../data/yolo_crop_canvas_pipeline.md).
 
 ## Recent adaptation results: keep cohorts and geometry fixed
 

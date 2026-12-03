@@ -33,7 +33,7 @@ B7_TRAIN = B7_DIR / "batch7_r45_train_ppv6.jsonl"
 
 LEX_V4 = ROOT / "data/processed/lexicon/lexicon_index_v4_20261202.json.gz"
 DB_V4 = ROOT / "data/processed/lexicon/culinary_menu_v4_20261202.db"
-CHARLM_V3 = ROOT / "outputs/recognition/experiments/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz"
+CHARLM_V3 = ROOT / "outputs/recognition/training_runs/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz"
 
 LEX_V5 = ROOT / "data/processed/lexicon/lexicon_index_v5_20261203.json.gz"
 DB_V5 = ROOT / "data/processed/lexicon/culinary_menu_v5_20261203.db"

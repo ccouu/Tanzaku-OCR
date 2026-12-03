@@ -31,10 +31,10 @@ if str(ROOT) not in sys.path:
 from src.recognition.checkpointing import resolve_checkpoint_state
 from src.recognition.long_line_inference import owned_tokens, window_ranges
 from src.recognition.model import ARCH_SPECS, MenuRecognizer, load_recognizer_state
-from src.stage4.coreml_export import _canonical_greedy_from_logits, _levenshtein
-from src.stage4.stage4_v2_export import V2_RECOGNIZER_BUCKETS, preprocess_crop_per_crop_std
+from src.deployment.coreml_export import _canonical_greedy_from_logits, _levenshtein
+from src.deployment.stage4_v2_export import V2_RECOGNIZER_BUCKETS, preprocess_crop_per_crop_std
 
-CKPT_V11 = ROOT / "outputs/recognition/experiments/l2_v11_clean_singleline_2ep_20261130/downloads/l2_v11_2ep/epoch_02.pt"
+CKPT_V11 = ROOT / "outputs/recognition/training_runs/l2_v11_clean_singleline_2ep_20261130/downloads/l2_v11_2ep/epoch_02.pt"
 VOCAB_PATH = ROOT / "checkpoints/l2_v08/vocab.json"
 LABELS_2259 = ROOT / "reviews/menu_2259_manual_labels.json"
 MODEL_ID = "Qwen/Qwen3-VL-4B-Instruct"
@@ -215,7 +215,7 @@ def run_benchmark200(batch_size: int) -> int:
 
     manifests = [
         ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_test.jsonl",
-        ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl",
+        ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl",
     ]
     std_pool, hw_pool = [], []
     for mp in manifests:
@@ -296,7 +296,7 @@ def run_benchmark200(batch_size: int) -> int:
         "vertical_ori1": summarize(v_i),
         "elapsed_s": round(time.perf_counter() - t0, 2),
     }
-    out_p = ROOT / "outputs/recognition/experiments/l2_v11_clean_singleline_2ep_20261130/evaluation/benchmark_qwen3vl4b_200.json"
+    out_p = ROOT / "outputs/recognition/training_runs/l2_v11_clean_singleline_2ep_20261130/evaluation/benchmark_qwen3vl4b_200.json"
     out_p.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
     return 0

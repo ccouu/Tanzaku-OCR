@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 
 ROOT = Path(__file__).resolve().parents[2]
-EXP = ROOT / 'outputs/recognition/experiments/l2_magazine_heavy_synth40_replay50_real10_full10'
+EXP = ROOT / 'outputs/recognition/training_runs/l2_magazine_heavy_synth40_replay50_real10_full10'
 PRED = EXP / 'evaluation/paired_predictions_retty300_val.jsonl'
 MANIFEST = ROOT / 'data/processed/recognition/retty_quality300_vlm_20261121/manifests/new_val_all_ok.jsonl'
 OUT = EXP / 'evaluation/retty_val_top30'

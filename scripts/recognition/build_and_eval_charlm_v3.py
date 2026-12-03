@@ -48,8 +48,8 @@ HP_1010 = ROOT / "data/processed/lexicon_cleaned_argon/hotpepper_1010_cleaned.js
 B6_TERMS = ROOT / "data/processed/recognition/retty_quality_batch6_ppv6_20261130/ppv6_crops_r35/term_candidates.jsonl"
 P12B5_TERMS = ROOT / "data/processed/recognition/p1_p2_b5_train_term_candidates_20261201.jsonl"
 CHAR_LM_V2_PATH = ROOT / "outputs/recognition/validation/char_lm_followup_20261119/candidates/char_lm_4g_hp1010_v2.json.gz"
-CHAR_LM_V3_PATH = ROOT / "outputs/recognition/experiments/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz"
-OUT_REPORT = ROOT / "outputs/recognition/experiments/l2_v14_r35_321_4ep_20261130/evaluation/report_l2_v14_charlm_v3_vs_v2.json"
+CHAR_LM_V3_PATH = ROOT / "outputs/recognition/training_runs/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz"
+OUT_REPORT = ROOT / "outputs/recognition/training_runs/l2_v14_r35_321_4ep_20261130/evaluation/report_l2_v14_charlm_v3_vs_v2.json"
 
 
 def build_charlm_v3(char_to_id: dict[str, int]) -> tuple[ImmutableCharNGramLM, dict[str, Any]]:

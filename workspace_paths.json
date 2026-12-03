@@ -21,5 +21,15 @@
   "data/dataset_manifest.json": "data/processed/synthetic_base_v1/dataset_manifest.json",
   "data/verification_report.json": "data/processed/synthetic_base_v1/verification_report.json",
   "data/menu_dataset_10k.tar.gz": "data/processed/synthetic_base_v1/menu_dataset_10k.tar.gz",
-  "data/DATA_LICENSES.md": "data/processed/synthetic_base_v1/DATA_LICENSES.md"
+  "data/DATA_LICENSES.md": "data/processed/synthetic_base_v1/DATA_LICENSES.md",
+  "outputs/recognition/experiments": "outputs/recognition/training_runs",
+  "outputs/recognition/experiments/eval_2259_categories_20261130": "outputs/recognition/evaluation/ad_hoc/eval_2259_categories_20261130",
+  "outputs/recognition/experiments/eval_handdrawn_underline_20261128": "outputs/recognition/evaluation/ad_hoc/eval_handdrawn_underline_20261128",
+  "outputs/recognition/experiments/eval_manga_25_l2v09_20261129": "outputs/recognition/evaluation/ad_hoc/eval_manga_25_l2v09_20261129",
+  "outputs/recognition/experiments/eval_unseen_vocab_kanji_20261128": "outputs/recognition/evaluation/ad_hoc/eval_unseen_vocab_kanji_20261128",
+  "outputs/recognition/eval_ood_100_l4v13_20261202": "outputs/recognition/evaluation/ad_hoc/eval_ood_100_l4v13_20261202",
+  "outputs/recognition/l4_v11_failure_samples_20261202": "outputs/recognition/inspection/l4_v11_failure_samples_20261202",
+  "outputs/recognition/experiments/l2_v07_retty_selected_failure_inspection_20261128": "outputs/recognition/inspection/l2_v07_retty_selected_failure_inspection_20261128",
+  "outputs/recognition/experiments/selected_menu_recrop_20261127": "outputs/recognition/curation/selected_menu_recrop_20261127",
+  "outputs/stage4": "outputs/deployment"
 }

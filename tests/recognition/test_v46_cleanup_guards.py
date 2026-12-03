@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 import pytest
-from scripts.recognition import cleanup_after_v46 as cleanup
+from archive.recognition_legacy.scripts.recognition import cleanup_after_v46 as cleanup
 
 
 def configure(monkeypatch,tmp_path):

@@ -15,7 +15,7 @@ from outputs.recognition.evaluate_bn_swap import V34
 from outputs.recognition.tiered_short_pilot import rows
 from src.recognition.datasets import FontLines
 from src.recognition.font_training import row_canvas
-from src.detection.line_crops import recognition_input
+from archive.yolo_legacy.src.detection.line_crops import recognition_input
 from src.recognition.data import minimum_ctc_steps
 from src.recognition.vocabulary import extend_vocabulary
 from src.recognition.utils import sha,write_json

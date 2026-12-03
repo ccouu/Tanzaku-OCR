@@ -192,7 +192,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/coreml_val_venv"
           source "$RUNNER_TEMP/coreml_val_venv/bin/activate"
           pip install --upgrade pip
-          pip install -r scripts/stage4/export_requirements_macos_linux.txt
+          pip install -r scripts/deployment/export_requirements_macos_linux.txt
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -201,25 +201,25 @@ jobs:
       - name: Stage manifest-pinned data files
         run: |
           set -euo pipefail
-          python3 -m src.stage4.release_assets mlpackages "$RUNNER_TEMP/release-downloads/first.tar.gz" outputs/stage4/coreml_export_l2v09_ppv6_20261128/mlpackages
-          python3 -m src.stage4.release_assets reference "$RUNNER_TEMP/release-downloads/second.tar.gz" .
+          python3 -m src.deployment.release_assets mlpackages "$RUNNER_TEMP/release-downloads/first.tar.gz" outputs/deployment/coreml_export_l2v09_ppv6_20261128/mlpackages
+          python3 -m src.deployment.release_assets reference "$RUNNER_TEMP/release-downloads/second.tar.gz" .
           source "$RUNNER_TEMP/coreml_val_venv/bin/activate"
-          python3 -c "from src.stage4.stage4_v2_export import verify_pinned_stage4_v2_bundle; b = verify_pinned_stage4_v2_bundle(strict=True); assert b['all_verified']; print('[PASS] All 8 pinned Stage 4 v2 assets SHA-256 verified!')"
+          python3 -c "from src.deployment.stage4_v2_export import verify_pinned_stage4_v2_bundle; b = verify_pinned_stage4_v2_bundle(strict=True); assert b['all_verified']; print('[PASS] All 8 pinned Stage 4 v2 assets SHA-256 verified!')"
 
 
       - name: MANDATORY Mac Core ML .predict() Runtime Parity Gate (shipped FP32 L2_v09 + PP-OCRv6)
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/coreml_val_venv/bin/activate"
-          python3 scripts/stage4/verify_coreml_v2_runtime_parity.py \
-            --out-dir outputs/stage4/coreml_export_l2v09_ppv6_20261128
+          python3 scripts/deployment/verify_coreml_v2_runtime_parity.py \
+            --out-dir outputs/deployment/coreml_export_l2v09_ppv6_20261128
 
       - name: Compile verified FP32 .mlpackage models to .mlmodelc & stage runtime assets
         run: |
           set -euo pipefail
           STAGE_RES="$RUNNER_TEMP/Stage4Bundle"
           rm -rf "$STAGE_RES" && mkdir -p "$STAGE_RES"
-          for pkg in outputs/stage4/coreml_export_l2v09_ppv6_20261128/mlpackages/fp32/*.mlpackage; do
+          for pkg in outputs/deployment/coreml_export_l2v09_ppv6_20261128/mlpackages/fp32/*.mlpackage; do
             xcrun coremlcompiler compile "$pkg" "$STAGE_RES"
           done
           cp checkpoints/l2_v08/vocab.json "$STAGE_RES/target_vocab_active.json"
@@ -274,4 +274,4 @@ jobs:
           path: |
             ${{ runner.temp }}/unsigned_functional_out/*.ipa
             ${{ runner.temp }}/unsigned_functional_out/SHA256SUMS.txt
-            outputs/stage4/coreml_export_l2v09_ppv6_20261128/coreml_v2_runtime_parity_fp32.json
+            outputs/deployment/coreml_export_l2v09_ppv6_20261128/coreml_v2_runtime_parity_fp32.json

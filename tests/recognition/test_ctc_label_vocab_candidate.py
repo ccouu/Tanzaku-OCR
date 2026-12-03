@@ -24,8 +24,8 @@ BASE_VOCAB = ROOT / "checkpoints/l2_v06/vocab.json"
 PARENT_VOCAB = ROOT / "data/processed/recognition/vocab_v41_16112026.json"
 NEW_VOCAB = ROOT / "data/processed/recognition/vocab_ctc_labels_16112026_v2.json"
 YC_DIR = ROOT / "data/raw/tabelog_selected_menu_manual/16112026/yolo_crops"
-FONTS_DIR = ROOT / "outputs/recognition/experiments/h4_k41_l2_v06_p5pct_pairs_ep04/payload/fonts/train"
-SPLIT_AUDIT = ROOT / "outputs/recognition/experiments/l2_dishlex_tabelog30_yolo20_synth50_1000/manifests/new_tabelog_split_audit.json"
+FONTS_DIR = ROOT / "outputs/recognition/training_runs/h4_k41_l2_v06_p5pct_pairs_ep04/payload/fonts/train"
+SPLIT_AUDIT = ROOT / "outputs/recognition/training_runs/l2_dishlex_tabelog30_yolo20_synth50_1000/manifests/new_tabelog_split_audit.json"
 
 
 def test_parse_ctc_labels_delimiter_modes_and_rejection(tmp_path: Path):

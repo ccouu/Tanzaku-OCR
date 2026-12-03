@@ -5,7 +5,7 @@ right-angle orientation normalization into a PP-OCRv6 `pages_manifest.jsonl`.
 Uses shared:
 - `src.data.source_page_screening`: `build_page_screening_prompt`, `parse_page_screening_record`,
   `apply_cw_rotation_pil`, `rotation_affine_matrices`
-- `src.data.tabelog_quality`: `load_exif_transposed_rgb`, `sha256_file`
+- `src.data.source_image_io`: `load_exif_transposed_rgb`, `sha256_file`
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from src.data.source_page_screening import (  # noqa: E402
     parse_page_screening_record,
     rotation_affine_matrices,
 )
-from src.data.tabelog_quality import load_exif_transposed_rgb, sha256_file  # noqa: E402
+from src.data.source_image_io import load_exif_transposed_rgb, sha256_file  # noqa: E402
 from src.data.vlm_page_screening import screen_page as _screen_one_page  # noqa: E402
 from src.data.vlm_efficiency import ResultCache, atomic_json, image_identity, near_duplicate_pairs  # noqa: E402
 

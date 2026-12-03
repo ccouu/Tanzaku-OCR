@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tarfile
 
@@ -16,7 +17,7 @@ LOCAL_YOLO_PKGS = ROOT / ".stage2_packages"
 if LOCAL_YOLO_PKGS.is_dir() and str(LOCAL_YOLO_PKGS) not in sys.path:
     sys.path.append(str(LOCAL_YOLO_PKGS))
 
-from src.detection.seg_dataset import export_yolo_seg_dataset, format_yolo_seg_line
+from archive.yolo_legacy.src.detection.seg_dataset import export_yolo_seg_dataset, format_yolo_seg_line
 from src.detection.seg_polygons import (
     rectify_curved_line_strip,
     smooth_line_polygon,
@@ -128,18 +129,20 @@ def test_exact_unpacked_bundle_and_yolo11n_seg_e2e_smoke(tmp_path: Path) -> None
     # 1. Exact bundle preflight for shared `src.recognition.colab_runner`
     stage_dir = tmp_path / "stage"
     (stage_dir / "payload").mkdir(parents=True)
+    legacy_detector = Path("archive/yolo_legacy/src/detection")
+    shutil.copytree(ROOT / legacy_detector, stage_dir / legacy_detector, ignore=shutil.ignore_patterns("__pycache__"))
     dummy_ckpt = tmp_path / "dummy_v5.pt"
     dummy_ckpt.write_bytes(b"placeholder-v5-obb")
     bundle_path = tmp_path / "stage2_seg_smoke_bundle.tar.gz"
-    make_bundle_tar(stage_dir, dummy_ckpt, bundle_path, bundle_dirs=("payload",))
-    preflight = validate_bundle_imports(bundle_path, "-m src.detection.seg_colab_worker")
+    make_bundle_tar(stage_dir, dummy_ckpt, bundle_path, bundle_dirs=("payload", "archive/yolo_legacy"))
+    preflight = validate_bundle_imports(bundle_path, "-m archive.yolo_legacy.src.detection.seg_colab_worker")
     assert preflight["cli_import_passed"] is True
 
-    # 2. Unpack bundle and verify `src/detection/seg_colab_worker.py` is inside
+    # 2. Unpack bundle and verify `archive/yolo_legacy/src/detection/seg_colab_worker.py` is inside
     unpacked = tmp_path / "unpacked"
     with tarfile.open(bundle_path, "r:gz") as tf:
         tf.extractall(unpacked, filter="data")
-    assert (unpacked / "src/detection/seg_colab_worker.py").is_file()
+    assert (unpacked / "archive/yolo_legacy/src/detection/seg_colab_worker.py").is_file()
 
     # 3. Build tiny synthetic H/V + dense-neighbor + curved menu dataset
     raw_dir = tmp_path / "raw"

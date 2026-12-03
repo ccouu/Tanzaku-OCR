@@ -24,7 +24,7 @@ from src.recognition.lexicon_lookup import (  # noqa: E402
 
 DEFAULT_WORK_ROOT = ROOT / "outputs/recognition/implementation/lexicon_trie_python_20261119"
 DEFAULT_INDEX_PATH = DEFAULT_WORK_ROOT / "artifacts/lexicon_index_v1.json.gz"
-DEFAULT_MENU_LEXICON = ROOT / "outputs/recognition/experiments/h4_k41_l2_v06_p5pct_pairs_ep04/payload/menu_lexicon.json"
+DEFAULT_MENU_LEXICON = ROOT / "outputs/recognition/training_runs/h4_k41_l2_v06_p5pct_pairs_ep04/payload/menu_lexicon.json"
 DEFAULT_JMDICT_CLEANED = ROOT / "data/processed/lexicon_cleaned_argon/jmdict_food_cleaned.json"
 DEFAULT_DB_PATH = ROOT / "data/processed/lexicon/culinary_menu.db"
 DEFAULT_LM_PATH = ROOT / "checkpoints/l2_v06/char_lm_4g_hp1010.json.gz"

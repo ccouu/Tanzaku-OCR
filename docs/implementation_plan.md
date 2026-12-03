@@ -12,7 +12,7 @@ This is the current source-level implementation map. The **offline Full Retty Me
 | VLM labels/dictionaries | src/data/ppocrv6_vlm_labeler.py; src/data/vlm_efficiency.py | Content-cache/dedup, strict slots and targeted repairs; visual transcription once, then image-free TRAIN term/split/translation enrichment. |
 | Training | src/recognition/pipeline.py, trainer_v2.py, new_char_gate.py, losses.py, ema.py, colab_runner.py | One JSON-configured training loop; Stage A/B receipts, masked teacher KL, frozen-aware EMA, full-state resume and SHA retrieval; A100 with recorded L4 fallback. |
 | Evaluation | [Default cohorts](stage3_recognition/evaluation_default_cohorts.md) and shared inference | Selected Retty, group-heldout real batches, magazine, heldout-font resizing/length/HV, GenAI exposure and real/procedural/border blanks; validation-only selection. |
-| Inspection/runtime | src/recognition/lexicon_lookup/; src/stage4/desktop_backend.py; src/stage4/coreml_export.py | Explicit V5 OBB and pinned recognition/LM/lexicon bundles; read-only runtime DB and suggestion-only fuzzy edits. PP is not yet the native runtime detector. |
+| Inspection/runtime | src/recognition/lexicon_lookup/; src/deployment/desktop_backend.py; src/deployment/coreml_export.py | Explicit V5 OBB and pinned recognition/LM/lexicon bundles; read-only runtime DB and suggestion-only fuzzy edits. PP is not yet the native runtime detector. |
 
 ### Full Retty Menu-to-Model flow
 
@@ -67,7 +67,7 @@ Text enrichment runs concurrent unique-text batches (workers6, batch_size64 defa
 - Verify actual probability-map capture and coordinate scales against the pinned Paddle runtime. Zero splits cannot distinguish no merged lines from a missing map; current audit has no dedicated capture-success field.
 - Compare old/new crops on common source pages, reporting misses/rejections/coverage as well as CER and latency. Do not claim better recall from a cleaner accepted subset alone.
 - Complete pending dictionary enrichment and long-window labels; disclose unsupported/OOV/CTC-infeasible exclusions. Preserve selected Retty and restaurant-grouped validation/test; reused tests are development evidence.
-- The [Stage4 plan](stage4/implementation_plan.md) records implemented Flutter/Core ML integration and working-build/user OCR evidence. Actual device accuracy/parity/performance remain separately measured; any PP/new-checkpoint migration must preserve the [native tensor recovery contracts](stage4/native_tensor_integration_runbook.md).
+- The [Stage4 plan](deployment/implementation_plan.md) records implemented Flutter/Core ML integration and working-build/user OCR evidence. Actual device accuracy/parity/performance remain separately measured; any PP/new-checkpoint migration must preserve the [native tensor recovery contracts](deployment/native_tensor_integration_runbook.md).
 
 ## 1. Legacy inspector runtime and historical validation snapshot
 
@@ -116,7 +116,7 @@ The arrows describe the usual single-window path. Overwide crops use overlapping
 
 - Selected V5 checkpoint: `outputs/detection/training/banana130_finetune_v5/yolo11n_menu_obb_banana130_best.pt`; SHA-256 `0cab3e1205c964621fa7f9d7e9647262895a9009260a174e3bb99174d8d5bf99`.
 - Full-menu defaults: confidence0.35, detector input640, IoU0.70. These are prototype settings, not a guarantee every detected region contains text.
-- Reuse `src/detection/line_crops.py`: oriented duplicate suppression, conservative compatible-fragment grouping, collision-bounded added margins and explicit unresolved-overlap flags. Detected text cores are not clipped merely to eliminate overlap.
+- Reuse `archive/yolo_legacy/src/detection/line_crops.py`: oriented duplicate suppression, conservative compatible-fragment grouping, collision-bounded added margins and explicit unresolved-overlap flags. Detected text cores are not clipped merely to eliminate overlap.
 - Rectification produces reading-axis strips. Horizontal flag0; native vertical flag1 with **one CCW rotation**, not two. The menu adapter passes `already_rectified_strip=True`.
 - Normalize proportionally to **height64**, then replicate borders to width **128/256/384/512**. Valid lengths are `ceil(valid_width/4)` and exclude artificial right extension.
 - Native H64 widths >512 use balanced <=512 windows with **100 normalized-pixel overlap**, followed by source-coordinate token ownership. Do not use legacy height-letterboxed CTC exports for this inspector route.
@@ -141,7 +141,7 @@ The arrows describe the usual single-window path. Overwide crops use overlapping
 
 The derived index has **11,740 unique tiered entries**: 646 curated core, 1,327 additional context phrases and 9,767 additional cleaned culinary entries. Compressed index is about199 KB; this is not its in-memory size. Index schema/provenance records source hashes.
 
-- Core/context source: `outputs/recognition/experiments/h4_k41_l2_v06_p5pct_pairs_ep04/payload/menu_lexicon.json`.
+- Core/context source: `outputs/recognition/training_runs/h4_k41_l2_v06_p5pct_pairs_ep04/payload/menu_lexicon.json`.
 - Optional cleaned expansion: `data/processed/lexicon_cleaned_argon/jmdict_food_cleaned.json`.
 - Derived index: `outputs/recognition/implementation/lexicon_trie_python_20261119/artifacts/lexicon_index_v1.json.gz`.
 - Translation repository: **read-only SQLite** `data/processed/lexicon/culinary_menu.db`, linking term IDs and existing English/readings/metadata. Missing or unlinked records remain explicit; no translation/allergen claims are invented.
@@ -196,8 +196,9 @@ curated_db_updater.py is a separate offline transactional tool: SQLite backup an
 | `segmentation.py`, `ctc_scorer.py`, `translation_repo.py`, `pipeline.py` | Segmentation, visual probability/ranking, read-only translations and crop/text orchestration |
 | `menu_pipeline.py`, `menu_jobs.py` | Full-menu detection/cropping/inference and bounded single-worker async jobs |
 | `scripts/recognition/lexicon_lookup_cli.py` | Text/image CLI and index building |
-| `scripts/recognition/serve_lexicon_inspector.py` | Current full-menu/crop/text inspection UI, default localhost8772 |
-| `scripts/recognition/serve_l2_v02_inspector.py` | Older L2_v06-versus-L2_v05 comparison tool, separate port8765 |
+| `src/recognition/menu_inspector.py` | Current PP-OCRv6 full-menu and crop inspection UI |
+| `archive/yolo_legacy/scripts/recognition/serve_lexicon_inspector.py` | Archived YOLO full-menu/crop/text inspection UI, default localhost8772 |
+| `archive/yolo_legacy/scripts/recognition/serve_l2_v02_inspector.py` | Older L2_v06-versus-L2_v05 comparison tool, separate port8765 |
 
 Full-menu UI accepts JPEG/PNG/WebP, applies EXIF transpose and bounds encoded bytes/decoded pixels. HEIC is not enabled in the current decoder; convert it before upload. It displays the original photo with numbered SVG polygons, optional raw boxes, synchronized crop list and cached details. Selection does not rerun detection/OCR. Zoom/resize coordinates use the source-image viewBox.
 
@@ -209,7 +210,7 @@ Jobs expose submit/status/result/crop-detail/rerun/cancel endpoints under `/api/
 
 ```powershell
 # Run from the repository root; use a free port if another owned server is active.
-.venv-recognition\Scripts\python.exe -u scripts/recognition/serve_lexicon_inspector.py --host 127.0.0.1 --port 8772 --device cpu
+.venv-recognition\Scripts\python.exe -u -m archive.yolo_legacy.scripts.recognition.serve_lexicon_inspector --host 127.0.0.1 --port 8772 --device cpu
 
 # Pure text lookup; no detector or recognizer required.
 .venv-recognition\Scripts\python.exe scripts/recognition/lexicon_lookup_cli.py --text "特上口ース 1,200円"
@@ -248,7 +249,7 @@ Primary evidence: local `evaluation_report.json` (schema2), `full_menu_smoke_rep
 2. **Fresh blind confirmation:** obtain new photographed/printed-and-recaptured menu pages excluded from all tuning. Report menu-level CER/exact rates, short/vertical/price errors, suggestion precision/damage and stage timings. Reused test5 is insufficient for a correction gate.
 3. **Reviewed lexicon expansion:** add missing culinary terms with source/review status and verified translation links. Cleaned menu title corpora can suggest candidates; Char-LM n-grams are not themselves word definitions. Offline TRAIN term/split/translation enrichment is implemented; a learned runtime linguistic slot-transition model remains future work.
 4. **Long-line completion:** evaluate overlap seam ownership and repeated characters, then design joint LM/visual ranking without pretending independent window logits are one sequence.
-5. **Stage4 integration:** continue the implemented Flutter/Core ML path under its [current plan](stage4/implementation_plan.md), preserving native tensor, valid-prefix, geometry and decoder contracts. Profile actual device compute placement/load/memory/page latency. Research PP/new-checkpoint changes require a compatible asset migration, not an automatic switch.
+5. **Stage4 integration:** continue the implemented Flutter/Core ML path under its [current plan](deployment/implementation_plan.md), preserving native tensor, valid-prefix, geometry and decoder contracts. Profile actual device compute placement/load/memory/page latency. Research PP/new-checkpoint changes require a compatible asset migration, not an automatic switch.
 6. Keep automatic fuzzy correction **off** unless separately approved following independent evidence. Model registry promotion, retraining, bulk scraping and deployment require their own authorized tasks; updating this document performs none of them.
 
 ## 8. Related records

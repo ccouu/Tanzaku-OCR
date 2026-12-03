@@ -772,11 +772,13 @@ class IosCoreMLBackend implements MenuBackend {
       var completed = 0;
       var failed = 0;
 
-      // Pass 1: Unbiased decode for all crops
+      // Pass 1: Unbiased decode for all crops (Confidence-Gated Adaptive CharLM Beam Search)
       final pass1Greedy = List<String?>.filled(cropOcrList.length, null);
       final pass1Decoded = List<String?>.filled(cropOcrList.length, null);
       final pass1Route = List<String?>.filled(cropOcrList.length, null);
       final pass1NumDis = List<bool>.filled(cropOcrList.length, false);
+      final pass1MinProb = List<double?>.filled(cropOcrList.length, null);
+      final pass1MinMargin = List<double?>.filled(cropOcrList.length, null);
       final pass1Err = List<String?>.filled(cropOcrList.length, null);
 
       for (var i = 0; i < cropOcrList.length; i++) {
@@ -814,11 +816,14 @@ class IosCoreMLBackend implements MenuBackend {
               mode: settings.decodeMode,
               alphaLm: settings.charLmAlpha,
               lm: _lm,
+              adaptiveConfidence: true,
             );
             pass1Greedy[i] = dRes.greedy;
             pass1Decoded[i] = dRes.text;
             pass1Route[i] = dRes.routeUsed;
             pass1NumDis[i] = dRes.numericDisagreement;
+            pass1MinProb[i] = dRes.minProb;
+            pass1MinMargin[i] = dRes.minMargin;
           }
           decMs += decSw.elapsedMicroseconds / 1000.0;
         } catch (e) {
@@ -849,6 +854,13 @@ class IosCoreMLBackend implements MenuBackend {
           termCategories: _lexiconIndex?.termCategories ?? const {},
           computeSectionCategories: settings.enableCategoryBiasDecoding,
         );
+      }
+
+      // Pre-fetch all exact SQLite terms across the page in a single bridge call
+      if (cropOcrList.isNotEmpty) {
+        final preSw = Stopwatch()..start();
+        await lexPipe.prefetchPageTerms(pass1Decoded.whereType<String>());
+        lookMs += preSw.elapsedMicroseconds / 1000.0;
       }
 
       // Pass 2: Optional Price/Category Bias + Lexicon V4 CTC-Fuzzy + SQLite lookup
@@ -953,6 +965,9 @@ class IosCoreMLBackend implements MenuBackend {
             decodedTxt,
             logpTC: item.multiWindow ? null : item.logpTC,
             charToId: _charToId,
+            idToChar: idToChar,
+            minProb: pass1MinProb[i],
+            minMargin: pass1MinMargin[i],
           );
           lookMs += lkSw.elapsedMicroseconds / 1000.0;
 

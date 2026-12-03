@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from scripts.recognition.serve_lexicon_inspector import (
+from archive.yolo_legacy.scripts.recognition.serve_lexicon_inspector import (
     HTML_PAGE,
     InspectorAppState,
     load_allowlisted_real_samples,

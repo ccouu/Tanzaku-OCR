@@ -5,7 +5,7 @@ import urllib.request
 import urllib.error
 import pytest
 from src.common import dump_json
-from src.detection.review.crop_review_server import make_server
+from archive.yolo_legacy.src.detection.review.crop_review_server import make_server
 
 
 def test_crop_review_routes_and_feedback_are_scoped(tmp_path):

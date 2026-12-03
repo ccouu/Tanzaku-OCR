@@ -7,7 +7,7 @@ from PIL import Image
 from src.common import ROOT, safe_path
 from src.data.synthetic_renderer import (FontRoster, glyph_tile, orientation_tensor,
     render_mask, render_upright_vertical, rotated_corners, VERTICAL_MAP)
-from scripts.prelabel_real_menus import export_annotation
+from archive.yolo_legacy.scripts.prelabel_real_menus import export_annotation
 from scripts.merge_real_dataset import validate_real
 
 

@@ -13,10 +13,10 @@ Use Python 3.12. Stage 1 dependencies are in `requirements-stage1.txt`; Stage 2 
 
 ```powershell
 python -m pytest -q
-python -m src.detection.review.obb_review_ui
+python -m archive.yolo_legacy.src.detection.review.obb_review_ui
 ```
 
-Open the review editor at http://localhost:7860. No training or remote session starts automatically.
+The archived YOLO review editor opens at http://localhost:7860. For new menu crops, use the PP-OCRv6 route. [PP-OCRv6 crop and canvas pipeline](docs/data/ppocrv6_crop_canvas_pipeline.md)
 
 | Location | Purpose |
 | --- | --- |
@@ -28,8 +28,13 @@ Open the review editor at http://localhost:7860. No training or remote session s
 | `data/datasets/detection/` | Frozen reviewed v1/v2 training snapshots and archives |
 | `outputs/detection/` | Training runs, recovery files, evaluation and inference outputs |
 | `src/recognition/`, `docs/stage3_recognition/` | Shared recognition pipeline, experiment history and core candidate pointer |
-| `docs/stage4/` | Minimal iPhone camera-app requirements and deployment plan |
+| `outputs/recognition/training_runs/` | Per-run recipes, metrics, checkpoints and evaluations |
+| `outputs/recognition/evaluation/` | Standalone evaluations, with one-off studies in `ad_hoc/` |
+| `outputs/recognition/curation/`, `outputs/recognition/inspection/` | Data curation runs and crop or failure reviews |
+| `src/deployment/`, `scripts/deployment/`, `docs/deployment/` | Core ML exports, desktop backend, release tooling and app runbooks |
+| `outputs/deployment/` | Generated Core ML packages, parity reports and IPA artifacts |
 | `archive/stage3_legacy_20261111/` | Superseded Stage3 experiments, code, docs and data; reversible move manifest |
+| `archive/yolo_legacy/` | YOLO crop builders, detector training and review tooling, and frozen compatibility code |
 | `checkpoints/` | Selected detector weights and model provenance |
 | `.cache/` | Local test scratch and runtime settings |
 
@@ -37,7 +42,9 @@ Open the review editor at http://localhost:7860. No training or remote session s
 
 Generated menu prompt text and detector proposals are unverified. Reviewed detector boxes do not establish OCR transcription ground truth. Source notices and licensing metadata remain with their assets.
 
-[Core experiment candidate](docs/stage3_recognition/preferred_checkpoint.md) · [Stage4 user requirements](docs/stage4/user_requirements.md) · [Stage4 implementation plan](docs/stage4/implementation_plan.md)
+Archived reports and published release bundles can contain earlier directory names. The workspace path map lists the canonical locations, and the recognition launchers use it when reading local recipes. [Workspace path map](workspace_paths.json)
+
+[Core experiment candidate](docs/stage3_recognition/preferred_checkpoint.md) · [Deployment requirements](docs/deployment/user_requirements.md) · [Deployment plan](docs/deployment/implementation_plan.md)
 
 ## Repository contents
 

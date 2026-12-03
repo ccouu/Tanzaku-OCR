@@ -30,7 +30,7 @@ Before extraction, freeze a small fixture covering padding, a blank crop, vertic
 | Recognition | Keep historical evaluators readable. Move only shared behavior used by active tools into the library. Represent new experiment differences in recipes and cohort manifests. | Run an existing recipe through the shared preflight and isolated training smoke before altering packaging. |
 | Layout and contextual suggestions | Extend the existing `src/layout` schema, grouping and bias modules. Pass crop IDs and OCR candidates through their interfaces. | Preserve original OCR records, editable candidate links, and independently confirmed labels. Use held-out pages to count both corrected and newly incorrect suggestions. |
 
-Relevant boundaries already exist in the [selection reviewer](../src/data/menu_selection_review.py), [desktop backend](../src/stage4/desktop_backend.py), [layout schema](../src/layout/schema.py) and [grouping implementation](../src/layout/item_grouping.py). Keep Paddle cropping, Torch recognition, and macOS Core ML export as distinct execution environments. Their interface can be a versioned manifest with explicit preprocessing, detector profile, vocabulary and checkpoint identity.
+Relevant boundaries already exist in the [selection reviewer](../src/data/menu_selection_review.py), [desktop backend](../src/deployment/desktop_backend.py), [layout schema](../src/layout/schema.py) and [grouping implementation](../src/layout/item_grouping.py). Keep Paddle cropping, Torch recognition, and macOS Core ML export as distinct execution environments. Their interface can be a versioned manifest with explicit preprocessing, detector profile, vocabulary and checkpoint identity.
 
 ### 4. Make cleanup reversible
 

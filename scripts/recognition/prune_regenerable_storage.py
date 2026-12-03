@@ -73,7 +73,7 @@ def reason_to_delete(rel: str) -> str | None:
     if any(s in PRESERVE_PARTS for s in parts):
         return None
     if (len(parts) > 5 and parts[:2] == ['outputs', 'recognition']
-            and parts[2] in {'experiments', 'pilots', 'training'}
+            and parts[2] in {'training_runs', 'experiments', 'pilots', 'training'}
             and (parts[4] == 'chunks' or (parts[4] in {'stage_a', 'stage_b'} and parts[5] == 'chunks'))):
         name = parts[-1]
         if name.endswith(('.tar.gz', '.tgz', '.tar')) or re.search(r'\.part\d+$', name):
@@ -294,7 +294,9 @@ def old_legacy_checkpoint(rel: str) -> bool:
     if rel.startswith('checkpoints/') and len(parts) == 2:
         m = re.search(r'(?:^|_)v(\d+)(?:\.|_|$)', parts[-1], re.I)
         return bool(m and 1 <= int(m.group(1)) < 73)
-    if len(parts) < 5 or parts[:2] != ['outputs', 'recognition'] or parts[2] not in {'experiments', 'pilots', 'training', 'evaluation', 'validation', 'review'}:
+    if len(parts) < 5 or parts[:2] != ['outputs', 'recognition'] or parts[2] not in {
+        'training_runs', 'experiments', 'pilots', 'training', 'evaluation', 'validation', 'review'
+    }:
         return False
     # Explicit source checkpoint names and phase subdirectories disambiguate mixed V72/V73 runs.
     m_file = re.search(r'(?:^|_)v(\d+)(?:\.|_|ep|$)', parts[-1], re.I)

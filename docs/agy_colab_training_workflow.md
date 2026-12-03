@@ -150,7 +150,7 @@ logs, prompts, payloads, Git, or diagnostic environment dumps.
 Use a new, non-overwriting path such as:
 
 ```text
-outputs/recognition/experiments/<new-run>/
+outputs/recognition/training_runs/<new-run>/
   WORK_PLAN.md             approved plan; AGY reads it
   HANDOVER.md              AGY's one final implementation/result/resume summary
   code/                    copied/adapted implementation and controllers
@@ -521,14 +521,14 @@ guide supplies execution discipline, not permission to invent those decisions.
 ## 13. Read-only examples from this project
 
 - Random-initialized10full-pass recipe and final handover:
-  `outputs/recognition/experiments/v53_random_colab_full10/{WORK_PLAN.md,HANDOVER.md}`.
+  `outputs/recognition/training_runs/v53_random_colab_full10/{WORK_PLAN.md,HANDOVER.md}`.
 - V53 isolated implementations: `code/corpus_builder.py`, `renderer.py`,
   `train_v53.py`, `remote_launch.py`, `sync_and_complete.py`, `final_audit.py`.
   Treat these as historical read-only references. Do not duplicate trainer/model/orchestrator bodies or reuse hardcoded sessions/paths/callback IDs. Prefer parameterized validated components and thin adapters; the generic src trainer/runner remain gated until the recorded review fixes and integration tests pass.
 - Conditional focused continuation:
-  `outputs/recognition/experiments/v54_short_digits_colab/WORK_PLAN.md`.
+  `outputs/recognition/training_runs/v54_short_digits_colab/WORK_PLAN.md`.
 - Matched local evaluation:
-  `outputs/recognition/experiments/v53_random_colab_full10/local_evaluation_plan.json`
+  `outputs/recognition/training_runs/v53_random_colab_full10/local_evaluation_plan.json`
   and `evaluation_local/report.json`.
 
 These are examples, not blanket permission to repeat runs. V53's stale initial

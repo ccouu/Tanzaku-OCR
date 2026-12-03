@@ -12,16 +12,16 @@ from .model import MenuRecognizer, ARCH_SPECS, load_recognizer_state
 from .checkpointing import resolve_checkpoint_state
 
 ROOT = Path(__file__).resolve().parents[2]
-EXP_DIR = ROOT / "outputs/recognition/experiments/l2_v13_oov76_a4b2_20261130"
+EXP_DIR = ROOT / "outputs/recognition/training_runs/l2_v13_oov76_a4b2_20261130"
 LEDGER_P = EXP_DIR / "manifests/new_char_ledger.json"
 LABELS_2259 = ROOT / "reviews/menu_2259_manual_labels.json"
 LABELS_BATCH6 = ROOT / "reviews/menu_batch6_manual_labels.json"
 
 PRIOR_MANIFESTS = [
-    ("Phase1_VAL", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_val.jsonl"),
-    ("Phase1_TEST", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl"),
-    ("Phase2_VAL", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_val.jsonl"),
-    ("Phase2_TEST", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl"),
+    ("Phase1_VAL", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_val.jsonl"),
+    ("Phase1_TEST", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/ppv6_crops/eval_test.jsonl"),
+    ("Phase2_VAL", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_val.jsonl"),
+    ("Phase2_TEST", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/ppv6_crops/eval_test.jsonl"),
     ("Batch5_VAL", ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_val.jsonl"),
     ("Batch5_TEST", ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/ppv6_crops/eval_test.jsonl"),
 ]

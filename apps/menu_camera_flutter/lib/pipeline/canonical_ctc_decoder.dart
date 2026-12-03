@@ -198,8 +198,29 @@ class CharNGramLMV2 {
   late final Map<String, int> triTot;
   late final Map<String, int> quadTot;
   final double uniformDigitLp = math.log(0.1);
+  final Map<String, double> _stepCache = <String, double>{};
+  static const int _kMaxStepCacheEntries = 50000;
 
   static const List<String> _kAsciiDigits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
+  /// Cached cross-crop `stepLogp` (bounded to avoid unbounded memory growth).
+  double stepLogpCached(
+    String p3,
+    String p2,
+    String p1,
+    String ch, {
+    bool digitNeutral = true,
+  }) {
+    final key = digitNeutral ? '$p3\u0000$p2\u0000$p1\u0000$ch' : '$p3\u0001$p2\u0001$p1\u0001$ch';
+    final hit = _stepCache[key];
+    if (hit != null) return hit;
+    if (_stepCache.length >= _kMaxStepCacheEntries) {
+      _stepCache.clear();
+    }
+    final val = stepLogp(p3, p2, p1, ch, digitNeutral: digitNeutral);
+    _stepCache[key] = val;
+    return val;
+  }
 
   double stepLogp(
     String p3,
@@ -277,15 +298,157 @@ class CharNGramLMV2 {
 }
 
 class _BeamState {
-  _BeamState(this.pb, this.pnb, this.lms);
+  _BeamState(this.pb, this.pnb, this.lms, this.p3, this.p2, this.p1);
   double pb;
   double pnb;
   double lms;
+  final String p3;
+  final String p2;
+  final String p1;
+}
+
+class GreedyConfidenceResult {
+  const GreedyConfidenceResult({
+    required this.text,
+    required this.charProbs,
+    required this.charMargins,
+    required this.minProb,
+    required this.minMargin,
+  });
+
+  final String text;
+  final List<double> charProbs;
+  final List<double> charMargins;
+  final double minProb;
+  final double minMargin;
+}
+
+/// Greedy CTC collapse returning per-character peak probability & top1-top2 margin.
+GreedyConfidenceResult ctcGreedyDecodeWithConfidence(
+  List<List<double>> logpTC,
+  Map<int, String> idToChar,
+) {
+  if (logpTC.isEmpty) {
+    return const GreedyConfidenceResult(
+      text: '',
+      charProbs: [],
+      charMargins: [],
+      minProb: 0.0,
+      minMargin: 0.0,
+    );
+  }
+  final bestIds = List<int>.filled(logpTC.length, 0);
+  final bestLps = List<double>.filled(logpTC.length, _negInf);
+  final secondLps = List<double>.filled(logpTC.length, _negInf);
+
+  for (var t = 0; t < logpTC.length; t++) {
+    final row = logpTC[t];
+    var b1 = _negInf;
+    var i1 = 0;
+    var b2 = _negInf;
+    for (var c = 0; c < row.length; c++) {
+      final v = row[c];
+      if (v > b1) {
+        b2 = b1;
+        b1 = v;
+        i1 = c;
+      } else if (v > b2) {
+        b2 = v;
+      }
+    }
+    bestIds[t] = i1;
+    bestLps[t] = b1;
+    secondLps[t] = b2;
+  }
+
+  final spanIds = <int>[];
+  final spanPeakT = <int>[];
+  var prev = 0;
+  for (var t = 0; t < bestIds.length; t++) {
+    final cid = bestIds[t];
+    if (cid != 0) {
+      if (cid == prev && spanIds.isNotEmpty) {
+        final curPeak = spanPeakT.last;
+        if (bestLps[t] > bestLps[curPeak]) {
+          spanPeakT[spanPeakT.length - 1] = t;
+        }
+      } else {
+        spanIds.add(cid);
+        spanPeakT.add(t);
+      }
+    }
+    prev = cid;
+  }
+
+  final buf = StringBuffer();
+  final charProbs = <double>[];
+  final charMargins = <double>[];
+  for (var i = 0; i < spanIds.length; i++) {
+    final ch = idToChar[spanIds[i]];
+    if (ch == null || ch.isEmpty) continue;
+    final pt = spanPeakT[i];
+    final prob = math.exp(bestLps[pt]);
+    final margin = bestLps[pt] - secondLps[pt];
+    buf.write(ch);
+    for (var k = 0; k < ch.runes.length; k++) {
+      charProbs.add(prob);
+      charMargins.add(margin);
+    }
+  }
+
+  var minP = charProbs.isEmpty ? 0.0 : charProbs[0];
+  var minM = charMargins.isEmpty ? 0.0 : charMargins[0];
+  for (var i = 1; i < charProbs.length; i++) {
+    if (charProbs[i] < minP) minP = charProbs[i];
+    if (charMargins[i] < minM) minM = charMargins[i];
+  }
+  return GreedyConfidenceResult(
+    text: buf.toString(),
+    charProbs: charProbs,
+    charMargins: charMargins,
+    minProb: minP,
+    minMargin: minM,
+  );
+}
+
+/// Zero-allocation fixed top-K non-blank linear scan (O(V*K) instead of O(V log V) sort).
+int _extractTopKNonBlank(
+  List<double> frame,
+  int k,
+  List<int> outIds,
+  List<double> outVals,
+) {
+  var count = 0;
+  for (var c = 1; c < frame.length; c++) {
+    final v = frame[c];
+    if (v <= _negInf) continue;
+    if (count < k) {
+      var pos = count;
+      while (pos > 0 && v > outVals[pos - 1]) {
+        outVals[pos] = outVals[pos - 1];
+        outIds[pos] = outIds[pos - 1];
+        pos--;
+      }
+      outVals[pos] = v;
+      outIds[pos] = c;
+      count++;
+    } else if (v > outVals[k - 1]) {
+      var pos = k - 1;
+      while (pos > 0 && v > outVals[pos - 1]) {
+        outVals[pos] = outVals[pos - 1];
+        outIds[pos] = outIds[pos - 1];
+        pos--;
+      }
+      outVals[pos] = v;
+      outIds[pos] = c;
+    }
+  }
+  return count;
 }
 
 /// True CTC prefix beam search matching `ctc_beam_decode_stateless` in `char_lm_beam.py`.
-/// Optional [prefixBonusFn] adds a bounded contextual prefix bonus (e.g. category trie)
-/// to beam ranking without altering the underlying visual or CharLM scores.
+/// Uses fixed top-K linear scan (zero per-frame sort), persistent LM cache, and
+/// optional frame-adaptive blank skipping / deletion rescue.
 String ctcPrefixBeamDecode(
   List<List<double>> logpTC,
   Map<int, String> idToChar, {
@@ -295,29 +458,56 @@ String ctcPrefixBeamDecode(
   int topkT = 6,
   bool digitNeutral = true,
   double Function(String prefix)? prefixBonusFn,
+  bool adaptiveFrames = false,
+  double blankSkipLogp = -0.005,
+  double blankRescueMargin = 2.5,
+  double confidentFrameMargin = 4.0,
 }) {
   final useLm = lm != null && alphaLm > 0.0;
-  var beams = <String, _BeamState>{'': _BeamState(0.0, _negInf, 0.0)};
-  final lmCache = <String, double>{};
+  var beams = <String, _BeamState>{
+    '': _BeamState(0.0, _negInf, 0.0, '<BOS>', '<BOS>', '<BOS>'),
+  };
+  final topIds = List<int>.filled(topkT, 0);
+  final topVals = List<double>.filled(topkT, _negInf);
 
   for (final frame in logpTC) {
     final pBlk = frame[0];
-    // Top-k non-blank classes
-    final indexed = <MapEntry<int, double>>[];
-    for (var i = 1; i < frame.length; i++) {
-      if (frame[i] > _negInf) {
-        indexed.add(MapEntry(i, frame[i]));
+    final kEff = _extractTopKNonBlank(frame, topkT, topIds, topVals);
+    if (kEff == 0) continue;
+
+    var candLimit = kEff;
+    if (adaptiveFrames) {
+      final top1Nb = topVals[0];
+      if (pBlk >= blankSkipLogp && (pBlk - top1Nb) >= blankRescueMargin) {
+        // High-confidence blank frame: advance blank probabilities in place
+        for (final st in beams.values) {
+          st.pb = _logSumExp2(st.pb, st.pnb) + pBlk;
+          st.pnb = _negInf;
+        }
+        continue;
+      }
+      final top2Nb = kEff > 1 ? topVals[1] : _negInf;
+      final runnerUp = pBlk > top2Nb ? pBlk : top2Nb;
+      if (top1Nb > pBlk && (top1Nb - runnerUp) >= confidentFrameMargin) {
+        candLimit = 1;
+      } else if (pBlk > top1Nb && (pBlk - top1Nb) < blankRescueMargin) {
+        candLimit = math.min(2, kEff);
       }
     }
-    indexed.sort((a, b) => b.value.compareTo(a.value));
-    final kEff = math.min(topkT, indexed.length);
-    final cands = indexed.sublist(0, kEff);
 
     final nextBeams = <String, _BeamState>{};
-    void acc(String pref, double pb, double pnb, double lms) {
+    void acc(
+      String pref,
+      double pb,
+      double pnb,
+      double lms,
+      String p3,
+      String p2,
+      String p1,
+    ) {
       final cur = nextBeams[pref];
       if (cur == null) {
-        nextBeams[pref] = _BeamState(pb, pnb, lms);
+        nextBeams[pref] = _BeamState(pb, pnb, lms, p3, p2, p1);
       } else {
         cur.pb = _logSumExp2(cur.pb, pb);
         cur.pnb = _logSumExp2(cur.pnb, pnb);
@@ -328,41 +518,30 @@ String ctcPrefixBeamDecode(
       final pref = entry.key;
       final st = entry.value;
       final ptot = _logSumExp2(st.pb, st.pnb);
-      acc(pref, ptot + pBlk, _negInf, st.lms);
+      acc(pref, ptot + pBlk, _negInf, st.lms, st.p3, st.p2, st.p1);
 
-      final runes = pref.runes.toList();
-      final lastCh = runes.isNotEmpty ? String.fromCharCode(runes.last) : null;
-      final p3 = runes.length >= 3 ? String.fromCharCode(runes[runes.length - 3]) : '<BOS>';
-      final p2 = runes.length >= 2 ? String.fromCharCode(runes[runes.length - 2]) : '<BOS>';
-      final p1 = runes.isNotEmpty ? String.fromCharCode(runes.last) : '<BOS>';
+      final lastCh = pref.isNotEmpty ? st.p1 : null;
+      final p3 = st.p3;
+      final p2 = st.p2;
+      final p1 = st.p1;
 
-      for (final cand in cands) {
-        final ch = idToChar[cand.key];
+      for (var ci = 0; ci < candLimit; ci++) {
+        final ch = idToChar[topIds[ci]];
         if (ch == null || ch.isEmpty) continue;
-        final lpC = cand.value;
+        final lpC = topVals[ci];
         if (ch == lastCh) {
-          acc(pref, _negInf, st.pnb + lpC, st.lms);
+          acc(pref, _negInf, st.pnb + lpC, st.lms, p3, p2, p1);
           if (st.pb > _negInf) {
-            var sl = 0.0;
-            if (useLm) {
-              final key = '$p3\u0000$p2\u0000$p1\u0000$ch';
-              sl = lmCache.putIfAbsent(
-                key,
-                () => lm.stepLogp(p3, p2, p1, ch, digitNeutral: digitNeutral),
-              );
-            }
-            acc('$pref$ch', _negInf, st.pb + lpC, st.lms + sl);
+            final sl = useLm
+                ? lm.stepLogpCached(p3, p2, p1, ch, digitNeutral: digitNeutral)
+                : 0.0;
+            acc('$pref$ch', _negInf, st.pb + lpC, st.lms + sl, p2, p1, ch);
           }
         } else {
-          var sl = 0.0;
-          if (useLm) {
-            final key = '$p3\u0000$p2\u0000$p1\u0000$ch';
-            sl = lmCache.putIfAbsent(
-              key,
-              () => lm.stepLogp(p3, p2, p1, ch, digitNeutral: digitNeutral),
-            );
-          }
-          acc('$pref$ch', _negInf, ptot + lpC, st.lms + sl);
+          final sl = useLm
+              ? lm.stepLogpCached(p3, p2, p1, ch, digitNeutral: digitNeutral)
+              : 0.0;
+          acc('$pref$ch', _negInf, ptot + lpC, st.lms + sl, p2, p1, ch);
         }
       }
     }
@@ -402,17 +581,24 @@ class DecodedLineResult {
     required this.text,
     required this.routeUsed,
     required this.numericDisagreement,
+    this.minProb = 0.0,
+    this.minMargin = 0.0,
+    this.confidenceTier = 1,
   });
 
   final String greedy;
   final String text;
   final String routeUsed;
   final bool numericDisagreement;
+  final double minProb;
+  final double minMargin;
+  final int confidenceTier;
 }
 
 final RegExp _numSpanRe = RegExp(r'[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?');
 
-/// Decode logits with R1 short-greedy routing (`<= 2` Unicode code points -> greedy).
+/// Decode logits with R1 short-greedy routing (`<= 2` Unicode code points -> greedy)
+/// and optional Confidence-Gated Adaptive CharLM Beam Search (Tier 0/1/2).
 DecodedLineResult decodeWithR1Routing({
   required List<List<double>> logpTC,
   required Map<int, String> idToChar,
@@ -422,15 +608,25 @@ DecodedLineResult decodeWithR1Routing({
   int beamWidth = 5,
   int topkT = 6,
   int shortGreedyMaxChars = 2,
+  bool adaptiveConfidence = false,
+  double tier0MinProb = 0.92,
+  double tier0MinMargin = 4.0,
+  double tier2MinProb = 0.60,
+  double tier2MinMargin = 1.5,
+  int tier2BeamWidth = 8,
+  int tier2TopkT = 10,
 }) {
-  final greedyRaw = ctcGreedyDecode(logpTC, idToChar);
-  final greedyCanon = canonicalizeOcrText(greedyRaw);
+  final conf = ctcGreedyDecodeWithConfidence(logpTC, idToChar);
+  final greedyCanon = canonicalizeOcrText(conf.text);
   if (mode == 'greedy' || lm == null) {
     return DecodedLineResult(
       greedy: greedyCanon,
       text: greedyCanon,
       routeUsed: 'greedy',
       numericDisagreement: false,
+      minProb: conf.minProb,
+      minMargin: conf.minMargin,
+      confidenceTier: 0,
     );
   }
   if (greedyCanon.runes.length <= shortGreedyMaxChars) {
@@ -439,16 +635,55 @@ DecodedLineResult decodeWithR1Routing({
       text: greedyCanon,
       routeUsed: 'r1_short_greedy',
       numericDisagreement: false,
+      minProb: conf.minProb,
+      minMargin: conf.minMargin,
+      confidenceTier: 0,
     );
   }
+
+  var effBeam = beamWidth;
+  var effTopk = topkT;
+  var effRoute = 'beam4g_dn';
+  var tier = 1;
+  var useAdaptiveFrames = false;
+
+  if (adaptiveConfidence) {
+    if (conf.charProbs.isNotEmpty &&
+        conf.minProb >= tier0MinProb &&
+        conf.minMargin >= tier0MinMargin) {
+      return DecodedLineResult(
+        greedy: greedyCanon,
+        text: greedyCanon,
+        routeUsed: 'adaptive_tier0_greedy_skip',
+        numericDisagreement: false,
+        minProb: conf.minProb,
+        minMargin: conf.minMargin,
+        confidenceTier: 0,
+      );
+    }
+    useAdaptiveFrames = true;
+    if (conf.charProbs.isEmpty ||
+        conf.minProb < tier2MinProb ||
+        conf.minMargin < tier2MinMargin) {
+      effBeam = tier2BeamWidth;
+      effTopk = tier2TopkT;
+      tier = 2;
+      effRoute = 'adaptive_tier2_deep_charlm_beam';
+    } else {
+      tier = 1;
+      effRoute = 'adaptive_tier1_std_charlm_beam';
+    }
+  }
+
   final beamRaw = ctcPrefixBeamDecode(
     logpTC,
     idToChar,
     lm: lm,
     alphaLm: alphaLm,
-    beamWidth: beamWidth,
-    topkT: topkT,
+    beamWidth: effBeam,
+    topkT: effTopk,
     digitNeutral: true,
+    adaptiveFrames: useAdaptiveFrames,
   );
   final beamCanon = canonicalizeOcrText(beamRaw);
   final gNums = _numSpanRe.allMatches(greedyCanon).map((m) => m.group(0)).toList();
@@ -465,8 +700,11 @@ DecodedLineResult decodeWithR1Routing({
   return DecodedLineResult(
     greedy: greedyCanon,
     text: beamCanon,
-    routeUsed: 'beam4g_dn',
+    routeUsed: effRoute,
     numericDisagreement: disagree,
+    minProb: conf.minProb,
+    minMargin: conf.minMargin,
+    confidenceTier: tier,
   );
 }
 

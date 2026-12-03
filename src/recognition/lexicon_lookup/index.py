@@ -120,7 +120,7 @@ class LexiconIndex:
             return True
         if tier == "context_phrase":
             return include_context_phrases
-        if tier == "jmdict_food_cleaned":
+        if tier in ("jmdict_food_cleaned", "vlm_train_extracted"):
             return include_expanded_culinary
         return False
 

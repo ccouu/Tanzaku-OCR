@@ -40,12 +40,12 @@ from src.recognition.eval_magazine_experiment import (
 from src.recognition.manifest_schema import canonicalize_text
 
 EXP_NAME = "l2_magazine_corrected_ppv6_real40_3x_bn_frozen4"
-EXP_DIR = ROOT / "outputs/recognition/experiments" / EXP_NAME
+EXP_DIR = ROOT / "outputs/recognition/training_runs" / EXP_NAME
 EVAL_DIR = EXP_DIR / "evaluation"
 REVIEW_DIR = EVAL_DIR / "review"
 OVERLAY_DIR = REVIEW_DIR / "page_overlays"
 
-STEP1000_DIR = ROOT / "outputs/recognition/experiments/l2_selected2105_short_recovery_1000"
+STEP1000_DIR = ROOT / "outputs/recognition/training_runs/l2_selected2105_short_recovery_1000"
 SOURCE_CKPT = STEP1000_DIR / "downloads/short_recovery/step_1000.pt"
 SOURCE_VOCAB = STEP1000_DIR / "payload/target_vocab_active.json"
 EXPANDED_VOCAB = EXP_DIR / "payload/target_vocab_expanded.json"

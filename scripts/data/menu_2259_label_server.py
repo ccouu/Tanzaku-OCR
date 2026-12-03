@@ -23,8 +23,8 @@ from src.common.local_review import ReviewServer
 from src.data.photo_label_review import load_labels as load_photo_labels, make_photo_label_handler, save_labels_atomic as save_photo_labels
 
 MANIFESTS = [
-    ("phase1", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/pages_manifest.jsonl"),
-    ("phase2", ROOT / "outputs/recognition/experiments/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/pages_manifest.jsonl"),
+    ("phase1", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/ppv6_recrop_selected_yolo/pages_manifest.jsonl"),
+    ("phase2", ROOT / "outputs/recognition/curation/selected_menu_recrop_20261127/phase2_retty_b3_b4_recrop/pages_manifest.jsonl"),
     ("batch5", ROOT / "data/processed/recognition/retty_quality_batch5_ppv6_20261128/pages_manifest.jsonl"),
 ]
 LABELS_JSON = ROOT / "reviews/menu_2259_manual_labels.json"

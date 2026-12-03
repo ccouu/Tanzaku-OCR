@@ -11,8 +11,8 @@ Use the [active PP crop guide](../data/ppocrv6_crop_canvas_pipeline.md) for new 
 Original manualreview entrypoints remain:
 
 ```powershell
-.\.venv-recognition\Scripts\python.exe -m src.detection.review.obb_review_ui
-.\.venv-recognition\Scripts\python.exe -m src.detection.verify_stage2 --report outputs/reorganization/stage2_audit.json
+.\.venv-recognition\Scripts\python.exe -m archive.yolo_legacy.src.detection.review.obb_review_ui
+.\.venv-recognition\Scripts\python.exe -m archive.yolo_legacy.src.detection.verify_stage2 --report outputs/reorganization/stage2_audit.json
 ```
 
 Default review root `data/annotations/menu_obb/` is the original consolidated collection. Later banana batches have separate reviewed roots/snapshots; inspect the target run's training_manifest before editing, rather than assuming the default covers all130menus. Proposals are not reviewed annotations. Preserve frozen snapshots and use new preparation output directories.

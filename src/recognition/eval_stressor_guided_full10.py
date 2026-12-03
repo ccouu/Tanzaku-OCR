@@ -42,8 +42,8 @@ from src.recognition.eval_heavy10_experiment import _load_challenge_probe, _run_
 from src.recognition.eval_magazine_experiment import _load_arm, _predict_fp32_canonical_greedy
 
 EXP_NAME = "l2_stressor_guided_real10_replay50_heavy40_full10"
-EXP_DIR = ROOT / "outputs/recognition/experiments" / EXP_NAME
-PREV_EXP = ROOT / "outputs/recognition/experiments/l2_magazine_heavy_synth40_replay50_real10_full10"
+EXP_DIR = ROOT / "outputs/recognition/training_runs" / EXP_NAME
+PREV_EXP = ROOT / "outputs/recognition/training_runs/l2_magazine_heavy_synth40_replay50_real10_full10"
 BENCH_DEV_DIR = ROOT / "outputs/recognition/evaluation/synthetic_eight_stressors_20261125"
 EVAL_DIR = EXP_DIR / "evaluation"
 REVIEW_DIR = EVAL_DIR / "review"

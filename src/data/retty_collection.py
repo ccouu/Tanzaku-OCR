@@ -7,7 +7,7 @@ Key safety & correctness invariants:
 - Enforces `robots.txt` (`urllib.robotparser`), allowlisted public hosts (`retty.me`, `www.retty.me`,
   `img.retty.me`), redirect revalidation on every hop, `>=5.0s` minimum HTTP spacing, 20 MB size cap,
   >=256px native minimum side, and immediate stop on HTTP 401/403/429 or challenge without retries.
-- Reuses `src/data/tabelog_quality.py` (`YoloMenuQualityEvaluator`, `load_exif_transposed_rgb`,
+- Reuses `archive/yolo_legacy/src/data/tabelog_quality.py` (`YoloMenuQualityEvaluator`, `load_exif_transposed_rgb`,
   `evaluate_photo_quality`) without altering Tabelog collector behavior.
 - Namespaces IDs as `retty/<restaurant_id>/<photo_id>`, records `license="not_established"`,
   `reviewed=False`, `text=None`, `annotations=[]`, `transcription_verified=False`.
@@ -30,7 +30,7 @@ from typing import Any, Callable, Sequence
 
 from PIL import Image, ImageDraw
 
-from src.data.tabelog_quality import (
+from archive.yolo_legacy.src.data.tabelog_quality import (
     DEFAULT_YOLO_WEIGHTS,
     YoloMenuQualityEvaluator,
     append_jsonl,

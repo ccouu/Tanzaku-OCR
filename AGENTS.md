@@ -2,6 +2,10 @@
 
 ## Recognition training implementation rule
 
+Save checkpoint-producing runs to `outputs/recognition/training_runs/<run>/` and keep each run's own evaluation with it. Save standalone evaluations to `outputs/recognition/evaluation/` and one-off studies to its `ad_hoc/` subdirectory. Use `outputs/deployment/` for generated export and app build artifacts. For older artifact paths, refer to `workspace_paths.json`.
+
+Use PP-OCRv6 mobile for new menu training crops. The shared canvas and transcription code lives in `src/data/crop_canvas.py`. YOLO crop tooling lives under `archive/yolo_legacy/` for historical reproduction and legacy compatibility.
+
 New recognition experiments must use `src.recognition.pipeline`, the single `trainer_v2.run_training()` loop, and `src.recognition.colab_runner --config`. Supply JSON recipes, manifests, vocabulary/font assets and module policies. Do not create per-experiment copies of renderers, CTC/blank/KL losses, EMA, training loops or Colab controllers. If a shared path fails, repair it and add a regression test; do not bypass it with a new worker.
 
 Read `docs/stage3_recognition/unified_training_pipeline.md` and the recognition/Colab skills before launch. Validate the actual packaged assets with an isolated render→Stage A→Stage B smoke, then verify the actual remote environment and first optimizer update. A local `--help` import check alone is insufficient. Retain the standing 5% verified blank negatives and declared synthetic-character coverage in both stages unless the user explicitly overrides them. Historical experiment scripts remain evidence, not the implementation for new jobs.

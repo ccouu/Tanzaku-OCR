@@ -4,10 +4,10 @@ from pathlib import Path
 from PIL import Image
 import pytest
 
-from scripts.stage2_yolo.common import annotation, read_json, save_pair, validate_shapes, yolo_text
-from scripts.stage2_yolo.consolidate_images import consolidate
-from scripts.stage2_yolo.obb_review_ui import ReviewStore, make_server
-from scripts.stage2_yolo.predict_initial_boxes import class_hint
+from archive.yolo_legacy.scripts.stage2_yolo.common import annotation, read_json, save_pair, validate_shapes, yolo_text
+from archive.yolo_legacy.scripts.stage2_yolo.consolidate_images import consolidate
+from archive.yolo_legacy.scripts.stage2_yolo.obb_review_ui import ReviewStore, make_server
+from archive.yolo_legacy.scripts.stage2_yolo.predict_initial_boxes import class_hint
 
 
 def setup_collection(tmp_path):

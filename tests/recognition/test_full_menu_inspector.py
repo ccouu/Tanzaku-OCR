@@ -15,22 +15,20 @@ from pathlib import Path
 import pytest
 import torch
 from PIL import Image
-import scripts.recognition.serve_lexicon_inspector as inspector
+import archive.yolo_legacy.scripts.recognition.serve_lexicon_inspector as inspector
 
-from scripts.recognition.serve_lexicon_inspector import (
+from archive.yolo_legacy.scripts.recognition.serve_lexicon_inspector import (
     HTML_PAGE,
     InspectorAppState,
     make_handler,
 )
+from archive.yolo_legacy.src.recognition.lexicon_lookup.menu_jobs import MenuJobManager
+from archive.yolo_legacy.src.recognition.lexicon_lookup.menu_pipeline import decode_uploaded_image_bytes, extract_menu_crops, run_full_menu_pipeline
 from src.recognition.lexicon_lookup import (
     LexiconEntry,
     LexiconIndex,
     LexiconPipeline,
     LookupConfig,
-    MenuJobManager,
-    decode_uploaded_image_bytes,
-    extract_menu_crops,
-    run_full_menu_pipeline,
 )
 
 

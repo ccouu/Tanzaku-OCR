@@ -53,7 +53,7 @@ def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[
 
 
 def crop_contract(root: Path, slot: dict[str, Any], model: str, domain: str) -> dict[str, Any]:
-    from scripts.yolo_crop_canvas_pipeline import build_vlm_prompt
+    from src.data.crop_canvas import build_vlm_prompt
     with Image.open(root / slot["display_crop"]) as im:
         visual = image_identity(im)
     # Geometry/orientation/policy changes invalidate reuse, while repacking/IDs do not.
@@ -206,7 +206,7 @@ def run_vlm_labeling(
     repair_rounds: int = 1, items_per_canvas: int = 25,
     enrich_terms: bool | None = None, target_language: str = "en", client: Any = None,
 ) -> dict[str, Any]:
-    from scripts.yolo_crop_canvas_pipeline import (
+    from src.data.crop_canvas import (
         build_vlm_prompt, render_horizontal_canvas, render_vertical_columns_canvas,
         parse_vlm_transcriptions,
     )

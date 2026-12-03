@@ -14,8 +14,8 @@ LOCAL_YOLO_PKGS = ROOT / ".stage2_packages"
 if LOCAL_YOLO_PKGS.is_dir() and str(LOCAL_YOLO_PKGS) not in sys.path:
     sys.path.append(str(LOCAL_YOLO_PKGS))
 
-from src.detection.seg_eval import _predict_seg
-from src.detection.seg_mask_postproc import (
+from archive.yolo_legacy.src.detection.seg_eval import _predict_seg
+from archive.yolo_legacy.src.detection.seg_mask_postproc import (
     close_instance_mask_roi,
     extract_retina_instance_masks,
     map_mask_to_image_coords,

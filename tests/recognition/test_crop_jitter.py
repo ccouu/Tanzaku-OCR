@@ -1,6 +1,6 @@
 import numpy as np
 from PIL import Image
-from src.recognition.crop_jitter import jitter_parameters,apply_crop_jitter
+from archive.yolo_legacy.src.recognition.crop_jitter import jitter_parameters,apply_crop_jitter
 from src.recognition.vocabulary import split_existing_classifier,fused_state
 from src.recognition.retention_distillation import teacher_kl
 import torch

@@ -2,7 +2,7 @@ import math
 from pathlib import Path
 import pytest
 
-from scripts.stage2_yolo.prepare_training import orientation, grouped_split, group_keys
+from archive.yolo_legacy.scripts.stage2_yolo.prepare_training import orientation, grouped_split, group_keys
 
 
 def record(ident, info=None, sha=None):
@@ -41,7 +41,7 @@ def test_unsplittable_components_fail():
 
 def test_source_ratios_with_related_generated_pair():
     from collections import Counter
-    from scripts.stage2_yolo.prepare_training import source_ratio_split, source_kind
+    from archive.yolo_legacy.scripts.stage2_yolo.prepare_training import source_ratio_split, source_kind
     records=[]
     for i in range(10):
         r=record('real'+str(i),{'restaurant_id':str(i)})
@@ -59,7 +59,7 @@ def test_source_ratios_with_related_generated_pair():
 def test_atomic_recovery_checkpoint_publication(tmp_path):
     from types import SimpleNamespace
     import json
-    from scripts.stage2_yolo.train_yolo_obb import publish_recovery, sha
+    from archive.yolo_legacy.scripts.stage2_yolo.train_yolo_obb import publish_recovery, sha
     last=tmp_path/'last.pt';last.write_bytes(b'resumable last')
     best=tmp_path/'best.pt';best.write_bytes(b'best model')
     trainer=SimpleNamespace(epoch=0,last=last,best=best,metrics={'map':.7})
@@ -80,8 +80,8 @@ def test_snapshot_excludes_unreviewed_and_backs_up_price_labels(tmp_path):
     import zipfile
     from PIL import Image
     from src.common import dump_json, digest
-    from scripts.stage2_yolo.common import annotation, save_pair
-    from scripts.stage2_yolo.prepare_training import prepare
+    from archive.yolo_legacy.scripts.stage2_yolo.common import annotation, save_pair
+    from archive.yolo_legacy.scripts.stage2_yolo.prepare_training import prepare
     root=tmp_path/'review';(root/'images').mkdir(parents=True)
     records=[]
     for i in range(12):

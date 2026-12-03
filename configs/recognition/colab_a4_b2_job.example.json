@@ -1,7 +1,7 @@
 {
   "stage": "shared_a4_b2",
   "session": "shared-a100",
-  "stage_dir": "../../outputs/recognition/experiments/shared_a4_b2",
+  "stage_dir": "../../outputs/recognition/training_runs/shared_a4_b2",
   "source_ckpt": "../../checkpoints/l2_menu1901_digit_recovery/epoch_03_raw.pt",
   "remote_entrypoint": "-m src.recognition.pipeline",
   "remote_args": ["pipeline", "--config", "payload/recipe.json", "--base-dir", "."],

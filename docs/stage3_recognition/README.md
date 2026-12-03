@@ -14,10 +14,13 @@
 | **[Unified training pipeline](unified_training_pipeline.md)** | Shared `src.recognition.pipeline`, `trainer_v2.run_training()`, `colab_runner`, and standing `5–10%` verified blank-negative policy. |
 | **[Evaluation default cohorts](evaluation_default_cohorts.md)** | Standing evaluation suites (`HFR`, `GenAI 101–130`, `Blk25`, `BdrBlk200`, Retty/Magazine splits). |
 | **[Current status snapshot](current_status.md)** | Architecture, vertical geometry, and historical adaptation reference. |
+| **[Model lineages](model_lineages.md)** | Lineage registry (`L2`, `L3A`/`L3B`, `L4`/`L4B`) and architecture specs. |
+| **[L4 menu inspector](l4_menu_inspector.md)** | Localhost inspection UI, CharLM provisioning, and `--storage-budget-mib` admission semantics. |
 | **[V60–V75 dataset & training summary](v60_v75_dataset_training_summary.md)** | Historical H2 Conv2d height-collapse lineage (`V60–V75`). |
 | **[Char-LM validation](char_lm_validation.md)** | Historical Char-LM R1 validation & unapplied decoder candidate review. |
 
-## Related Data & Pipeline Guides
+## Workspace Layout & Related Guides
 
+- **Canonical output layout:** Save checkpoint-producing runs and their own evaluation under `outputs/recognition/training_runs/<run>/`, standalone evaluations under `outputs/recognition/evaluation/` (one-off studies in `outputs/recognition/evaluation/ad_hoc/<study>/`), reviews and recrop data under `outputs/recognition/inspection/` and `outputs/recognition/curation/`, and export/app artifacts under `outputs/deployment/` (`src.deployment`, [deployment guides](../deployment/github_actions_ios_deployment.md)). See [workspace_paths.json](../../workspace_paths.json) for historical path mappings.
 - [Automated menu collection & training pipeline](../data/automated_menu_collection_training_pipeline.md)
 - [PP-OCRv6 crop & canvas pipeline](../data/ppocrv6_crop_canvas_pipeline.md)

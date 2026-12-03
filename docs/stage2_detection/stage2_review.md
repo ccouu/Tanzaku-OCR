@@ -40,9 +40,9 @@ From the repository root:
 
 ```powershell
 python -m pip install -r requirements-stage2.txt
-python -m src.detection.consolidate_images
-python -m src.detection.predict_initial_boxes
-python -m src.detection.review.obb_review_ui
+python -m archive.yolo_legacy.src.detection.consolidate_images
+python -m archive.yolo_legacy.src.detection.predict_initial_boxes
+python -m archive.yolo_legacy.src.detection.review.obb_review_ui
 ```
 
 On this machine the detector runtime is installed under `.stage2_packages/`
@@ -106,7 +106,7 @@ with their sibling `images/` folder layout before editing. Place only corrected
 JSON files into a separate import directory, then explicitly approve them:
 
 ```powershell
-python -m src.detection.import_reviewed --input data/annotations/menu_obb/xany_reviewed
+python -m archive.yolo_legacy.src.detection.import_reviewed --input data/annotations/menu_obb/xany_reviewed
 # Add --confirm-empty only when you have reviewed empty annotations as negatives.
 ```
 
@@ -119,7 +119,7 @@ tested in this environment.
 
 ```powershell
 python -m pytest -q
-python -m src.detection.verify_stage2
+python -m archive.yolo_legacy.src.detection.verify_stage2
 ```
 
 The audit checks original/copied hashes, metadata snapshots, image links,

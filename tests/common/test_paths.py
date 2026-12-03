@@ -35,8 +35,8 @@ def test_source_kind_survives_relocation(name, kind):
 
 
 def test_legacy_modules_keep_identity():
-    import scripts.stage2_yolo.prepare_training as legacy
-    import src.detection.prepare_training as current
+    import archive.yolo_legacy.scripts.stage2_yolo.prepare_training as legacy
+    import archive.yolo_legacy.src.detection.prepare_training as current
     assert legacy is current
 
 
@@ -46,7 +46,7 @@ def test_consolidation_identity_keeps_original_logical_path():
 
 
 def test_source_ratios_use_semantic_source_kind():
-    from src.detection.prepare_training import source_ratio_split
+    from archive.yolo_legacy.src.detection.prepare_training import source_ratio_split
     records = [dict(id=str(i), sha256=str(i), source_info={},
                     source_root='relocated/photos', source_kind='tabelog_menu' if i < 4 else 'generated')
                for i in range(14)]

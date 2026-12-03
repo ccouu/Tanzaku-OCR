@@ -26,8 +26,8 @@ from src.recognition.new_char_gate import build_new_character_ledger
 
 
 ROOT = Path(__file__).resolve().parents[2]
-EXP_DIR = ROOT / "outputs/recognition/experiments/l2_magazine_ppv6_real40_2x_full4"
-STEP1000_DIR = ROOT / "outputs/recognition/experiments/l2_selected2105_short_recovery_1000"
+EXP_DIR = ROOT / "outputs/recognition/training_runs/l2_magazine_ppv6_real40_2x_full4"
+STEP1000_DIR = ROOT / "outputs/recognition/training_runs/l2_selected2105_short_recovery_1000"
 SOURCE_CKPT = STEP1000_DIR / "downloads/short_recovery/step_1000.pt"
 SOURCE_CKPT_SHA = "737cd2f82ebba5c85d95a3eb466040b5511de900db6e4ace3a7ee42de8b6c7c8"
 SOURCE_VOCAB = STEP1000_DIR / "payload/target_vocab_active.json"
