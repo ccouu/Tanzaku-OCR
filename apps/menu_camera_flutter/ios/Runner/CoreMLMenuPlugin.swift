@@ -14,6 +14,7 @@
 import Flutter
 import Foundation
 import UIKit
+import Vision
 
 enum Stage4PluginError: Error {
     case assetsNotBundled(missing: [String])
@@ -42,9 +43,107 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
     private let sqliteStore = Stage4SQLiteStore()
     private let camera: Stage4NativeCamera
     private var lastSpotlightRoiImage: UIImage?
+    private var lastSpotlightRoiCG: CGImage?
+    private var lastSpotlightGray64: [UInt8]?
     private var nativeFrameCache: [String: UIImage] = [:]
     private var nativeFrameOrder: [String] = []
     private var nativeFrameCounter: Int = 0
+
+    private func downsampleGray64(_ cg: CGImage) -> [UInt8] {
+        let sz = 64
+        var buf = [UInt8](repeating: 0, count: sz * sz)
+        let cs = CGColorSpaceCreateDeviceGray()
+        buf.withUnsafeMutableBytes { ptr in
+            if let base = ptr.baseAddress,
+               let ctx = CGContext(
+                   data: base,
+                   width: sz,
+                   height: sz,
+                   bitsPerComponent: 8,
+                   bytesPerRow: sz,
+                   space: cs,
+                   bitmapInfo: CGImageAlphaInfo.none.rawValue
+               ) {
+                ctx.interpolationQuality = .low
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: sz, height: sz))
+            }
+        }
+        return buf
+    }
+
+    private func shiftedGray64Mad(prev: [UInt8], curr: [UInt8], shiftX: Int, shiftY: Int) -> Double {
+        let sz = 64
+        let xStart = max(0, shiftX)
+        let xEnd = min(sz, sz + shiftX)
+        let yStart = max(0, shiftY)
+        let yEnd = min(sz, sz + shiftY)
+        let w = xEnd - xStart
+        let h = yEnd - yStart
+        if w <= 0 || h <= 0 || (w * h) < (sz * sz * 2) / 5 {
+            return 255.0
+        }
+        var sum = 0
+        for y in yStart..<yEnd {
+            let py = y - shiftY
+            let cRow = y * sz
+            let pRow = py * sz
+            for x in xStart..<xEnd {
+                let px = x - shiftX
+                let diff = Int(curr[cRow + x]) - Int(prev[pRow + px])
+                sum += diff >= 0 ? diff : -diff
+            }
+        }
+        return Double(sum) / Double(w * h)
+    }
+
+    private func estimateSpotlightMotion(
+        prevCG: CGImage,
+        prevGray: [UInt8],
+        currCG: CGImage,
+        currGray: [UInt8]
+    ) -> (tracked: Bool, dxPx: Double, dyPx: Double, mad: Double) {
+        let w = Double(currCG.width)
+        let h = Double(currCG.height)
+        if prevCG.width != currCG.width || prevCG.height != currCG.height || w <= 0 || h <= 0 {
+            return (false, 0.0, 0.0, 255.0)
+        }
+        let mad0 = shiftedGray64Mad(prev: prevGray, curr: currGray, shiftX: 0, shiftY: 0)
+        if mad0 < 9.0 {
+            return (true, 0.0, 0.0, mad0)
+        }
+
+        let req = VNTranslationalImageRegistrationRequest(targetedCGImage: prevCG, options: [:])
+        let handler = VNImageRequestHandler(cgImage: currCG, options: [:])
+        do {
+            try handler.perform([req])
+            guard let obs = req.results?.first as? VNImageTranslationAlignmentObservation else {
+                return (false, 0.0, 0.0, mad0)
+            }
+            let tx = Double(obs.alignmentTransform.tx)
+            let ty = Double(obs.alignmentTransform.ty)
+            // Verify sign against 64x64 grayscale overlap SAD so top-left vs bottom-left origin is guaranteed.
+            let candA = (dx: tx, dy: -ty)
+            let candB = (dx: -tx, dy: ty)
+            let madA = shiftedGray64Mad(
+                prev: prevGray,
+                curr: currGray,
+                shiftX: Int((candA.dx / w * 64.0).rounded()),
+                shiftY: Int((candA.dy / h * 64.0).rounded())
+            )
+            let madB = shiftedGray64Mad(
+                prev: prevGray,
+                curr: currGray,
+                shiftX: Int((candB.dx / w * 64.0).rounded()),
+                shiftY: Int((candB.dy / h * 64.0).rounded())
+            )
+            let best = madA <= madB ? (candA.dx, candA.dy, madA) : (candB.dx, candB.dy, madB)
+            let chosen = mad0 <= best.2 ? (0.0, 0.0, mad0) : best
+            let tracked = chosen.2 < 22.0 && abs(chosen.0) <= w * 0.25 && abs(chosen.1) <= h * 0.25
+            return (tracked, chosen.0, chosen.1, chosen.2)
+        } catch {
+            return (false, 0.0, 0.0, mad0)
+        }
+    }
 
     private func storeNativeFrame(_ image: UIImage) -> String {
         nativeFrameCounter += 1
@@ -293,6 +392,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             let roiYNorm = (args["roi_y"] as? NSNumber)?.doubleValue ?? 0.28
             let roiWNorm = (args["roi_w"] as? NSNumber)?.doubleValue ?? 0.70
             let roiHNorm = (args["roi_h"] as? NSNumber)?.doubleValue ?? 0.36
+            let allowSkipDetect = (args["allow_skip_detect"] as? Bool) ?? false
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
@@ -307,11 +407,53 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                     guard let roiCG = snap.cgImage.cropping(to: cropRect) else {
                         throw Stage4PluginError.inferenceFailure("Failed to crop live spotlight ROI.")
                     }
+                    let currGray = self.downsampleGray64(roiCG)
+                    var motion = (tracked: false, dxPx: 0.0, dyPx: 0.0, mad: 255.0)
+                    if let prevCG = self.lastSpotlightRoiCG,
+                       let prevGray = self.lastSpotlightGray64 {
+                        motion = self.estimateSpotlightMotion(
+                            prevCG: prevCG,
+                            prevGray: prevGray,
+                            currCG: roiCG,
+                            currGray: currGray
+                        )
+                    }
+
+                    // Level 1 fast-path: skip PP-OCRv6 entirely when camera is steady/small-pan
+                    // and Dart already holds high-confidence locked detections from the keyframe.
+                    if allowSkipDetect && motion.tracked &&
+                        abs(motion.dxPx) <= Double(roiCG.width) * 0.12 &&
+                        abs(motion.dyPx) <= Double(roiCG.height) * 0.12 {
+                        DispatchQueue.main.async {
+                            result([
+                                "skipped_detect": true,
+                                "motion_tracked": true,
+                                "motion_dx_px": motion.dxPx,
+                                "motion_dy_px": motion.dyPx,
+                                "motion_mad": motion.mad,
+                                "roi_px_x": x0,
+                                "roi_px_y": y0,
+                                "roi_px_w": Double(roiCG.width),
+                                "roi_px_h": Double(roiCG.height),
+                                "stream_width": snap.width,
+                                "stream_height": snap.height,
+                            ])
+                        }
+                        return
+                    }
+
                     let roiUI = UIImage(cgImage: roiCG)
                     self.lastSpotlightRoiImage = roiUI
+                    self.lastSpotlightRoiCG = roiCG
+                    self.lastSpotlightGray64 = currGray
                     let (probBytes, canvasSz, meta) = try self.inference.runDetectorPPv6_960(image: roiUI)
                     DispatchQueue.main.async {
                         result([
+                            "skipped_detect": false,
+                            "motion_tracked": motion.tracked,
+                            "motion_dx_px": motion.dxPx,
+                            "motion_dy_px": motion.dyPx,
+                            "motion_mad": motion.mad,
                             "detector_type": "ppocrv6_dbnet_960",
                             "prob_map_f32": FlutterStandardTypedData(bytes: probBytes),
                             "canvas_size": canvasSz,
@@ -370,6 +512,8 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
         case "clearLiveSpotlightCache":
             inferenceQueue.async { [weak self] in
                 self?.lastSpotlightRoiImage = nil
+                self?.lastSpotlightRoiCG = nil
+                self?.lastSpotlightGray64 = nil
                 DispatchQueue.main.async { result(["cleared": true]) }
             }
 

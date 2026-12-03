@@ -435,9 +435,9 @@ void main() {
       expect(bridge.nativeDetectorCalls, 1);
       expect(bridge.byteDetectorCalls, 0);
 
-      // 2. Live Spotlight runs ROI detect -> recognizes -> translates -> normalizes polygon to [0, 1]
+      // 2. Live Spotlight frame 1: fresh keyframe detect + recognize + translate
       expect(backend.supportsLiveSpotlight, isTrue);
-      final spot = await backend.runLiveSpotlightStep(
+      final spot1 = await backend.runLiveSpotlightStep(
         roiX: 0.14,
         roiY: 0.22,
         roiW: 0.72,
@@ -446,13 +446,64 @@ void main() {
       );
       expect(bridge.spotlightDetectCalls, 1);
       expect(bridge.spotlightRecCalls, 1);
-      expect(spot.items, hasLength(1));
-      expect(spot.items.first.japanese, '焼餃子');
-      expect(spot.items.first.english, 'Pan-fried Gyoza');
-      for (final pt in spot.items.first.normalizedPolygon) {
+      expect(bridge.lastAllowSkipDetect, isFalse);
+      expect(spot1.trackedFullSkip, isFalse);
+      expect(spot1.items, hasLength(1));
+      expect(spot1.items.first.japanese, '焼餃子');
+      expect(spot1.items.first.english, 'Pan-fried Gyoza');
+      for (final pt in spot1.items.first.normalizedPolygon) {
         expect(pt[0], inInclusiveRange(0.0, 1.0));
         expect(pt[1], inInclusiveRange(0.0, 1.0));
       }
+
+      // 3. Live Spotlight frame 2: Level 1 full-skip when high-confidence & motion-tracked
+      bridge.simulateSkippedTrack = true;
+      final spot2 = await backend.runLiveSpotlightStep(
+        roiX: 0.14,
+        roiY: 0.22,
+        roiW: 0.72,
+        roiH: 0.34,
+        settings: AppSettings.defaults,
+      );
+      expect(bridge.lastAllowSkipDetect, isTrue);
+      expect(spot2.trackedFullSkip, isTrue);
+      expect(spot2.reusedCount, 1);
+      expect(spot2.freshCount, 0);
+      expect(bridge.spotlightRecCalls, 1); // zero new recognizer calls!
+      expect(spot2.items.first.japanese, '焼餃子');
+      expect(spot2.items.first.english, 'Pan-fried Gyoza');
+      expect(
+        spot2.items.first.normalizedPolygon.first[0],
+        greaterThan(spot1.items.first.normalizedPolygon.first[0]),
+      );
+
+      // 4. Live Spotlight frame 3: Level 2 keyframe re-detect reuses high-conf crop (zero rec calls)
+      bridge.simulateSkippedTrack = false;
+      bridge.simulateMotionTrackedKeyframe = true;
+      final spot3 = await backend.runLiveSpotlightStep(
+        roiX: 0.14,
+        roiY: 0.22,
+        roiW: 0.72,
+        roiH: 0.34,
+        settings: AppSettings.defaults,
+      );
+      expect(spot3.trackedFullSkip, isFalse);
+      expect(spot3.reusedCount, 1);
+      expect(spot3.freshCount, 0);
+      expect(bridge.spotlightRecCalls, 1);
+
+      // 5. Threshold gate: if threshold exceeds cached confidence, recomputes fresh
+      final spot4 = await backend.runLiveSpotlightStep(
+        roiX: 0.14,
+        roiY: 0.22,
+        roiW: 0.72,
+        roiH: 0.34,
+        settings: AppSettings.defaults,
+        reuseConfidenceThreshold: 1.01,
+      );
+      expect(bridge.lastAllowSkipDetect, isFalse);
+      expect(spot4.freshCount, 1);
+      expect(bridge.spotlightRecCalls, 2);
     });
   });
 }
@@ -466,6 +517,9 @@ class _FakeSpotlightAndNativeBridge
   int nativeDetectorCalls = 0;
   int spotlightDetectCalls = 0;
   int spotlightRecCalls = 0;
+  bool lastAllowSkipDetect = false;
+  bool simulateSkippedTrack = false;
+  bool simulateMotionTrackedKeyframe = false;
 
   Uint8List _makeProbMapWithBox() {
     const sz = 64;
@@ -543,9 +597,31 @@ class _FakeSpotlightAndNativeBridge
     required double roiY,
     required double roiW,
     required double roiH,
+    bool allowSkipDetect = false,
   }) async {
     spotlightDetectCalls++;
+    lastAllowSkipDetect = allowSkipDetect;
+    if (simulateSkippedTrack && allowSkipDetect) {
+      return {
+        'skipped_detect': true,
+        'motion_tracked': true,
+        'motion_dx_px': 4.0,
+        'motion_dy_px': -2.0,
+        'motion_mad': 3.5,
+        'roi_px_x': 100.0,
+        'roi_px_y': 200.0,
+        'roi_px_w': 64.0,
+        'roi_px_h': 64.0,
+        'stream_width': 1080,
+        'stream_height': 1920,
+      };
+    }
     return {
+      'skipped_detect': false,
+      'motion_tracked': simulateMotionTrackedKeyframe,
+      'motion_dx_px': 0.0,
+      'motion_dy_px': 0.0,
+      'motion_mad': simulateMotionTrackedKeyframe ? 6.0 : 255.0,
       'detector_type': 'ppocrv6_dbnet_960',
       'prob_map_f32': _makeProbMapWithBox(),
       'canvas_size': 64,

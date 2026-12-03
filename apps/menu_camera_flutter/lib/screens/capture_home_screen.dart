@@ -751,9 +751,18 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
 
   Widget _buildSpotlightCard(LiveSpotlightResult? spot) {
     final items = spot?.items ?? const <LiveSpotlightItem>[];
-    final timingText = spot != null
-        ? '${spot.totalMs.round()} ms (det ${spot.detectMs.round()} + rec ${spot.recMs.round()} + lm ${spot.decodeLookupMs.round()})'
-        : 'scanning...';
+    final String timingText;
+    if (spot == null) {
+      timingText = 'scanning...';
+    } else if (spot.trackedFullSkip) {
+      timingText = 'Locked (${spot.totalMs.round()} ms • tracked)';
+    } else if (spot.reusedCount > 0) {
+      timingText =
+          '${spot.totalMs.round()} ms (${spot.reusedCount} cached, ${spot.freshCount} new)';
+    } else {
+      timingText =
+          '${spot.totalMs.round()} ms (det ${spot.detectMs.round()} + rec ${spot.recMs.round()} + lm ${spot.decodeLookupMs.round()})';
+    }
 
     return Container(
       key: const Key('live_spotlight_card'),
