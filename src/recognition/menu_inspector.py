@@ -37,6 +37,8 @@ UI = Path(__file__).with_name('menu_inspector.html')
 from src.recognition.recognition_assets import CHARLM_V3 as DEFAULT_LM
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 25_000_000
+PIXEL_THRESHOLD_RANGE = (0.05, 0.95)
+BOX_EXPANSION_RANGE = (0.0, 3.0)
 
 
 def sha(path):
@@ -173,21 +175,47 @@ class Inspector:
         if used >= self.storage_budget:
             raise ValueError('Inspection storage budget reached. Archive completed reviews or select another output directory.')
 
+    def reserve_slot(self):
+        self.check_storage_budget()
+        if len(self.jobs) >= 8:
+            for jid, job in self.jobs.items():
+                if job['status'] in ('ready', 'error'):
+                    return jid
+            raise ValueError('Upload queue is full. Wait for a job to finish.')
+
     def submit(self, data, rotation):
         with self.lock:
-            done = None
-            if len(self.jobs) >= 8:
-                done = next((k for k, v in self.jobs.items() if v['status'] in ('ready', 'error')), None)
-                if done is None:
-                    raise ValueError('Upload queue is full. Wait for a job to finish.')
-            self.check_storage_budget()
+            done = self.reserve_slot()
             image = decode_upload(data, rotation)
             jid = uuid.uuid4().hex
             directory = self.out_dir / jid
             directory.mkdir()
             image.save(directory / 'source.png')
             job = {'id': jid, 'status': 'queued', 'width': image.width, 'height': image.height,
-                   'rotation_cw': rotation, 'directory': directory, 'details': {}, 'crops': []}
+                   'rotation_cw': rotation, 'directory': directory, 'source': directory / 'source.png',
+                   'dbnet_cache': directory / 'dbnet', 'details': {}, 'crops': []}
+            if done is not None:
+                del self.jobs[done]
+            self.jobs[jid] = job
+        self.worker.submit(self.crop_job, jid)
+        return jid
+
+    def recrop(self, source_jid, threshold, expansion):
+        if not PIXEL_THRESHOLD_RANGE[0] <= threshold <= PIXEL_THRESHOLD_RANGE[1]:
+            raise ValueError('Pixel confidence cutoff must be between 0.05 and 0.95.')
+        if not BOX_EXPANSION_RANGE[0] <= expansion <= BOX_EXPANSION_RANGE[1]:
+            raise ValueError('Box expansion must be between 0 and 3.')
+        with self.lock:
+            previous = self.jobs[source_jid]
+            if previous['status'] != 'ready' or not previous.get('heatmap'):
+                raise ValueError('The probability map is not ready.')
+            done = self.reserve_slot()
+            jid = uuid.uuid4().hex
+            directory = self.out_dir / jid
+            directory.mkdir()
+            job = {key: previous[key] for key in ('width', 'height', 'rotation_cw', 'source', 'dbnet_cache')}
+            job.update(id=jid, status='queued', directory=directory, details={}, crops=[],
+                       settings=(threshold, expansion))
             if done is not None:
                 del self.jobs[done]
             self.jobs[jid] = job
@@ -198,18 +226,22 @@ class Inspector:
         job = self.jobs[jid]
         job['status'] = 'detecting'
         directory = job['directory']
-        source = directory / 'source.png'
-        digest = sha(source)
-        record = {'page_id': 'upload', 'upright_png_rel': str(source),
-            'upright_sha256': digest, 'original_sha256': digest, 'split': 'test',
-            'group_id': jid, 'domain_type': 'menu'}
-        manifest = directory / 'pages.jsonl'
-        manifest.write_text(json.dumps(record) + '\n', encoding='utf-8')
+        source = job['source']
         try:
+            digest = sha(source)
+            record = {'page_id': 'upload', 'upright_png_rel': str(source),
+                'upright_sha256': digest, 'original_sha256': digest, 'split': 'test',
+                'group_id': jid, 'domain_type': 'menu'}
+            manifest = directory / 'pages.jsonl'
+            manifest.write_text(json.dumps(record) + '\n', encoding='utf-8')
             with (directory / 'crop.log').open('w', encoding='utf-8') as log:
-                result = subprocess.run([str(self.paddle_python), '-m', 'src.data.ppocrv6_magazine_crops',
+                command = [str(self.paddle_python), '-m', 'src.data.ppocrv6_magazine_crops',
                     '--pages-manifest', str(manifest), '--out-root', str(directory / 'crops'),
-                    '--device', self.paddle_device, '--min-score', '0.80', '--inspection-mode'],
+                    '--device', self.paddle_device, '--min-score', '0.80', '--inspection-mode',
+                    '--inspection-dbnet-cache', str(job['dbnet_cache'])]
+                if 'settings' in job:
+                    command += ['--inspection-settings', *map(str, job['settings'])]
+                result = subprocess.run(command,
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=300)
             if result.returncode:
                 raise RuntimeError('PP-OCRv6 crop worker failed. See ' + str(directory / 'crop.log'))
@@ -218,6 +250,10 @@ class Inspector:
                 row['index'] = i
             job['crops'] = rows
             job['audit'] = json.loads((directory / 'crops/ppv6_crop_audit.json').read_text(encoding='utf-8'))
+            post = job['audit']['runtime_config']['post_op']
+            job['dbnet'] = {'threshold': post['thresh'], 'expansion': post['unclip_ratio'],
+                            'box_score_cutoff': post['box_thresh']}
+            job['heatmap'] = (job['dbnet_cache'] / 'heatmap.png').is_file()
             job['status'] = 'ready'
         except Exception as exc:
             job['error'] = str(exc)
@@ -226,7 +262,7 @@ class Inspector:
     def public_job(self, jid):
         # Snapshot avoids iterating a mapping while the crop worker adds audit/error keys.
         job = self.jobs[jid].copy()
-        return {k: v for k, v in job.items() if k not in ('directory', 'details')}
+        return {k: v for k, v in job.items() if k not in ('directory', 'details', 'source', 'dbnet_cache')}
 
     def detail(self, jid, index):
         job = self.jobs[jid]
@@ -259,6 +295,8 @@ class Inspector:
 
 def make_handler(app):
     uploads = threading.BoundedSemaphore(1)
+    # Keep the page and API on the same version for this server process.
+    ui = UI.read_bytes()
     class Handler(BaseHTTPRequestHandler):
         def send(self, status, data, content_type='application/json; charset=utf-8', attachment=None):
             if not isinstance(data, bytes):
@@ -275,6 +313,20 @@ def make_handler(app):
 
         def do_POST(self):
             parsed = urlparse(self.path)
+            recrop = re.fullmatch(r'/api/jobs/([a-f0-9]{32})/recrop', parsed.path)
+            if recrop:
+                try:
+                    if self.headers.get_content_type() != 'application/json':
+                        raise ValueError('Expected an inspector recrop request.')
+                    query = parse_qs(parsed.query)
+                    jid = app.recrop(recrop[1], float(query['threshold'][0]), float(query['expansion'][0]))
+                    return self.send(202, {'id': jid})
+                except KeyError:
+                    return self.send(404, {'error': 'Unknown image or missing recrop settings.'})
+                except ValueError as exc:
+                    return self.send(400, {'error': str(exc)})
+                except OSError:
+                    return self.send(500, {'error': 'Could not create a new inspection revision.'})
             if parsed.path != '/api/jobs':
                 return self.send(404, {'error': 'Not found'})
             try:
@@ -298,10 +350,10 @@ def make_handler(app):
         def do_GET(self):
             path = urlparse(self.path).path
             if path == '/':
-                return self.send(200, UI.read_bytes(), 'text/html; charset=utf-8')
+                return self.send(200, ui, 'text/html; charset=utf-8')
             if path == '/api/meta':
-                return self.send(200, app.recognizer.metadata)
-            match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(source|detail|crop|strip|logits)(?:/(\d+))?)?', path)
+                return self.send(200, {**app.recognizer.metadata, 'dbnet_inspection': True})
+            match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(source|heatmap|detail|crop|strip|logits)(?:/(\d+))?)?', path)
             if not match:
                 return self.send(404, {'error': 'Not found'})
             jid, action, raw_index = match.groups()
@@ -310,7 +362,11 @@ def make_handler(app):
                 if action is None:
                     return self.send(200, app.public_job(jid))
                 if action == 'source':
-                    return self.send(200, (job['directory'] / 'source.png').read_bytes(), 'image/png')
+                    return self.send(200, job['source'].read_bytes(), 'image/png')
+                if action == 'heatmap':
+                    if not job.get('heatmap'):
+                        raise KeyError('heatmap')
+                    return self.send(200, (job['dbnet_cache'] / 'heatmap.png').read_bytes(), 'image/png')
                 index = int(raw_index) if raw_index is not None else -1
                 if index < 0 or index >= len(job['crops']):
                     raise KeyError('crop')

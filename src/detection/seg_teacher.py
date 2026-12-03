@@ -200,36 +200,16 @@ class PaddleOCRDetAdapter:
         self._last_prob_map = None
         self._last_orig_shape = None
         res_list = list(self._det.predict(image_path, batch_size=1))
-        raw_polys: list[list[list[float]]] = []
-        raw_scores: list[float] = []
-        anisotropic_splits = 0
+        polys, scores = [], []
         if res_list:
             r0 = res_list[0]
             data = r0.json.get("res", r0.json) if hasattr(r0, "json") and isinstance(r0.json, dict) else dict(r0)
             polys = data.get("dt_polys") or data.get("polygons") or []
             scores = data.get("dt_scores") or data.get("scores") or [1.0] * len(polys)
-            pm = self._last_prob_map if self.anisotropic_multiline_split else None
-            orig_wh = self._last_orig_shape
-            for poly, sc in zip(polys, scores):
-                arr = np.asarray(poly, dtype=np.float64).reshape(-1, 2)
-                if len(arr) >= 3 and np.all(np.isfinite(arr)):
-                    if pm is not None and orig_wh is not None:
-                        split_polys = split_packed_multiline_polygon(
-                            arr,
-                            pm,
-                            orig_wh[0],
-                            orig_wh[1],
-                            cross_thresh=self.cross_thresh,
-                            valley_thresh=self.valley_thresh,
-                        )
-                        if len(split_polys) > 1:
-                            anisotropic_splits += 1
-                            for sp in split_polys:
-                                raw_polys.append(sp.tolist())
-                                raw_scores.append(float(sc))
-                            continue
-                    raw_polys.append(arr.tolist())
-                    raw_scores.append(float(sc))
+        polygons = self.finalize_polygons(
+            polys, scores, self._last_prob_map if self.anisotropic_multiline_split else None,
+            self._last_orig_shape,
+        )
         post_op = self._resolved_runtime_config.get("post_op", {})
         return {
             "teacher_model": self.model_name,
@@ -239,10 +219,34 @@ class PaddleOCRDetAdapter:
             "box_thresh": post_op.get("box_thresh", self.box_thresh),
             "unclip_ratio": post_op.get("unclip_ratio", self.unclip_ratio),
             "anisotropic_multiline_split": self.anisotropic_multiline_split,
-            "anisotropic_splits": anisotropic_splits,
-            "raw_polygons": raw_polys,
-            "raw_scores": raw_scores,
+            **polygons,
         }
+
+    def probability_snapshot(self) -> tuple[np.ndarray, tuple[int, int]]:
+        """Return the detector map and the source width and height used by DBNet."""
+        if self._last_prob_map is None or self._last_orig_shape is None:
+            raise ValueError("PP-OCRv6 did not return a probability map for this image.")
+        return self._last_prob_map, self._last_orig_shape
+
+    def finalize_polygons(self, polygons, scores, prob_map, source_size):
+        raw_polys, raw_scores = [], []
+        split_count = 0
+        for polygon, score in zip(polygons, scores):
+            points = np.asarray(polygon, dtype=np.float64).reshape(-1, 2)
+            if len(points) < 3 or not np.all(np.isfinite(points)):
+                continue
+            parts = [points]
+            if prob_map is not None and source_size is not None:
+                candidates = split_packed_multiline_polygon(
+                    points, prob_map, *source_size,
+                    cross_thresh=self.cross_thresh, valley_thresh=self.valley_thresh,
+                )
+                if len(candidates) > 1:
+                    parts = candidates
+                    split_count += 1
+            raw_polys.extend(part.tolist() for part in parts)
+            raw_scores.extend([float(score)] * len(parts))
+        return {"raw_polygons": raw_polys, "raw_scores": raw_scores, "anisotropic_splits": split_count}
 
 
 class PPOCRv5PolygonTeacher(PaddleOCRDetAdapter):

@@ -3,24 +3,176 @@
 <title>L4 · Menu inspection</title>
 <style>
 :root{color-scheme:dark;--bg:#101519;--panel:#192127;--line:#33434d;--ink:#e8f0ef;--muted:#a1b5ba;--accent:#8fe8c0;--gold:#f6cd80}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}header{padding:24px 30px 18px;border-bottom:1px solid var(--line)}h1{font-size:25px;margin:0 0 6px;font-weight:650}p{color:var(--muted);margin:5px 0;line-height:1.5}.badge{color:var(--accent);font:12px monospace}button,select,.file-label{background:#24333b;border:1px solid #465c66;color:var(--ink);padding:10px 14px;border-radius:7px;font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:wait}button:hover,.file-label:hover{border-color:var(--accent)}input[type=file]{max-width:280px;color:var(--muted)}.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:18px 30px;background:var(--panel)}.primary{background:var(--accent);color:#10261d;border-color:var(--accent);font-weight:650}.status{padding:12px 30px;min-height:48px;color:var(--muted)}.error{color:#ffaba3}.layout{display:grid;grid-template-columns:minmax(350px,1.05fr) minmax(420px,1fr);gap:20px;padding:0 24px 24px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}.panel-title{display:flex;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line);gap:10px}.stage{position:relative;min-height:240px;background:#090d10;overflow:auto;max-height:75vh}.picture{position:relative;width:100%;line-height:0}.picture>img{display:block;width:100%;height:auto}.overlay{position:absolute;inset:0;width:100%;height:100%}.overlay polygon{fill:#8fe8c011;stroke:#49e8ba;stroke-width:2;vector-effect:non-scaling-stroke;cursor:pointer;pointer-events:all}.overlay polygon:hover,.overlay polygon.selected{fill:#ffc66b55;stroke:#ffcf78;stroke-width:3}.overlay polygon.flagged{stroke:#ffbd66;fill:#ffbd6618;stroke-dasharray:6 3}.overlay polygon.filtered{display:none}#cropList button.filtered{display:none}.warning{padding:10px 12px;border:1px solid #906a38;border-radius:6px;color:#ffd695;background:#3a2e1c;margin:10px 0}.overlay text{fill:#081b12;font:bold 17px monospace;paint-order:stroke;stroke:#9ff2ce;stroke-width:4px;pointer-events:none}.empty{padding:65px 24px;text-align:center;color:var(--muted);line-height:1.7}.content{padding:18px}.label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px}.crop-preview{max-width:100%;max-height:180px;background:#fff;object-fit:contain;border-radius:4px}.prediction{font-size:23px;line-height:1.5;overflow-wrap:anywhere;min-height:40px}.prediction.lm{color:var(--accent)}.route{font:12px monospace;color:var(--gold);margin-top:6px}.comparison{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule{border-top:1px solid var(--line);margin:18px 0}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.tabs button{padding:6px 10px;font-size:12px}.tabs button.active{border-color:var(--accent);color:var(--accent)}.strip-scroll{overflow:auto;background:#fff;position:relative}.strip-inner{position:relative;line-height:0;width:max-content;min-width:100%}.strip-inner img{height:64px;max-width:none;display:block}.frame-marker{position:absolute;top:0;bottom:0;width:4px;background:#e83e4d66;pointer-events:none;display:none}.table-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:7px;margin-top:12px}table{border-collapse:collapse;width:100%;font-size:12px}th{position:sticky;top:0;background:#25323a;text-align:left;font-weight:500;padding:10px 7px;z-index:1}td{border-top:1px solid #2b3941;padding:8px 7px;white-space:nowrap}tr.frame{cursor:pointer}tr.frame:hover,tr.frame.chosen{background:#334a47}tr.unowned{opacity:.4}.token{font-size:17px;color:var(--ink)}.token.blank{color:#8ba1aa}.score{color:var(--muted);font:10px monospace;display:block;margin-top:4px}.path{font:15px monospace;overflow-wrap:anywhere;background:#10171b;padding:10px;border-radius:5px;line-height:1.8;max-height:100px;overflow:auto}.small{font-size:12px;color:var(--muted);line-height:1.5}a{color:var(--accent)}details{margin-top:14px;font-size:12px;color:var(--muted)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}#audit{padding:12px 18px}#cropList{display:flex;gap:6px;overflow:auto;padding:10px 14px;border-top:1px solid var(--line)}#cropList button{font-size:12px;padding:6px 10px;white-space:nowrap}#cropList button.active{border-color:var(--gold);color:var(--gold)}@media(max-width:950px){.layout{grid-template-columns:1fr;padding:0 12px 18px}header,.toolbar{padding-left:18px;padding-right:18px}.stage{max-height:65vh}.comparison{grid-template-columns:1fr}h1{font-size:22px}}
+.detector-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;padding:12px 18px;border-bottom:1px solid var(--line)}.detector-controls label{display:grid;gap:3px;min-width:150px}.detector-controls input{accent-color:var(--accent);width:100%}.detector-controls p{flex-basis:100%;margin:0}.picture>#heatmap{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.picture>#heatmap[hidden]{display:none}#heatmapToggle[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}.map-key::before{content:'';display:inline-block;width:54px;height:7px;margin-right:7px;border-radius:3px;background:linear-gradient(90deg,#30123b,#28bbec,#a3fc3c,#f96815,#7a0403)}
 </style></head><body>
 <header><div class="badge">LOCAL RECOGNITION LAB</div><h1>Menu inspection <span id="modelName" style="color:var(--accent)">/ L4</span></h1><p>Upload a menu. Select a text boundary. Compare the visual evidence behind greedy and CharLM decoding.</p></header>
 <form id="upload" class="toolbar"><input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" required aria-label="Menu image"><select id="rotation" aria-label="Page rotation"><option value="0">Page rotation: none</option><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270° clockwise</option></select><button id="run" class="primary" type="submit">Detect text regions</button><span class="small">PP-OCRv6 mobile · local processing · no VLM calls</span></form>
 <div id="status" class="status" role="status">Loading model information…</div>
-<main class="layout"><section class="panel"><div class="panel-title"><strong>Source & text boundaries</strong><label class="small"><input id="showFlagged" type="checkbox" checked> Show flagged</label><span id="count" class="small">No image loaded</span></div><div class="stage"><div id="sourceEmpty" class="empty">Choose a clear menu photo to start.<br>Long/thin and low-score proposals remain visible as dashed amber review boxes.</div><div id="picture" class="picture" hidden><img id="source" alt="Uploaded menu"><svg id="overlay" class="overlay" aria-label="Detected text regions"></svg></div></div><div id="cropList" hidden></div><div id="audit" class="small"></div></section>
+<main class="layout"><section class="panel"><div class="panel-title"><strong>Source & text boundaries</strong><label class="small"><input id="showFlagged" type="checkbox" checked> Show flagged</label><span id="count" class="small">No image loaded</span></div>
+<div class="detector-controls">
+<button id="heatmapToggle" type="button" aria-pressed="false" disabled>Show heatmap</button>
+<label class="small" for="pixelThreshold"><span>Pixel confidence cutoff <output id="thresholdValue">0.20</output></span><input id="pixelThreshold" type="range" min="0.05" max="0.95" step="0.01" value="0.20" disabled></label>
+<label class="small" for="boxExpansion"><span>Box expansion <output id="expansionValue">1.40</output></span><input id="boxExpansion" type="range" min="0" max="3" step="0.05" value="1.40" disabled></label>
+<p id="detectorHelp" class="small">Upload an image to enable the heatmap and crop controls.</p>
+<span id="heatmapKey" class="small map-key" hidden>Text probability · low to high</span>
+</div>
+<div class="stage"><div id="sourceEmpty" class="empty">Choose a clear menu photo to start.<br>Long/thin and low-score proposals remain visible as dashed amber review boxes.</div><div id="picture" class="picture" hidden><img id="source" alt="Uploaded menu"><img id="heatmap" alt="" hidden><svg id="overlay" class="overlay" aria-label="Detected text regions"></svg></div></div><div id="cropList" hidden></div><div id="audit" class="small"></div></section>
 <section class="panel"><div class="panel-title"><strong id="detailTitle">CTC detail</strong><span id="agreement" class="small"></span></div><div id="detailEmpty" class="empty">Click a detected boundary to inspect its crop,<br>predictions and top-5 CTC scores.</div><div id="detail" class="content" hidden><div id="cropWarnings" class="warning" hidden></div><img id="crop" class="crop-preview" alt="Upright rectified text crop"><div class="comparison"><div><div class="label">Greedy</div><div id="greedy" class="prediction"></div></div><div><div class="label">CharLM v3 · R1 routing</div><div id="lm" class="prediction lm"></div></div></div><div id="route" class="route"></div><p id="cropMeta" class="small"></p><div class="rule"></div><div class="label">Model input strip · H64 · hover a frame to locate it</div><div class="strip-scroll"><div class="strip-inner"><img id="strip" alt="H64 model input strip"><div id="marker" class="frame-marker"></div></div></div><div id="windows" class="tabs"></div><div class="tabs"><button id="raw" class="active" type="button">Raw model logits</button><button id="canonical" type="button">Canonical pooled scores</button></div><div class="small" id="scoreHelp"></div><div class="label">Top-1 frame path · ∅ is CTC blank · ␠ is space</div><div id="path" class="path"></div><div class="table-wrap"><table><thead><tr><th>Frame / x</th><th>Top 1</th><th>Top 2</th><th>Top 3</th><th>Top 4</th><th>Top 5</th></tr></thead><tbody id="frames"></tbody></table></div><p class="small">Faded frames belong to the neighbouring overlap window and are excluded from the stitched decoder input. Probabilities describe a frame, not the correctness of a whole word.</p><p><a id="download" href="#">Download full logits (.npz)</a> <span class="small">· raw windows, stitched canonical log-probabilities, vocabulary & ownership</span></p></div></section></main>
 <details style="margin:0 24px 24px"><summary>Model, decoder & crop provenance</summary><pre id="metadata"></pre></details>
 <script>
 'use strict';
-const $=id=>document.getElementById(id);let currentJob=null,currentData=null,currentIndex=null,windowIndex=0,scoreMode='raw',selectionVersion=0,uploadVersion=0;
+const $=id=>document.getElementById(id);let currentJob=null,currentData=null,currentIndex=null,windowIndex=0,scoreMode='raw',selectionVersion=0,uploadVersion=0,recropping=false;
 function status(text,error=false){$('status').textContent=text;$('status').className='status'+(error?' error':'');}
 async function api(url,options){const response=await fetch(url,options);const body=await response.json();if(!response.ok)throw Error(body.error||`HTTP ${response.status}`);return body;}
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function token(text){return text===' '?'␠':text;}
 fetch('/api/meta').then(r=>r.json()).then(m=>{$('modelName').textContent='/ '+m.model.toUpperCase();document.title=m.model.toUpperCase()+' · Menu inspection';$('metadata').textContent=JSON.stringify(m,null,2);status(`${m.model} ${m.arm.toUpperCase()} ready · ${m.device} · upload a menu photo.`);}).catch(e=>status(e.message,true));
-$('upload').addEventListener('submit',async event=>{event.preventDefault();const file=$('file').files[0];if(!file)return;const version=++uploadVersion;++selectionVersion;currentJob=null;currentData=null;$('run').disabled=true;$('detail').hidden=true;$('detailEmpty').hidden=false;$('detailEmpty').textContent='Waiting for new image regions…';$('overlay').replaceChildren();$('cropList').replaceChildren();$('audit').textContent='';$('agreement').textContent='';status('Uploading and preparing PP-OCRv6 detection…');try{const {id}=await api('/api/jobs?rotation='+$('rotation').value,{method:'POST',headers:{'Content-Type':file.type||'image/png'},body:file});currentJob=id;$('source').src=`/api/jobs/${id}/source`;$('sourceEmpty').hidden=true;$('picture').hidden=false;let job;for(;;){job=await api(`/api/jobs/${id}`);if(version!==uploadVersion)return;if(job.status==='error')throw Error(job.error);if(job.status==='ready')break;status(job.status==='queued'?'Image queued…':'Detecting, splitting and rectifying text regions…');await delay(1000);}currentData=job;renderBoxes(job);status(job.crops.length?`${job.crops.length} text regions ready. Click a boundary to inspect its CTC sequence.`:'No regions survived the current crop filters. Try a closer, sharper image or correct page rotation.');}catch(error){status(error.message,true);}finally{if(version===uploadVersion)$('run').disabled=false;}});
+function showDetailMessage(message){
+  $('detail').hidden=true;
+  $('detailEmpty').hidden=false;
+  $('detailEmpty').textContent=message;
+  $('detailTitle').textContent='CTC detail';
+  $('agreement').textContent='';
+}
+async function readyJob(id){
+  for(;;){
+    const job=await api(`/api/jobs/${id}`);
+    if(job.status==='error')throw Error(job.error);
+    if(job.status==='ready')return job;
+    await delay(250);
+  }
+}
+function showHeatmap(show){
+  $('heatmap').hidden=!show;
+  $('heatmapKey').hidden=!show;
+  $('heatmapToggle').setAttribute('aria-pressed',String(show));
+  $('heatmapToggle').textContent=show?'Hide heatmap':'Show heatmap';
+}
+function refreshSliderLabels(){
+  $('thresholdValue').value=Number($('pixelThreshold').value).toFixed(2);
+  $('expansionValue').value=Number($('boxExpansion').value).toFixed(2);
+}
+function syncDetectorControls(){
+  const ready=Boolean(currentData?.heatmap);
+  $('heatmapToggle').disabled=!ready;
+  $('pixelThreshold').disabled=!ready||recropping;
+  $('boxExpansion').disabled=!ready||recropping;
+  $('detectorHelp').textContent=ready
+    ? 'Raise the pixel cutoff to include fewer pixels. Lower box expansion for tighter margins.'
+    : currentData
+      ? 'This upload has no probability map. Open the updated inspector and upload the image again.'
+      : currentJob ? 'Waiting for the detector probability map…' : 'Upload an image to enable the heatmap and crop controls.';
+  if(ready){
+    $('pixelThreshold').value=currentData.dbnet.threshold;
+    $('boxExpansion').value=currentData.dbnet.expansion;
+    refreshSliderLabels();
+  }
+}
+$('heatmapToggle').onclick=()=>showHeatmap($('heatmap').hidden);
+$('heatmap').addEventListener('error',()=>{
+  showHeatmap(false);
+  if(currentData?.heatmap)status('The probability map image could not be loaded. Upload the image again.',true);
+});
+
+$('upload').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const file=$('file').files[0];
+  if(!file||$('run').disabled)return;
+  const version=++uploadVersion;
+  ++selectionVersion;
+  currentJob=null;
+  currentData=null;
+  currentIndex=null;
+  $('run').disabled=true;
+  showHeatmap(false);
+  syncDetectorControls();
+  showDetailMessage('Waiting for new image regions…');
+  $('overlay').replaceChildren();
+  $('cropList').replaceChildren();
+  $('audit').textContent='';
+  status('Running PP-OCRv6 and preparing crops…');
+  try{
+    const {id}=await api('/api/jobs?rotation='+$('rotation').value,
+      {method:'POST',headers:{'Content-Type':file.type||'image/png'},body:file});
+    $('source').src=`/api/jobs/${id}/source`;
+    $('sourceEmpty').hidden=true;
+    $('picture').hidden=false;
+    const job=await readyJob(id);
+    if(version!==uploadVersion)return;
+    currentJob=id;
+    currentData=job;
+    if(job.heatmap)$('heatmap').src=`/api/jobs/${id}/heatmap`;
+    syncDetectorControls();
+    renderBoxes(job);
+    status(!job.heatmap?'This upload used an older inspector API. Restart the inspector, refresh this page, and upload again.':
+      job.crops.length?`${job.crops.length} text regions ready. Click a boundary to inspect its CTC sequence.`:
+      'No crops passed the current filters. Try a lower pixel cutoff or a sharper photo.');
+  }catch(error){
+    if(version===uploadVersion)status(error.message,true);
+  }finally{
+    if(version===uploadVersion)$('run').disabled=false;
+  }
+});
+
+function bounds(points){
+  return [Math.min(...points.map(p=>p[0])),Math.min(...points.map(p=>p[1])),
+    Math.max(...points.map(p=>p[0])),Math.max(...points.map(p=>p[1]))];
+}
+function matchingCrop(previous,crops){
+  if(!previous)return crops[0];
+  const a=bounds(previous.raw_polygon), area=b=>(b[2]-b[0])*(b[3]-b[1]);
+  let best, bestOverlap=0;
+  for(const crop of crops){
+    const b=bounds(crop.raw_polygon);
+    const intersection=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*
+      Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+    const overlap=intersection/(area(a)+area(b)-intersection);
+    if(overlap>bestOverlap){best=crop;bestOverlap=overlap;}
+  }
+  return best;
+}
+async function recrop(){
+  if(!currentData?.heatmap||recropping)return;
+  const params=new URLSearchParams({
+    threshold:$('pixelThreshold').value,expansion:$('boxExpansion').value
+  });
+  const previous=currentData.crops[currentIndex];
+  recropping=true;
+  ++selectionVersion;
+  $('run').disabled=true;
+  $('pixelThreshold').disabled=true;
+  $('boxExpansion').disabled=true;
+  showDetailMessage('Rebuilding crops from the saved probability map…');
+  status('Updating text boundaries…');
+  let next;
+  try{
+    const {id}=await api(`/api/jobs/${currentJob}/recrop?${params}`,
+      {method:'POST',headers:{'Content-Type':'application/json'}});
+    const job=await readyJob(id);
+    currentJob=id;
+    currentData=job;
+    currentIndex=null;
+    renderBoxes(job);
+    next=matchingCrop(previous,job.crops);
+    status(`${job.crops.length} regions at pixel cutoff ${job.dbnet.threshold.toFixed(2)} · expansion ${job.dbnet.expansion.toFixed(2)}.`);
+    if(!next)showDetailMessage(job.crops.length?
+      'The previous box is gone. Select a new boundary.':'No crops passed these settings.');
+  }catch(error){
+    status(error.message,true);
+    showDetailMessage('Could not update the boundaries. Select a crop or try again.');
+  }finally{
+    recropping=false;
+    $('run').disabled=false;
+    syncDetectorControls();
+  }
+  if(next)selectCrop(next.index);
+}
+for(const id of ['pixelThreshold','boxExpansion']){
+  $(id).addEventListener('input',refreshSliderLabels);
+  $(id).addEventListener('change',recrop);
+}
 function renderBoxes(job){$('count').textContent=`${job.crops.length} regions · ${job.width} × ${job.height}`;const svg=$('overlay');svg.setAttribute('viewBox',`0 0 ${job.width} ${job.height}`);svg.replaceChildren();$('cropList').replaceChildren();$('cropList').hidden=!job.crops.length;for(const row of job.crops){const polygon=document.createElementNS('http://www.w3.org/2000/svg','polygon');polygon.setAttribute('points',row.raw_polygon.map(p=>p.join(',')).join(' '));polygon.dataset.index=row.index;if(row.inspection_flags?.length){polygon.classList.add('flagged');polygon.dataset.flagged='true';}polygon.setAttribute('tabindex','0');polygon.setAttribute('role','button');polygon.setAttribute('aria-label',`Inspect crop ${row.index+1}`);polygon.addEventListener('click',()=>selectCrop(row.index));polygon.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectCrop(row.index);}});svg.append(polygon);const label=document.createElementNS(svg.namespaceURI,'text');label.setAttribute('x',Math.min(...row.raw_polygon.map(p=>p[0])));label.setAttribute('y',Math.min(...row.raw_polygon.map(p=>p[1]))+17);label.textContent=row.index+1;svg.append(label);const button=document.createElement('button');button.type='button';button.dataset.index=row.index;button.textContent=`${row.inspection_flags?.length?'⚑ ':''}${row.index+1} · ${row.is_vertical?'V':'H'}`;if(row.inspection_flags?.length)button.dataset.flagged='true';button.onclick=()=>selectCrop(row.index);$('cropList').append(button);}const audit=job.audit||{};applyFlagVisibility();$('audit').textContent=`Flagged review regions: ${audit.inspection_flagged_count||0} (${audit.inspection_long_thin_count||0} long/thin; ${audit.inspection_low_score_count||0} low score, categories may overlap). Other crop filters: border ${audit.skipped_border_touch||0} · ultra-thin ${audit.skipped_ultra_thin_long||0} · blur/contrast ${audit.skipped_blur_or_low_contrast||0} · low score ${audit.skipped_low_score||0}. Page rotation is manual; EXIF is applied automatically.`;}
-async function selectCrop(index){const version=++selectionVersion;const job=currentJob;currentIndex=index;currentData.selected=index;document.querySelectorAll('[data-index]').forEach(el=>{el.classList.toggle(el.tagName==='polygon'?'selected':'active',Number(el.dataset.index)===index);});$('detail').hidden=true;$('detailEmpty').hidden=false;$('detailEmpty').textContent=`Computing crop ${index+1}: greedy, CharLM and per-frame scores…`;$('agreement').textContent='';try{const result=await api(`/api/jobs/${job}/detail/${index}`);if(version!==selectionVersion||job!==currentJob)return;const crop=currentData.crops[index];const warnings=(crop.inspection_flags||[]).map(flag=>flag==='ultra_thin_long'?'Long/thin region: retained for inspection; standard training filter would reject its aspect ratio.':flag==='low_score'?'Detector score below 0.80: retained for inspection; treat the prediction cautiously.':flag);$('cropWarnings').hidden=!warnings.length;$('cropWarnings').textContent=warnings.join(' ');currentData.result=result;windowIndex=0;$('detailTitle').textContent=`Crop ${index+1} · ${crop.is_vertical?'vertical':'horizontal'}`;$('crop').src=`/api/jobs/${job}/crop/${index}`;$('strip').src=`/api/jobs/${job}/strip/${index}`;$('greedy').textContent=result.greedy||'∅ (empty)';$('lm').textContent=result.charlm||'∅ (empty)';$('agreement').textContent=result.greedy===result.charlm?'Predictions agree':'Predictions differ';$('route').textContent=`Decoder route: ${result.route_used}`;$('cropMeta').textContent=`Detector score ${crop.confidence.toFixed(3)} · ${crop.rectify_method} · H64 width ${result.width}px · ${result.total_owned_frames} owned frames · ${result.windows.length} window(s)`;$('download').href=`/api/jobs/${job}/logits/${index}`;$('windows').replaceChildren();result.windows.forEach((window,i)=>{const b=document.createElement('button');b.type='button';b.textContent=`Window ${i+1}: ${window.left}–${window.right}px`;b.onclick=()=>{windowIndex=i;renderFrames();};$('windows').append(b);});$('detailEmpty').hidden=true;$('detail').hidden=false;renderFrames();}catch(error){if(version===selectionVersion){$('detailEmpty').textContent=error.message;status(error.message,true);}}}
+async function selectCrop(index){if(recropping||!currentJob)return;const version=++selectionVersion;const job=currentJob;currentIndex=index;currentData.selected=index;document.querySelectorAll('[data-index]').forEach(el=>{el.classList.toggle(el.tagName==='polygon'?'selected':'active',Number(el.dataset.index)===index);});$('detail').hidden=true;$('detailEmpty').hidden=false;$('detailEmpty').textContent=`Computing crop ${index+1}: greedy, CharLM and per-frame scores…`;$('agreement').textContent='';try{const result=await api(`/api/jobs/${job}/detail/${index}`);if(version!==selectionVersion||job!==currentJob)return;const crop=currentData.crops[index];const warnings=(crop.inspection_flags||[]).map(flag=>flag==='ultra_thin_long'?'Long/thin region: retained for inspection; standard training filter would reject its aspect ratio.':flag==='low_score'?'Detector score below 0.80: retained for inspection; treat the prediction cautiously.':flag);$('cropWarnings').hidden=!warnings.length;$('cropWarnings').textContent=warnings.join(' ');currentData.result=result;windowIndex=0;$('detailTitle').textContent=`Crop ${index+1} · ${crop.is_vertical?'vertical':'horizontal'}`;$('crop').src=`/api/jobs/${job}/crop/${index}`;$('strip').src=`/api/jobs/${job}/strip/${index}`;$('greedy').textContent=result.greedy||'∅ (empty)';$('lm').textContent=result.charlm||'∅ (empty)';$('agreement').textContent=result.greedy===result.charlm?'Predictions agree':'Predictions differ';$('route').textContent=`Decoder route: ${result.route_used}`;$('cropMeta').textContent=`Detector score ${crop.confidence.toFixed(3)} · ${crop.rectify_method} · H64 width ${result.width}px · ${result.total_owned_frames} owned frames · ${result.windows.length} window(s)`;$('download').href=`/api/jobs/${job}/logits/${index}`;$('windows').replaceChildren();result.windows.forEach((window,i)=>{const b=document.createElement('button');b.type='button';b.textContent=`Window ${i+1}: ${window.left}–${window.right}px`;b.onclick=()=>{windowIndex=i;renderFrames();};$('windows').append(b);});$('detailEmpty').hidden=true;$('detail').hidden=false;renderFrames();}catch(error){if(version===selectionVersion){$('detailEmpty').textContent=error.message;status(error.message,true);}}}
 function renderFrames(){const result=currentData.result,window=result.windows[windowIndex],rows=scoreMode==='raw'?window.raw_top5:window.canonical_top5;$('marker').style.display='none';[...$('windows').children].forEach((b,i)=>b.classList.toggle('active',i===windowIndex));$('raw').classList.toggle('active',scoreMode==='raw');$('canonical').classList.toggle('active',scoreMode==='canonical');$('scoreHelp').textContent=scoreMode==='raw'?'Each candidate shows raw model logit (z) and its full-vocabulary softmax probability. Blank is included.':'Parenthesis aliases are probability-pooled before decoding. Candidates show pooled score (z) and probability; these are not raw network logits.';$('path').textContent=rows.map(row=>token(row[0].token)).join(' ');const body=$('frames');body.replaceChildren();rows.forEach((row,t)=>{const tr=document.createElement('tr');tr.className='frame'+(t<window.owned_start||t>=window.owned_end?' unowned':'');const pos=document.createElement('td');const x=window.left+t*4;pos.textContent=`${t} / ${x}px`;tr.append(pos);for(const candidate of row){const td=document.createElement('td'),text=document.createElement('span'),score=document.createElement('span');text.className='token'+(candidate.id===0?' blank':'');text.textContent=token(candidate.token);score.className='score';score.textContent=`z ${candidate.logit.toFixed(2)} · ${(candidate.probability*100).toFixed(2)}%`;td.append(text,score);tr.append(td);}const highlight=()=>{$('marker').style.left=x+'px';$('marker').style.display='block';};tr.onmouseenter=highlight;tr.onclick=()=>{body.querySelectorAll('.chosen').forEach(el=>el.classList.remove('chosen'));tr.classList.add('chosen');highlight();$('marker').scrollIntoView({block:'nearest',inline:'center'});};body.append(tr);});}
 function applyFlagVisibility(){document.querySelectorAll('[data-flagged]').forEach(el=>el.classList.toggle('filtered',!$('showFlagged').checked));document.querySelectorAll('#overlay text').forEach(el=>{const row=currentData?.crops[Number(el.textContent)-1];el.style.display=row?.inspection_flags?.length&&!$('showFlagged').checked?'none':'';});}
 $('showFlagged').onchange=applyFlagVisibility;

@@ -17,6 +17,12 @@ Click a polygon or its numbered crop button. The detail panel displays:
 - Separate windows for long lines, with non-owned overlap frames faded.
 - Downloadable `.npz` containing each raw `[T, classes]` logit matrix, stitched canonical log-probabilities, vocabulary (blank at index 0), source window ranges and owned frame slices.
 
+### PP-OCRv6 heatmap and crop controls
+
+**Show heatmap** overlays the raw DBNet text probabilities on the rotated source photo. Color uses the same 0–1 scale for every upload. **Pixel confidence cutoff** controls which pixels seed DBNet contours. Raise it to include fewer pixels. **Box expansion** controls how far the detector expands those contours. Lower it for tighter margins.
+
+When you release either slider, the inspector replays postprocessing from the saved probability map and rebuilds the crops. It automatically reruns greedy, CharLM and CTC logits for the best-overlapping version of the selected box. A removed box requires a new selection. Other crops remain available on click. Each adjustment saves its own crop revision. Box score, multiline splitting and the remaining geometry filters still apply, so tighter regions can disappear.
+
 ### Flagged proposals (inspection only)
 
 The inspector now passes `--inspection-mode` to the crop worker. Long/thin proposals (`short <24px` and `long/short >9.5`) and proposals below the usual 0.80 acceptance score are retained, marked `inspection_only`, and carry `inspection_flags`. They appear as dashed amber polygons and numbered flag buttons. **Show flagged** toggles their visibility. Selecting one still runs greedy/CharLM inspection and shows why the standard filter would reject it. Existing detector postprocessing still controls which proposals exist; this does not recover regions the detector never proposed.

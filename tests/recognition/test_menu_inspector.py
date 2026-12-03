@@ -12,7 +12,7 @@ import torch
 from PIL import Image
 
 from src.recognition.menu_inspector import (
-    Recognizer, decode_upload, make_handler, model_assets, owned_frame_slices, top5_frames, sha,
+    Inspector, Recognizer, decode_upload, make_handler, model_assets, owned_frame_slices, top5_frames, sha,
 )
 from src.recognition.char_lm_beam import DecodeConfig
 from src.recognition.long_line_inference import window_ranges
@@ -127,3 +127,77 @@ def test_http_upload_poll_detail_and_unknown_path(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_threshold_variant_reuses_source_map_and_recomputes_crop_logits(tmp_path, monkeypatch):
+    import src.recognition.menu_inspector as inspector
+
+    calls = []
+
+    class StubRecognizer:
+        metadata = {}
+
+        def inspect(self, path, orientation, export):
+            calls.append(path)
+            export.write_bytes(b'ctc')
+            return {'greedy': str(len(calls)), 'charlm': '食'}
+
+    def worker(command, **kwargs):
+        out = Path(command[command.index('--out-root') + 1])
+        out.mkdir()
+        cache = Path(command[command.index('--inspection-dbnet-cache') + 1])
+        if '--inspection-settings' in command:
+            assert (cache / 'heatmap.png').is_file()
+            threshold, expansion = map(float, command[-2:])
+        else:
+            cache.mkdir()
+            (cache / 'heatmap.png').write_bytes(png())
+            threshold, expansion = .2, 1.4
+        (out / 'strip.png').write_bytes(png(64, 64))
+        (out / 'crops_manifest.jsonl').write_text(json.dumps({
+            'ctc_crop': 'strip.png', 'display_crop': 'strip.png', 'orientation_flag': 0,
+        }), encoding='utf-8')
+        (out / 'ppv6_crop_audit.json').write_text(json.dumps({
+            'runtime_config': {'post_op': {'thresh': threshold, 'unclip_ratio': expansion, 'box_thresh': .45}},
+        }), encoding='utf-8')
+        return type('Result', (), {'returncode': 0})()
+
+    monkeypatch.setattr(inspector.subprocess, 'run', worker)
+    app = Inspector(StubRecognizer(), tmp_path, Path('paddle'))
+    # Use the actual handler and deterministic completion of the queued work.
+    monkeypatch.setattr(app.worker, 'submit', lambda fn, *args: fn(*args))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(app))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_port}/api/jobs'
+    try:
+        with urlopen(Request(base, data=png(), headers={'Content-Type': 'image/png'})) as response:
+            original = f"{base}/{json.load(response)['id']}"
+        with urlopen(original + '/detail/0') as response:
+            assert json.load(response)['greedy'] == '1'
+        with urlopen(original + '/heatmap') as response:
+            heatmap = response.read()
+            assert response.headers.get_content_type() == 'image/png'
+
+        settings = '/recrop?threshold=0.35&expansion=0'
+        with pytest.raises(HTTPError) as caught:
+            urlopen(Request(original + settings, method='POST'))
+        assert caught.value.code == 400
+        with urlopen(Request(original + settings, method='POST',
+                             headers={'Content-Type': 'application/json'})) as response:
+            variant = f"{base}/{json.load(response)['id']}"
+        assert variant != original
+        with urlopen(variant) as response:
+            assert json.load(response)['dbnet'] == {'threshold': .35, 'expansion': 0, 'box_score_cutoff': .45}
+        with urlopen(variant + '/detail/0') as response:
+            assert json.load(response)['greedy'] == '2'
+        with urlopen(variant + '/heatmap') as response:
+            assert response.read() == heatmap
+        assert calls[0] != calls[1]
+        with urlopen(original + '/detail/0') as response:
+            assert json.load(response)['greedy'] == '1'
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        app.worker.shutdown()

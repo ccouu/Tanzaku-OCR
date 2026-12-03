@@ -163,6 +163,8 @@ def build_ppv6_magazine_crops_and_canvases(
     only_replacements: bool = False,
     crop_id_tag: str = "ppv6",
     inspection_mode: bool = False,
+    inspection_dbnet_cache: Path | None = None,
+    inspection_settings: tuple[float, float] | None = None,
 ) -> dict[str, Any]:
     out_root = Path(out_root).resolve()
     disp_dir = out_root / "crops_display"
@@ -173,6 +175,10 @@ def build_ppv6_magazine_crops_and_canvases(
     pages = [json.loads(l) for l in pages_manifest.read_text(encoding="utf-8").splitlines() if l.strip()]
     if only_replacements:
         pages = [r for r in pages if r.get("is_replacement")]
+    if inspection_dbnet_cache is not None and (not inspection_mode or len(pages) != 1):
+        raise ValueError("DBNet previews require a single page in inspection mode.")
+    if inspection_settings is not None and inspection_dbnet_cache is None:
+        raise ValueError("DBNet settings require a saved inspection probability map.")
 
     # Selected profile: ppocrv6_small_poly960_v1 + anisotropic cross-axis multiline splitting
     adapter = PaddleOCRDetAdapter(
@@ -182,8 +188,9 @@ def build_ppv6_magazine_crops_and_canvases(
         device=device,
         anisotropic_multiline_split=True,
     )
-    adapter._ensure_loaded()
-    runtime_cfg = adapter.inspect_runtime_config()
+    if inspection_settings is None:
+        adapter._ensure_loaded()
+        runtime_cfg = adapter.inspect_runtime_config()
 
     crops: list[dict[str, Any]] = []
     skipped_low_score = 0
@@ -200,7 +207,16 @@ def build_ppv6_magazine_crops_and_canvases(
         pid = rec["page_id"]
         img_abs = ROOT / rec["upright_png_rel"]
         t0 = time.perf_counter()
-        pred = adapter.predict_page(str(img_abs))
+        if inspection_settings is None:
+            pred = adapter.predict_page(str(img_abs))
+            if inspection_dbnet_cache is not None:
+                from src.detection.dbnet_inspection import save_dbnet_snapshot
+                save_dbnet_snapshot(inspection_dbnet_cache, adapter, runtime_cfg, rec["upright_sha256"])
+        else:
+            from src.detection.dbnet_inspection import replay_dbnet_snapshot
+            pred, runtime_cfg = replay_dbnet_snapshot(
+                inspection_dbnet_cache, adapter, rec["upright_sha256"], *inspection_settings,
+            )
         lats_ms.append((time.perf_counter() - t0) * 1000.0)
         anisotropic_splits_total += int(pred.get("anisotropic_splits", 0))
 
@@ -341,6 +357,7 @@ def build_ppv6_magazine_crops_and_canvases(
     audit = {
         "detector_profile": "ppocrv6_small_poly960_v1",
         "runtime_config": runtime_cfg,
+        **({"replayed_dbnet_map": inspection_settings is not None} if inspection_dbnet_cache else {}),
         "pages_processed": len(pages),
         "mean_det_latency_ms": round(float(np.mean(lats_ms)), 2) if lats_ms else 0.0,
         "raw_detections_total": raw_det_total,
@@ -378,6 +395,8 @@ if __name__ == "__main__":
     p.add_argument("--crop-id-tag", default="ppv6")
     p.add_argument("--inspection-mode", action="store_true",
                    help="Keep long/thin and low-score proposals as flagged inspection-only crops; not a training policy")
+    p.add_argument("--inspection-dbnet-cache", type=Path)
+    p.add_argument("--inspection-settings", nargs=2, type=float, metavar=("PIXEL_THRESHOLD", "BOX_EXPANSION"))
     args = p.parse_args()
     res = build_ppv6_magazine_crops_and_canvases(
         pages_manifest=args.pages_manifest,
@@ -388,5 +407,7 @@ if __name__ == "__main__":
         only_replacements=args.only_replacements,
         crop_id_tag=args.crop_id_tag,
         inspection_mode=args.inspection_mode,
+        inspection_dbnet_cache=args.inspection_dbnet_cache,
+        inspection_settings=tuple(args.inspection_settings) if args.inspection_settings is not None else None,
     )
     print(json.dumps({k: v for k, v in res.items() if k != "runtime_config"}, indent=2, ensure_ascii=False))
