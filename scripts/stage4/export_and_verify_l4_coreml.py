@@ -146,13 +146,16 @@ def verify_traced_parity(
     }
 
 
-def export_coreml_fp32(
+def export_coreml(
     traced_feat: torch.jit.ScriptModule,
     traced_head: torch.jit.ScriptModule,
     out_fp32_dir: Path,
+    *,
+    precision: str = "fp32",
 ) -> tuple[Path, Path]:
     import coremltools as ct  # type: ignore
 
+    ct_prec = ct.precision.FLOAT16 if precision == "fp16" else ct.precision.FLOAT32
     out_fp32_dir.mkdir(parents=True, exist_ok=True)
     feat_path = out_fp32_dir / "RecognizerFeatureExtractor_fp32.mlpackage"
     head_path = out_fp32_dir / "RecognizerRecurrentHead_fp32.mlpackage"
@@ -169,7 +172,7 @@ def export_coreml_fp32(
         ],
         outputs=[ct.TensorType(name="temporal_features", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
-        compute_precision=ct.precision.FLOAT32,
+        compute_precision=ct_prec,
         convert_to="mlprogram",
     )
     ml_feat.save(str(feat_path))
@@ -185,11 +188,14 @@ def export_coreml_fp32(
         ],
         outputs=[ct.TensorType(name="logits", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
-        compute_precision=ct.precision.FLOAT32,
+        compute_precision=ct_prec,
         convert_to="mlprogram",
     )
     ml_head.save(str(head_path))
     return feat_path, head_path
+
+
+export_coreml_fp32 = export_coreml
 
 
 def verify_coreml_predict_parity(
@@ -278,6 +284,7 @@ def main() -> int:
     ap.add_argument("--arm", default="ema")
     ap.add_argument("--expected-sha256", default="")
     ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--precision", choices=("fp32", "fp16"), default="fp32")
     ap.add_argument("--trace-only", action="store_true")
     args = ap.parse_args()
 
@@ -319,19 +326,23 @@ def main() -> int:
         print(f"[PASS] Trace-only verification complete -> {out_json}")
         return 0
 
-    feat_path, head_path = export_coreml_fp32(traced_feat, traced_head, args.out_dir / "fp32")
-    print(f"[EXPORT] Saved {feat_path.name} and {head_path.name}")
+    feat_path, head_path = export_coreml(
+        traced_feat, traced_head, args.out_dir / "fp32", precision=args.precision
+    )
+    print(f"[EXPORT] Saved {feat_path.name} and {head_path.name} (compute_precision={args.precision})")
 
-    coreml_rep = verify_coreml_predict_parity(model, feat_path, head_path, i2c)
+    parity_atol = 0.25 if args.precision == "fp16" else 1e-2
+    coreml_rep = verify_coreml_predict_parity(model, feat_path, head_path, i2c, atol=parity_atol)
+    report["compute_precision"] = args.precision
     report["coreml_fp32_parity"] = coreml_rep
     out_json = args.out_dir / "l4_v8_coreml_parity_fp32.json"
     out_json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(
-        f"[COREML] passed={coreml_rep['passed']} cases={coreml_rep['cases']} "
+        f"[COREML {args.precision.upper()}] passed={coreml_rep['passed']} cases={coreml_rep['cases']} "
         f"worst_abs={coreml_rep['worst_abs_diff']:.3e} mismatches={coreml_rep['greedy_mismatches']} -> {out_json}"
     )
     if not coreml_rep["passed"]:
-        raise RuntimeError(f"Mac Core ML .predict() parity failed: {coreml_rep}")
+        raise RuntimeError(f"Mac Core ML .predict() parity failed ({args.precision}): {coreml_rep}")
     return 0
 
 

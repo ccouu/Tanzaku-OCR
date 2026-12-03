@@ -129,11 +129,21 @@ jobs:
             ${{ runner.temp }}/unsigned_smoke_out/*.ipa
             ${{ runner.temp }}/unsigned_smoke_out/SHA256SUMS.txt
 
-  functional_unsigned_ipa:
-    # Owner-approved: draft release assets require push-level visibility.
-    # This job does not publish releases or modify repository content.
+  fetch_assets:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mode == 'functional_unsigned_ipa' }}
     permissions:
       contents: write
+    uses: ./.github/workflows/stage4_fetch_release_assets.yml
+    with:
+      first_url: ${{ inputs.mlpackages_bundle_url }}
+      first_sha: ${{ inputs.mlpackages_bundle_sha256 }}
+      second_url: ${{ inputs.reference_validation_bundle_url }}
+      second_sha: ${{ inputs.reference_validation_bundle_sha256 }}
+
+  functional_unsigned_ipa:
+    needs: fetch_assets
+    permissions:
+      contents: read
     name: Mac Core ML .predict() Parity + Functional Unsigned IPA (For Windows Signing)
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mode == 'functional_unsigned_ipa' }}
     runs-on: macos-15
@@ -184,46 +194,18 @@ jobs:
           pip install --upgrade pip
           pip install -r scripts/stage4/export_requirements_macos_linux.txt
 
-      - name: Download & SHA-256 verify Colab .mlpackage bundle + reference validation bundle
-        env:
-          MLPKG_URL: ${{ inputs.mlpackages_bundle_url }}
-          MLPKG_SHA: ${{ inputs.mlpackages_bundle_sha256 }}
-          REF_URL: ${{ inputs.reference_validation_bundle_url }}
-          REF_SHA: ${{ inputs.reference_validation_bundle_sha256 }}
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release-downloads
+          path: ${{ runner.temp }}/release-downloads
+      - name: Stage manifest-pinned data files
         run: |
           set -euo pipefail
-          # Draft release assets are authenticated only on this repository's API.
-          # Never send the job token to arbitrary user-supplied URLs.
-          download_bundle() {
-            case "$1" in
-              https://api.github.com/repos/ccouu/Tanzaku-OCR/releases/assets/*)
-                curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$1" -o "$2" ;;
-              https://*) curl -fsSL "$1" -o "$2" ;;
-              *) echo "Only HTTPS bundle URLs are supported" >&2; return 1 ;;
-            esac
-          }
-          mkdir -p outputs/stage4/coreml_export_l2v09_ppv6_20261128/mlpackages
-
-          download_bundle "$MLPKG_URL" "$RUNNER_TEMP/coreml_mlpackages_bundle.tar.gz"
-          ACTUAL_MLPKG_SHA="$(shasum -a 256 "$RUNNER_TEMP/coreml_mlpackages_bundle.tar.gz" | awk '{print $1}')"
-          if [ "$ACTUAL_MLPKG_SHA" != "$MLPKG_SHA" ]; then
-            echo "mlpackages SHA-256 mismatch: expected $MLPKG_SHA, got $ACTUAL_MLPKG_SHA" >&2
-            exit 1
-          fi
-          tar -xzf "$RUNNER_TEMP/coreml_mlpackages_bundle.tar.gz" \
-            -C outputs/stage4/coreml_export_l2v09_ppv6_20261128/mlpackages
-
-          download_bundle "$REF_URL" "$RUNNER_TEMP/stage4_reference_validation_bundle.tar.gz"
-          ACTUAL_REF_SHA="$(shasum -a 256 "$RUNNER_TEMP/stage4_reference_validation_bundle.tar.gz" | awk '{print $1}')"
-          if [ "$ACTUAL_REF_SHA" != "$REF_SHA" ]; then
-            echo "reference validation bundle SHA-256 mismatch: expected $REF_SHA, got $ACTUAL_REF_SHA" >&2
-            exit 1
-          fi
-          tar -xzf "$RUNNER_TEMP/stage4_reference_validation_bundle.tar.gz" -C .
-
+          python3 -m src.stage4.release_assets mlpackages "$RUNNER_TEMP/release-downloads/first.tar.gz" outputs/stage4/coreml_export_l2v09_ppv6_20261128/mlpackages
+          python3 -m src.stage4.release_assets reference "$RUNNER_TEMP/release-downloads/second.tar.gz" .
           source "$RUNNER_TEMP/coreml_val_venv/bin/activate"
           python3 -c "from src.stage4.stage4_v2_export import verify_pinned_stage4_v2_bundle; b = verify_pinned_stage4_v2_bundle(strict=True); assert b['all_verified']; print('[PASS] All 8 pinned Stage 4 v2 assets SHA-256 verified!')"
+
 
       - name: MANDATORY Mac Core ML .predict() Runtime Parity Gate (shipped FP32 L2_v09 + PP-OCRv6)
         run: |

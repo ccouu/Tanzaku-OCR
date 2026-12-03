@@ -124,7 +124,7 @@ def main() -> int:
     tmp = review_root / "server.json.tmp"
     tmp.write_text(json.dumps(server_info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, review_root / "server.json")
-    print(f"[MENU_REVIEW:{args.provider}] SERVING {url} pid={os.getpid()} review_root={review_root}", flush=True)
+    print(f"[MENU_REVIEW:{args.provider}] SERVING {server.launch_url} pid={os.getpid()} review_root={review_root}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

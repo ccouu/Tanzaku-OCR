@@ -102,7 +102,7 @@ def _predict_fp32_canonical_greedy(
         fitted, meta = bucket_image(sub, max_width=512)
         if input_norm_mode == "per_crop_std":
             import numpy as np
-            from src.recognition.trainer_v2 import normalize_crop_tensor
+            from src.recognition.preprocessing import normalize_crop_tensor
             arr = np.asarray(fitted.convert("RGB"), dtype=np.float32) / 255.0
             vw = None
             if input_norm_valid_only:

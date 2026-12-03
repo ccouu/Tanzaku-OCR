@@ -84,9 +84,10 @@ def _make_fixture_collections(tmp_path: Path) -> tuple[Path, list[dict]]:
     return tmp_path / "review", cols
 
 
-def _http_req(url: str, *, method: str = "GET", body: dict | None = None) -> tuple[int, bytes]:
+def _http_req(url: str, *, method: str = "GET", body: dict | None = None, token: str = "") -> tuple[int, bytes]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers["X-Review-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
@@ -148,10 +149,12 @@ def test_http_server_persistence_concurrency_import_and_security(tmp_path: Path)
         assert _http_req(f"{base}/api/photo/{sha_train}")[0] == 200
         assert _http_req(f"{base}/api/thumb/{sha_train}")[0] == 200
 
+        assert _http_req(f"{base}/api/decision", method="POST", body={})[0] == 403
+
         # 4. Concurrent updates do not lose choices
         def _post_dec(args):
             sha, dec, note = args
-            return _http_req(f"{base}/api/decision", method="POST", body={"photo_sha256": sha, "decision": dec, "note": note})
+            return _http_req(f"{base}/api/decision", method="POST", token=srv.write_token, body={"photo_sha256": sha, "decision": dec, "note": note})
 
         with ThreadPoolExecutor(max_workers=3) as ex:
             res = list(ex.map(_post_dec, [
@@ -162,7 +165,7 @@ def test_http_server_persistence_concurrency_import_and_security(tmp_path: Path)
         assert all(code == 200 for code, _ in res)
 
         # 5. Clear save error on invalid decision (400, not fake success)
-        bad_code, bad_body = _http_req(f"{base}/api/decision", method="POST", body={"photo_sha256": sha_train, "decision": "invalid_choice"})
+        bad_code, bad_body = _http_req(f"{base}/api/decision", method="POST", token=srv.write_token, body={"photo_sha256": sha_train, "decision": "invalid_choice"})
         assert bad_code == 400 and json.loads(bad_body)["ok"] is False
 
         # 6. Heldout val kept NEVER becomes effective_next_train_photos!
@@ -185,7 +188,7 @@ def test_http_server_persistence_concurrency_import_and_security(tmp_path: Path)
 
         bad_imp = dict(exp_obj)
         bad_imp["decisions"] = {"nonexistent_sha": {"decision": "keep"}}
-        imp_code, _ = _http_req(f"{base}/api/import", method="POST", body=bad_imp)
+        imp_code, _ = _http_req(f"{base}/api/import", method="POST", token=srv.write_token, body=bad_imp)
         assert imp_code == 400
     finally:
         srv.shutdown()

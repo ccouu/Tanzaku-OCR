@@ -68,3 +68,22 @@ def predict_long(model,image,cfg,mapping,device,precision='fp16',mode='wide768',
     tokens=owned_tokens(paths,ranges) if mode=='overlap512' else [c for c,_,_ in ctc_tokens(paths[0])]
     reverse={v:k for k,v in mapping.items()}
     return ''.join(reverse[c] for c in tokens)
+
+
+def owned_frame_slices(ranges, lengths):
+    """Same midpoint frame ownership as the lineage CharLM overlap512 evaluator."""
+    seams = [(a[1] + b[0]) / 2 for a, b in zip(ranges, ranges[1:])]
+    result = []
+    for i, ((left, _), length) in enumerate(zip(ranges, lengths)):
+        start = 0 if i == 0 else max(0, min(length, round((seams[i - 1] - left) / 4)))
+        end = length if i == len(ranges) - 1 else max(start, min(length, round((seams[i] - left) / 4)))
+        result.append((start, end))
+    return result
+
+
+def stitch_window_logps(windows, ranges):
+    """Join canonical log probabilities at owned frame midpoints."""
+    if not windows or len(windows) != len(ranges):
+        raise ValueError("Expected one probability tensor per window")
+    slices = owned_frame_slices(ranges, [len(window) for window in windows])
+    return torch.cat([window[start:end] for window, (start, end) in zip(windows, slices)])

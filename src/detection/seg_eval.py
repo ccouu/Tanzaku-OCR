@@ -34,6 +34,7 @@ from ultralytics import YOLO
 
 from src.detection.line_crops import rectify as obb_rectify
 from src.detection.seg_polygons import rectify_curved_line_strip, smooth_line_polygon
+from src.recognition.checkpointing import load_checkpoint
 from src.recognition.long_line_inference import native_strip
 
 
@@ -199,7 +200,7 @@ def _match_prf1(
 def _load_frozen_step1000(ckpt_path: Path, device: torch.device) -> tuple[Any, dict[str, int], dict[str, Any]]:
     from src.recognition.model import ARCH_SPECS, MenuRecognizer
 
-    saved = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    saved = load_checkpoint(ckpt_path)
     vocab = saved.get("vocab")
     if vocab is None:
         vocab_path = ckpt_path.parents[2] / "payload" / "target_vocab_active.json"
@@ -228,7 +229,8 @@ def _greedy_ocr_strip(
     device: torch.device,
     orientation: int = 0,
 ) -> str:
-    from src.recognition.long_line_inference import predict_long
+    from src.recognition.checkpointing import load_checkpoint
+from src.recognition.long_line_inference import predict_long
 
     return predict_long(
         model,

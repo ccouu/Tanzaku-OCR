@@ -28,13 +28,13 @@ from src.recognition.canonical_ctc import fold_parenthesis_logits
 from src.recognition.char_lm_beam import DecodeConfig, ImmutableCharNGramLM, decode_with_config
 from src.recognition.checkpointing import resolve_checkpoint_state
 from src.recognition.label_normalization import normalize_digits, normalize_parentheses
-from src.recognition.long_line_inference import bucket_image, window_ranges
+from src.recognition.long_line_inference import bucket_image, window_ranges, owned_frame_slices, stitch_window_logps
 from src.recognition.model import ARCH_SPECS, MenuRecognizer
-from src.recognition.trainer_v2 import normalize_crop_tensor
+from src.recognition.preprocessing import normalize_crop_tensor
 
 ROOT = Path(__file__).resolve().parents[2]
 UI = Path(__file__).with_name('menu_inspector.html')
-DEFAULT_LM = ROOT / 'outputs/recognition/experiments/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz'
+from src.recognition.recognition_assets import CHARLM_V3 as DEFAULT_LM
 MAX_BYTES = 32 * 1024 * 1024
 MAX_PIXELS = 25_000_000
 
@@ -57,16 +57,6 @@ def model_assets(model_dir):
             raise ValueError(f'Pinned asset checksum mismatch: {path}')
     return manifest, checkpoint, vocab_path
 
-
-def owned_frame_slices(ranges, lengths):
-    """Same midpoint frame ownership as the lineage CharLM overlap512 evaluator."""
-    seams = [(a[1] + b[0]) / 2 for a, b in zip(ranges, ranges[1:])]
-    result = []
-    for i, ((left, _), length) in enumerate(zip(ranges, lengths)):
-        start = 0 if i == 0 else max(0, min(length, round((seams[i - 1] - left) / 4)))
-        end = length if i == len(ranges) - 1 else max(start, min(length, round((seams[i] - left) / 4)))
-        result.append((start, end))
-    return result
 
 
 def top5_frames(logits, i2c):
@@ -105,7 +95,8 @@ class Recognizer:
         self.model = MenuRecognizer(classes=len(self.c2i) + 1, pretrained=False,
             orientation=True, temporal_norm='batch', use_bilstm=True,
             **{'temporal': True, **ARCH_SPECS[manifest['arch']]}).to(self.device).eval()
-        state, _, _, _ = resolve_checkpoint_state(checkpoint, arm_key=manifest['arm'])
+        state, _, _, _ = resolve_checkpoint_state(checkpoint, arm_key=manifest['arm'],
+                                                 expected_sha256=manifest['checkpoint_sha256'])
         self.model.load_state_dict(state, strict=True)
         self.lm = ImmutableCharNGramLM.load_gz(lm_path)
         self.config = DecodeConfig(mode='beam4g_dn', alpha_lm=0.30, beam_width=5,
@@ -145,7 +136,7 @@ class Recognizer:
                     'frames': length, 'raw_top5': top5_frames(raw, self.i2c),
                     'canonical_top5': top5_frames(pooled, self.i2c)})
             slices = owned_frame_slices(ranges, [len(lp) for lp in logps])
-            stitched = torch.cat([lp[a:b] for lp, (a, b) in zip(logps, slices)])
+            stitched = stitch_window_logps(logps, ranges)
             decoded = decode_with_config(stitched, self.i2c, self.config, lm=self.lm)
         for window, (a, b) in zip(windows, slices):
             window['owned_start'], window['owned_end'] = a, b
@@ -161,8 +152,9 @@ class Recognizer:
 
 
 class Inspector:
-    def __init__(self, recognizer, out_dir, paddle_python, paddle_device='gpu:0'):
+    def __init__(self, recognizer, out_dir, paddle_python, paddle_device='gpu:0', storage_budget=4 * 1024**3):
         self.recognizer = recognizer
+        self.storage_budget = storage_budget
         self.out_dir = out_dir.resolve()
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.paddle_python, self.paddle_device = paddle_python, paddle_device
@@ -176,20 +168,28 @@ class Inspector:
         self.lock = threading.RLock()
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ppocr-crop')
 
+    def check_storage_budget(self):
+        used = sum(p.stat().st_size for p in self.out_dir.rglob('*') if p.is_file())
+        if used >= self.storage_budget:
+            raise ValueError('Inspection storage budget reached. Archive completed reviews or select another output directory.')
+
     def submit(self, data, rotation):
-        image = decode_upload(data, rotation)
         with self.lock:
+            done = None
             if len(self.jobs) >= 8:
                 done = next((k for k, v in self.jobs.items() if v['status'] in ('ready', 'error')), None)
                 if done is None:
                     raise ValueError('Upload queue is full. Wait for a job to finish.')
-                del self.jobs[done]
+            self.check_storage_budget()
+            image = decode_upload(data, rotation)
             jid = uuid.uuid4().hex
             directory = self.out_dir / jid
             directory.mkdir()
             image.save(directory / 'source.png')
             job = {'id': jid, 'status': 'queued', 'width': image.width, 'height': image.height,
                    'rotation_cw': rotation, 'directory': directory, 'details': {}, 'crops': []}
+            if done is not None:
+                del self.jobs[done]
             self.jobs[jid] = job
         self.worker.submit(self.crop_job, jid)
         return jid
@@ -237,6 +237,7 @@ class Inspector:
         with self.lock:
             # Per-crop future deduplicates double-clicks without holding a GPU lock over HTTP.
             if index not in job['details']:
+                self.check_storage_budget()
                 from concurrent.futures import Future
                 future = Future()
                 job['details'][index] = future
@@ -257,6 +258,7 @@ class Inspector:
 
 
 def make_handler(app):
+    uploads = threading.BoundedSemaphore(1)
     class Handler(BaseHTTPRequestHandler):
         def send(self, status, data, content_type='application/json; charset=utf-8', attachment=None):
             if not isinstance(data, bytes):
@@ -282,7 +284,13 @@ def make_handler(app):
                 if not 0 < size <= MAX_BYTES:
                     return self.send(413, {'error': 'Image must be smaller than 32 MB.'})
                 rotation = int(parse_qs(parsed.query).get('rotation', ['0'])[0])
-                jid = app.submit(self.rfile.read(size), rotation)
+                if not uploads.acquire(blocking=False):
+                    return self.send(429, {'error': 'Another upload is being processed.'})
+                try:
+                    self.connection.settimeout(15)
+                    jid = app.submit(self.rfile.read(size), rotation)
+                finally:
+                    uploads.release()
                 self.send(202, {'id': jid})
             except Exception as exc:
                 self.send(400, {'error': str(exc)})
@@ -330,6 +338,7 @@ def main():
     parser.add_argument('--char-lm', type=Path, default=DEFAULT_LM)
     parser.add_argument('--paddle-python', type=Path, default=ROOT / '.venv-ppocrv6/Scripts/python.exe')
     parser.add_argument('--paddle-device', default='gpu:0' if torch.cuda.is_available() else 'cpu')
+    parser.add_argument('--storage-budget-mib', type=int, default=4096)
     parser.add_argument('--out-dir', type=Path, default=None)
     args = parser.parse_args()
     if args.out_dir is None:
@@ -338,7 +347,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     app = Inspector(Recognizer(args.model_dir.resolve(), args.char_lm.resolve(), args.device),
-                    args.out_dir, args.paddle_python.resolve(), args.paddle_device)
+                    args.out_dir, args.paddle_python.resolve(), args.paddle_device, args.storage_budget_mib * 1024**2)
     class LocalServer(ThreadingHTTPServer):
         allow_reuse_address = False
 

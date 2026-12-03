@@ -1,0 +1,583 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title id="pageTitle">Menu Selection Review — Keep / Exclude</title>
+<style>
+  :root { --bg:#f8fafc; --card:#ffffff; --border:#cbd5e1; --ink:#0f172a; --muted:#475569; --keep:#15803d; --keep-bg:#dcfce7; --excl:#b91c1c; --excl-bg:#fee2e2; --warn:#b45309; --warn-bg:#fef3c7; --accent:#1d4ed8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:#0f172a; color:#f8fafc; padding:12px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+  header h1 { margin:0; font-size:17px; }
+  .pill { display:inline-block; padding:3px 9px; border-radius:999px; font-size:12px; font-weight:600; }
+  .pill.saved { background:#166534; color:#dcfce7; }
+  .pill.saving { background:#1d4ed8; color:#dbeafe; }
+  .pill.error { background:#991b1b; color:#fee2e2; }
+  .bar { background:var(--card); border-bottom:1px solid var(--border); padding:10px 18px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; font-size:13px; }
+  .bar select, .bar input, .bar button { font-size:13px; padding:5px 8px; border:1px solid var(--border); border-radius:6px; background:#fff; color:var(--ink); }
+  .bar button { cursor:pointer; font-weight:600; }
+  .bar button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .notice { background:var(--warn-bg); border-bottom:1px solid #f59e0b; padding:8px 18px; font-size:12.5px; color:#78350f; }
+  .layout { display:grid; grid-template-columns: 1fr 480px; gap:14px; padding:14px 18px; align-items:start; }
+  @media (max-width: 1120px) { .layout { grid-template-columns: 1fr; } }
+  .grid { display:grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap:10px; }
+  .card { background:var(--card); border:2px solid var(--border); border-radius:8px; padding:7px; cursor:pointer; display:flex; flex-direction:column; gap:4px; font-size:12px; }
+  .card.active { border-color:var(--accent); box-shadow:0 0 0 2px rgba(29,78,216,.2); }
+  .card.dec-keep { background:var(--keep-bg); border-color:var(--keep); }
+  .card.dec-exclude { background:var(--excl-bg); border-color:var(--excl); }
+  .thumb-wrap { height:155px; background:#f1f5f9; border-radius:4px; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+  .thumb-wrap img { max-width:100%; max-height:100%; object-fit:contain; }
+  .badges { display:flex; flex-wrap:wrap; gap:4px; }
+  .b { font-size:10.5px; padding:1px 5px; border-radius:4px; font-weight:600; background:#e2e8f0; color:#334155; }
+  .b.keep { background:#166534; color:#fff; }
+  .b.exclude { background:#991b1b; color:#fff; }
+  .b.heldout { background:#7c3aed; color:#fff; }
+  .b.nonmenu { background:#d97706; color:#fff; }
+  .b.nonq { background:#475569; color:#fff; }
+  .viewer { position:sticky; top:12px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .img-stage { background:#0f172a; border-radius:6px; min-height:360px; max-height:58vh; overflow:auto; display:flex; align-items:center; justify-content:center; }
+  .img-stage img.fit { max-width:100%; max-height:56vh; object-fit:contain; }
+  .img-stage img.zoom { max-width:none; max-height:none; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  .actions button { flex:1; padding:8px 10px; border-radius:6px; border:1px solid var(--border); font-weight:700; cursor:pointer; font-size:13px; }
+  .btn-keep { background:#dcfce7; color:#166534; border-color:#16a34a !important; }
+  .btn-keep.on { background:#15803d; color:#fff; }
+  .btn-excl { background:#fee2e2; color:#991b1b; border-color:#dc2626 !important; }
+  .btn-excl.on { background:#b91c1c; color:#fff; }
+  .btn-unrev { background:#f1f5f9; color:#334155; }
+  .btn-unrev.on { background:#334155; color:#fff; }
+  .meta-box { font-size:12px; color:var(--muted); background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:8px; line-height:1.5; word-break:break-all; }
+  textarea { width:100%; min-height:54px; padding:6px; border:1px solid var(--border); border-radius:6px; font-family:inherit; font-size:12.5px; }
+  .pager { display:flex; gap:8px; align-items:center; justify-content:center; margin-top:12px; font-size:13px; }
+  .pager button { padding:5px 10px; border:1px solid var(--border); border-radius:6px; background:#fff; cursor:pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="headerTitle">Menu Selection Review (Non-Destructive)</h1>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+    <span id="countsText" style="font-size:13px">Loading...</span>
+    <span id="savePill" class="pill saved">Saved</span>
+  </div>
+</header>
+
+<div class="notice" id="modeBanner">
+  <b>Policy:</b> Keep approves the <i>source photo</i> for future preparation (not crop OCR/vocab correctness).
+  Held-out <b>VAL / TEST</b> menus stay in their locked split and <b>never migrate to TRAIN</b>.
+  Unreviewed is NOT human approval. Shortcuts: <b>K</b>=Keep, <b>X</b>=Exclude, <b>U</b>=Unreviewed, <b>&larr;/&rarr;</b>=Prev/Next.
+</div>
+
+<div class="bar">
+  <label>Search <input id="qSearch" placeholder="restaurant / photo / sha / note" style="width:200px"/></label>
+  <label>Pool
+    <select id="fPool">
+      <option value="all">All Pools</option>
+      <option value="accepted" selected>Accepted (600)</option>
+      <option value="non_qualifying">Non-Qualifying</option>
+    </select>
+  </label>
+  <label>Batch
+    <select id="fBatch">
+      <option value="all">All Batches</option>
+      <option value="first300">first300</option>
+      <option value="next300">next300</option>
+      <option value="pilot20">pilot20 (alias)</option>
+    </select>
+  </label>
+  <label>Split
+    <select id="fSplit">
+      <option value="all">All Splits</option>
+      <option value="train">train</option>
+      <option value="val">val (HELDOUT)</option>
+      <option value="test">test (HELDOUT)</option>
+      <option value="unassigned">unassigned</option>
+    </select>
+  </label>
+  <label>VLM
+    <select id="fVlm">
+      <option value="all">All VLM</option>
+      <option value="MENU">MENU</option>
+      <option value="NON_MENU">NON_MENU</option>
+      <option value="SEVERE_DISTORTION">SEVERE_DISTORTION</option>
+      <option value="unscreened">unscreened</option>
+    </select>
+  </label>
+  <label>Decision
+    <select id="fDec">
+      <option value="all">All</option>
+      <option value="unreviewed">Unreviewed</option>
+      <option value="keep">Keep</option>
+      <option value="exclude">Exclude</option>
+    </select>
+  </label>
+  <button id="btnNextUnrev">Next Unreviewed</button>
+</div>
+
+<div class="bar">
+  <label><b>Next-Training Mode:</b>
+    <select id="selMode">
+      <option value="only_marked_keep">Only marked Keep (default)</option>
+      <option value="everything_except_exclude">Everything except Exclude</option>
+    </select>
+  </label>
+  <span id="trainCountInfo" style="font-weight:600;color:#1e3a8a"></span>
+  <span style="flex:1"></span>
+  <button id="btnExpAllJson">Export All JSON</button>
+  <button id="btnExpRevJson">Export Reviewed JSON</button>
+  <button id="btnExpCsv">Export CSV</button>
+  <button id="btnImport">Import JSON</button>
+  <input id="fileImport" type="file" accept=".json" style="display:none"/>
+</div>
+
+<div class="layout">
+  <div>
+    <div id="grid" class="grid"></div>
+    <div class="pager">
+      <button id="btnPrevPage">&larr; Prev Page</button>
+      <span id="pageInfo">Page 1 / 1</span>
+      <button id="btnNextPage">Next Page &rarr;</button>
+    </div>
+  </div>
+  <div class="viewer" id="viewer">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+      <strong id="vTitle">Select a photo</strong>
+      <div style="display:flex;gap:6px">
+        <button id="btnPrevItem">&larr; Prev</button>
+        <button id="btnNextItem">Next &rarr;</button>
+        <button id="btnZoom">Zoom 100%</button>
+        <a id="linkFull" href="#" target="_blank" rel="noopener" style="font-size:12px;align-self:center">Full Original</a>
+      </div>
+    </div>
+    <div class="img-stage"><img id="vImg" class="fit" alt="Selected menu photo"/></div>
+    <div class="actions">
+      <button id="btnKeep" class="btn-keep">Keep (K)</button>
+      <button id="btnExclude" class="btn-excl">Exclude (X)</button>
+      <button id="btnUnrev" class="btn-unrev">Unreviewed (U)</button>
+    </div>
+    <div style="display:flex;gap:8px;align-items:flex-start">
+      <textarea id="vNote" placeholder="Optional reason / note (e.g., blurry, non-menu food photo, good handwritten menu)..."></textarea>
+      <button id="btnSave" class="primary" style="padding:10px 14px;background:#1d4ed8;color:#fff;border:none;border-radius:6px;cursor:pointer;font-weight:700">Save</button>
+    </div>
+    <div id="vWarn" style="display:none;background:#fef3c7;border:1px solid #f59e0b;border-radius:6px;padding:6px 8px;font-size:12px;color:#78350f"></div>
+    <div id="vMeta" class="meta-box"></div>
+  </div>
+</div>
+
+<script>
+/* REVIEW_CAPABILITY */
+(function() {
+  const PAGE_SIZE = 30;
+  let state = { items: [], decisions: {}, summary: {}, selection_mode: "only_marked_keep", revision: 0 };
+  let filtered = [];
+  let page = 1;
+  let selectedSha = null;
+  let zoomed = false;
+
+  const $ = (id) => document.getElementById(id);
+
+  function setPill(kind, text) {
+    const el = $("savePill");
+    el.className = "pill " + kind;
+    el.textContent = text;
+  }
+
+  function getDec(sha) {
+    const d = state.decisions[sha];
+    return d ? (d.decision || "unreviewed") : "unreviewed";
+  }
+
+  function getNote(sha) {
+    const d = state.decisions[sha];
+    return d ? (d.note || "") : "";
+  }
+
+  function persistHash() {
+    const p = new URLSearchParams();
+    p.set("pool", $("fPool").value);
+    p.set("batch", $("fBatch").value);
+    p.set("split", $("fSplit").value);
+    p.set("vlm", $("fVlm").value);
+    p.set("dec", $("fDec").value);
+    if ($("qSearch").value.trim()) p.set("q", $("qSearch").value.trim());
+    p.set("page", String(page));
+    if (selectedSha) p.set("sha", selectedSha);
+    history.replaceState(null, "", "#" + p.toString());
+  }
+
+  function restoreHash() {
+    const h = (location.hash || "").replace(/^#/, "");
+    if (!h) return;
+    const p = new URLSearchParams(h);
+    if (p.has("pool")) $("fPool").value = p.get("pool");
+    if (p.has("batch")) $("fBatch").value = p.get("batch");
+    if (p.has("split")) $("fSplit").value = p.get("split");
+    if (p.has("vlm")) $("fVlm").value = p.get("vlm");
+    if (p.has("dec")) $("fDec").value = p.get("dec");
+    if (p.has("q")) $("qSearch").value = p.get("q");
+    if (p.has("page")) page = Math.max(1, parseInt(p.get("page"), 10) || 1);
+    if (p.has("sha")) selectedSha = p.get("sha");
+  }
+
+  function populateDynamicFilters() {
+    const items = state.items || [];
+    const countBy = (fn) => {
+      const m = new Map();
+      for (const it of items) {
+        for (const k of fn(it)) {
+          m.set(k, (m.get(k) || 0) + 1);
+        }
+      }
+      return m;
+    };
+    const fillSelect = (el, allLabel, countsMap, preferredDefault) => {
+      const prev = el.value;
+      el.replaceChildren();
+      const optAll = document.createElement("option");
+      optAll.value = "all";
+      optAll.textContent = `${allLabel} (${items.length})`;
+      el.appendChild(optAll);
+      for (const [k, cnt] of countsMap.entries()) {
+        const opt = document.createElement("option");
+        opt.value = k;
+        opt.textContent = `${k} (${cnt})`;
+        el.appendChild(opt);
+      }
+      if (prev && (prev === "all" || countsMap.has(prev))) {
+        el.value = prev;
+      } else if (preferredDefault && countsMap.has(preferredDefault)) {
+        el.value = preferredDefault;
+      } else {
+        el.value = "all";
+      }
+    };
+    fillSelect($("fPool"), "All Pools", countBy((it) => [it.pool || "accepted"]), "accepted");
+    fillSelect($("fBatch"), "All Batches", countBy((it) => it.batches || [it.primary_batch]), null);
+    fillSelect($("fSplit"), "All Splits", countBy((it) => [it.split || "unassigned"]), null);
+    fillSelect($("fVlm"), "All VLM/Status", countBy((it) => [it.vlm_status || "unscreened"]), null);
+  }
+
+  function renderHeader() {
+    const s = state.summary || {};
+    if (state.display_title) {
+      $("headerTitle").textContent = state.display_title;
+      document.title = state.display_title;
+    }
+    const tot = s.total_unique_photos || 0;
+    const rev = (s.keep || 0) + (s.exclude || 0);
+    const pct = tot > 0 ? ((100 * rev) / tot).toFixed(1) : "0.0";
+    const rests = s.unique_restaurants_count != null ? ` | Restaurants: ${s.unique_restaurants_count}` : "";
+    $("countsText").textContent =
+      `Photos: ${tot}${rests} | Reviewed: ${rev}/${tot} (${pct}%) | Keep: ${s.keep || 0} | Exclude: ${s.exclude || 0} | Unreviewed: ${s.unreviewed || 0} (rev ${state.revision})`;
+    $("selMode").value = state.selection_mode || "only_marked_keep";
+    const modeLabel = state.selection_mode === "only_marked_keep" ? "Only marked Keep" : "Everything except Exclude";
+    $("trainCountInfo").textContent =
+      `Effective Next-TRAIN photos (${modeLabel}): ${s.effective_next_train_photos || 0} | Heldout kept (not TRAIN): ${s.heldout_retained_photos || 0}`;
+  }
+
+  function applyFilters(resetPage) {
+    const pool = $("fPool").value;
+    const batch = $("fBatch").value;
+    const split = $("fSplit").value;
+    const vlm = $("fVlm").value;
+    const decF = $("fDec").value;
+    const q = $("qSearch").value.trim().toLowerCase();
+
+    filtered = state.items.filter((it) => {
+      if (pool !== "all" && it.pool !== pool) return false;
+      if (batch !== "all" && !(it.batches || []).includes(batch)) return false;
+      if (split !== "all" && it.split !== split) return false;
+      if (vlm !== "all" && it.vlm_status !== vlm) return false;
+      const d = getDec(it.photo_sha256);
+      if (decF !== "all" && d !== decF) return false;
+      if (q) {
+        const hay = [
+          it.restaurant_id, it.photo_id, it.namespaced_id, it.photo_sha256,
+          it.restaurant_name, it.vlm_reason, getNote(it.photo_sha256)
+        ].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const maxPage = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (resetPage) page = 1;
+    if (page > maxPage) page = maxPage;
+
+    if (!selectedSha || !filtered.some((x) => x.photo_sha256 === selectedSha)) {
+      selectedSha = filtered.length ? filtered[(page - 1) * PAGE_SIZE]?.photo_sha256 || filtered[0].photo_sha256 : null;
+    }
+    renderGrid();
+    renderViewer();
+    persistHash();
+  }
+
+  function makeBadge(text, cls) {
+    const sp = document.createElement("span");
+    sp.className = "b" + (cls ? " " + cls : "");
+    sp.textContent = text;
+    return sp;
+  }
+
+  function renderGrid() {
+    const grid = $("grid");
+    grid.replaceChildren();
+    const maxPage = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    $("pageInfo").textContent = `Page ${page} / ${maxPage} (${filtered.length} shown)`;
+    $("btnPrevPage").disabled = page <= 1;
+    $("btnNextPage").disabled = page >= maxPage;
+
+    const slice = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+    for (const it of slice) {
+      const dec = getDec(it.photo_sha256);
+      const card = document.createElement("div");
+      card.className = "card dec-" + dec + (it.photo_sha256 === selectedSha ? " active" : "");
+      card.dataset.sha = it.photo_sha256;
+      card.addEventListener("click", () => {
+        selectedSha = it.photo_sha256;
+        renderGrid();
+        renderViewer();
+        persistHash();
+      });
+
+      const tw = document.createElement("div");
+      tw.className = "thumb-wrap";
+      const img = document.createElement("img");
+      img.loading = "lazy";
+      img.src = "/api/thumb/" + encodeURIComponent(it.photo_sha256);
+      img.alt = it.namespaced_id;
+      tw.appendChild(img);
+      card.appendChild(tw);
+
+      const title = document.createElement("div");
+      title.style.fontWeight = "600";
+      title.textContent = `r=${it.restaurant_id} / p=${it.photo_id}`;
+      card.appendChild(title);
+
+      const bRow = document.createElement("div");
+      bRow.className = "badges";
+      if (dec === "keep") bRow.appendChild(makeBadge("KEEP", "keep"));
+      else if (dec === "exclude") bRow.appendChild(makeBadge("EXCLUDE", "exclude"));
+      else bRow.appendChild(makeBadge("UNREVIEWED", ""));
+      bRow.appendChild(makeBadge(it.primary_batch, ""));
+      if (it.split === "val" || it.split === "test") bRow.appendChild(makeBadge(it.split.toUpperCase() + " HELDOUT", "heldout"));
+      else bRow.appendChild(makeBadge(it.split, ""));
+      bRow.appendChild(makeBadge(it.vlm_status, it.vlm_status === "MENU" ? "" : "nonmenu"));
+      if (it.pool !== "accepted") bRow.appendChild(makeBadge("NON-QUAL", "nonq"));
+      card.appendChild(bRow);
+
+      grid.appendChild(card);
+    }
+  }
+
+  function renderViewer() {
+    const it = state.items.find((x) => x.photo_sha256 === selectedSha);
+    if (!it) {
+      $("vTitle").textContent = "No matching photo";
+      $("vImg").removeAttribute("src");
+      $("vMeta").textContent = "";
+      $("vWarn").style.display = "none";
+      return;
+    }
+    const dec = getDec(it.photo_sha256);
+    $("vTitle").textContent = `${it.namespaced_id} (${it.primary_batch})`;
+    const origUrl = "/api/photo/" + encodeURIComponent(it.photo_sha256);
+    $("vImg").src = origUrl;
+    $("vImg").className = zoomed ? "zoom" : "fit";
+    $("btnZoom").textContent = zoomed ? "Fit Window" : "Zoom 100%";
+    $("linkFull").href = origUrl;
+
+    $("btnKeep").className = "btn-keep" + (dec === "keep" ? " on" : "");
+    $("btnExclude").className = "btn-excl" + (dec === "exclude" ? " on" : "");
+    $("btnUnrev").className = "btn-unrev" + (dec === "unreviewed" ? " on" : "");
+    $("vNote").value = getNote(it.photo_sha256);
+
+    const warns = [];
+    if (it.split === "val" || it.split === "test") {
+      warns.push(`HELDOUT (${it.split.toUpperCase()}): Keep retains this photo in ${it.split.toUpperCase()} only; it will NEVER migrate to TRAIN.`);
+    }
+    if (it.pool !== "accepted" || it.vlm_status !== "MENU") {
+      warns.push(`Previously ${it.pool}/${it.vlm_status}: marking Keep approves this photo for future preparation and will require fresh crop labeling before training.`);
+    }
+    if (it.near_dup_flagged) warns.push("Near-duplicate cluster flagged (dHash <= 6).");
+    if (warns.length) {
+      $("vWarn").style.display = "block";
+      $("vWarn").textContent = warns.join(" ");
+    } else {
+      $("vWarn").style.display = "none";
+    }
+
+    const metaLines = [
+      `SHA-256: ${it.photo_sha256}`,
+      `Batches: ${(it.batches || []).join(", ")} | Pool: ${it.pool} | Split: ${it.split}`,
+      `VLM Status: ${it.vlm_status} (initial: ${it.vlm_initial_status}) | Reason: ${it.vlm_reason || "—"}`,
+      `Restaurant: ${it.restaurant_name || "(unknown)"} | Area: ${it.area_code || "—"}`,
+      `Dimensions: ${it.width}x${it.height} (EXIF=${it.exif_orientation ?? "—"}) | YOLO crops: ${JSON.stringify(it.yolo_crop_counts || {})}`,
+      `Aliases (${(it.aliases || []).length}): ${(it.aliases || []).map((a) => a.collection_name + "/" + a.image_rel).join(" ; ")}`,
+      `Source URL: ${it.photo_url || "—"}`,
+    ];
+    $("vMeta").textContent = metaLines.join("\n");
+  }
+
+  let writeQueue = Promise.resolve();
+  let inFlightWrites = 0;
+
+  function saveDecision(decision) {
+    if (!selectedSha) return Promise.resolve();
+    const targetSha = selectedSha;
+    const targetNote = $("vNote").value;
+    inFlightWrites += 1;
+    setPill("saving", "Saving...");
+
+    const run = async () => {
+      try {
+        const resp = await fetch("/api/decision", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Review-Token": reviewToken },
+          body: JSON.stringify({ photo_sha256: targetSha, decision, note: targetNote }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+        if (typeof data.revision === "number" && data.revision >= state.revision) {
+          if (decision === "unreviewed" && !targetNote.trim()) {
+            delete state.decisions[targetSha];
+          } else {
+            state.decisions[targetSha] = { decision, note: targetNote, updated_at_utc: data.updated_at_utc };
+          }
+          state.revision = data.revision;
+          state.summary = data.summary;
+        }
+        renderHeader();
+        renderGrid();
+        // Only update active viewer if still viewing targetSha; NEVER clobber another photo's unsaved note!
+        if (selectedSha === targetSha) {
+          const curDraft = $("vNote").value;
+          renderViewer();
+          if (curDraft !== targetNote) $("vNote").value = curDraft;
+        }
+        inFlightWrites = Math.max(0, inFlightWrites - 1);
+        if (inFlightWrites === 0) {
+          setPill("saved", `Saved (rev ${state.revision})`);
+        }
+      } catch (err) {
+        inFlightWrites = Math.max(0, inFlightWrites - 1);
+        setPill("error", "SAVE FAILED: " + err.message);
+      }
+    };
+    writeQueue = writeQueue.then(run, run);
+    return writeQueue;
+  }
+
+  function stepItem(delta) {
+    if (!filtered.length) return;
+    const idx = filtered.findIndex((x) => x.photo_sha256 === selectedSha);
+    const nextIdx = Math.max(0, Math.min(filtered.length - 1, (idx < 0 ? 0 : idx) + delta));
+    selectedSha = filtered[nextIdx].photo_sha256;
+    page = Math.floor(nextIdx / PAGE_SIZE) + 1;
+    renderGrid();
+    renderViewer();
+    persistHash();
+  }
+
+  function jumpNextUnreviewed() {
+    if (!filtered.length) return;
+    const start = Math.max(0, filtered.findIndex((x) => x.photo_sha256 === selectedSha) + 1);
+    for (let off = 0; off < filtered.length; off++) {
+      const idx = (start + off) % filtered.length;
+      if (getDec(filtered[idx].photo_sha256) === "unreviewed") {
+        selectedSha = filtered[idx].photo_sha256;
+        page = Math.floor(idx / PAGE_SIZE) + 1;
+        renderGrid();
+        renderViewer();
+        persistHash();
+        return;
+      }
+    }
+  }
+
+  $("btnKeep").addEventListener("click", () => saveDecision("keep"));
+  $("btnExclude").addEventListener("click", () => saveDecision("exclude"));
+  $("btnUnrev").addEventListener("click", () => saveDecision("unreviewed"));
+  $("btnSave").addEventListener("click", () => saveDecision(getDec(selectedSha)));
+  $("btnPrevItem").addEventListener("click", () => stepItem(-1));
+  $("btnNextItem").addEventListener("click", () => stepItem(1));
+  $("btnNextUnrev").addEventListener("click", jumpNextUnreviewed);
+  $("btnZoom").addEventListener("click", () => { zoomed = !zoomed; renderViewer(); });
+  $("btnPrevPage").addEventListener("click", () => { if (page > 1) { page--; renderGrid(); persistHash(); } });
+  $("btnNextPage").addEventListener("click", () => { page++; renderGrid(); persistHash(); });
+
+  for (const id of ["fPool", "fBatch", "fSplit", "fVlm", "fDec"]) {
+    $(id).addEventListener("change", () => applyFilters(true));
+  }
+  $("qSearch").addEventListener("input", () => applyFilters(true));
+
+  $("selMode").addEventListener("change", async () => {
+    setPill("saving", "Saving mode...");
+    try {
+      const resp = await fetch("/api/mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Review-Token": reviewToken },
+        body: JSON.stringify({ selection_mode: $("selMode").value }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+      state.selection_mode = data.selection_mode;
+      state.revision = data.revision;
+      state.summary = data.summary;
+      setPill("saved", `Saved (rev ${data.revision})`);
+      renderHeader();
+    } catch (err) {
+      setPill("error", "MODE SAVE FAILED: " + err.message);
+    }
+  });
+
+  $("btnExpAllJson").addEventListener("click", () => { location.href = "/api/export.json?scope=all"; });
+  $("btnExpRevJson").addEventListener("click", () => { location.href = "/api/export.json?scope=reviewed"; });
+  $("btnExpCsv").addEventListener("click", () => { location.href = "/api/export.csv?scope=all"; });
+  $("btnImport").addEventListener("click", () => $("fileImport").click());
+  $("fileImport").addEventListener("change", async (ev) => {
+    const file = ev.target.files[0];
+    ev.target.value = "";
+    if (!file) return;
+    setPill("saving", "Importing...");
+    try {
+      const text = await file.text();
+      const resp = await fetch("/api/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Review-Token": reviewToken },
+        body: text,
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || ("HTTP " + resp.status));
+      await loadInitial();
+      setPill("saved", `Imported ${data.imported_count} (rev ${data.revision})`);
+    } catch (err) {
+      setPill("error", "IMPORT FAILED: " + err.message);
+    }
+  });
+
+  document.addEventListener("keydown", (ev) => {
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if (ev.key === "k" || ev.key === "K") { ev.preventDefault(); saveDecision("keep"); }
+    else if (ev.key === "x" || ev.key === "X") { ev.preventDefault(); saveDecision("exclude"); }
+    else if (ev.key === "u" || ev.key === "U") { ev.preventDefault(); saveDecision("unreviewed"); }
+    else if (ev.key === "ArrowRight") { ev.preventDefault(); stepItem(1); }
+    else if (ev.key === "ArrowLeft") { ev.preventDefault(); stepItem(-1); }
+  });
+
+  async function loadInitial() {
+    const resp = await fetch("/api/state");
+    if (!resp.ok) throw new Error("Failed to load /api/state: HTTP " + resp.status);
+    state = await resp.json();
+    populateDynamicFilters();
+    restoreHash();
+    renderHeader();
+    applyFilters(false);
+  }
+
+  loadInitial().catch((err) => setPill("error", "LOAD FAILED: " + err.message));
+})();
+</script>
+</body>
+</html>

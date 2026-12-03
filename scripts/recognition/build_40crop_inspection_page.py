@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections import defaultdict
 import html
 import io
-import json
 from pathlib import Path
 import random
 import sys
@@ -19,25 +17,21 @@ from typing import Any
 
 from PIL import Image
 import torch
-import torch.nn.functional as F
 
-ROOT = Path(r"D:\profolio\japanese_translation")
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.recognition.eval_clean_heldout_v2 import CLEAN_V2_MANIFEST, load_clean_v2
-from scripts.recognition.eval_lineage_checkpoint import (
+from src.recognition.evaluation_cohorts import CLEAN_V2_MANIFEST, load_clean_v2
+from src.recognition.lineage_evaluation import (
     DEFAULT_CHAR_LM_V3,
     DEFAULT_VOCAB,
     _levenshtein,
     load_arm_arch,
 )
-from outputs.recognition.experiments.l2_v14_r35_321_4ep_20261130.eval_l2_v14_charlm import stitch_window_logps
-from src.recognition.canonical_ctc import fold_parenthesis_logits
+from src.recognition.menu_inference import menu_log_probs
 from src.recognition.char_lm_beam import DecodeConfig, ImmutableCharNGramLM, decode_with_config
 from src.recognition.label_normalization import normalize_digits, normalize_parentheses
-from src.recognition.long_line_inference import window_ranges
-from src.stage4.stage4_v2_export import V2_RECOGNIZER_BUCKETS, preprocess_crop_per_crop_std
 
 
 def img_to_b64(im: Image.Image) -> str:
@@ -70,36 +64,10 @@ def main() -> int:
             if bool(e["is_hw"]) or (str(e["rating"]) == "5" and not bool(e["is_hw"])):
                 targets.append((sname, e))
 
-    by_bucket: dict[int, list[tuple[int, int, torch.Tensor, int, int]]] = defaultdict(list)
-    item_ranges: list[list[tuple[int, int]]] = []
-    for idx, (_, e) in enumerate(targets):
-        rgb, ori, w = e["rgb"], e["ori"], e["rgb"].width
-        ranges = window_ranges(w, max_width=512, overlap=100) if w > 512 else [(0, w)]
-        item_ranges.append(ranges)
-        for win_i, (left, right) in enumerate(ranges):
-            crop = rgb if (left == 0 and right == w and w <= 512) else rgb.crop((left, 0, right, 64))
-            vw = max(1, min(right - left, 512))
-            bucket = next((b for b in V2_RECOGNIZER_BUCKETS if vw <= b), 512)
-            t_in, _ = preprocess_crop_per_crop_std(crop, bucket_width=bucket, valid_width=vw)
-            vt = max(1, (vw + 3) // 4)
-            by_bucket[bucket].append((idx, win_i, t_in[0], ori, vt))
-
-    item_logps: list[list[torch.Tensor | None]] = [[None for _ in r] for r in item_ranges]
-    with torch.inference_mode():
-        for bucket, group in by_bucket.items():
-            for s in range(0, len(group), 64):
-                chunk = group[s : s + 64]
-                xs = torch.stack([g[2] for g in chunk], dim=0).to(device)
-                oris = torch.tensor([g[3] for g in chunk], dtype=torch.int64, device=device)
-                vts = torch.tensor([g[4] for g in chunk], dtype=torch.int64, device=device)
-                logits = model(xs, oris, vts).detach().cpu().float()
-                folded = fold_parenthesis_logits(logits, c2i, drop_aliases=False)
-                for b_i, (orig_idx, win_i, _, _, vt) in enumerate(chunk):
-                    item_logps[orig_idx][win_i] = F.log_softmax(folded[:vt, b_i, :], dim=-1)
-
+    probabilities = menu_log_probs(model, [entry for _, entry in targets], c2i, device)
     hw_fail, hw_ok, r5_ok, r5_fail = [], [], [], []
     for idx, (sname, e) in enumerate(targets):
-        lp = stitch_window_logps([x for x in item_logps[idx] if x is not None], item_ranges[idx])
+        lp = probabilities[idx]
         d = decode_with_config(lp, i2c, cfg_r1, lm=lm_v3)
         pg = normalize_digits(normalize_parentheses(d["greedy"])).strip()
         pl = normalize_digits(normalize_parentheses(d["text"])).strip()

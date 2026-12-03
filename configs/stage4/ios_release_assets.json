@@ -1,0 +1,154 @@
+{
+  "reference": {
+    "checkpoints/l2_v08/vocab.json": [
+      "0eddfcbf64e19954a37a43eb0b445a8eaff807e00aa8f37b27af0bfc088e58bb"
+    ],
+    "data/processed/lexicon/culinary_menu.db": [
+      "ce8553abe75bce77bdb860da7d3773aabed975b8d74a5c1620ccca268bd39e59"
+    ],
+    "data/processed/lexicon/lexicon_index_v3_22112026.json.gz": [
+      "192059a006582c3034a638dea4d0b27bb925e37750c73bf0f58d8614802d0fc5"
+    ],
+    "data/raw/gemini_banana_mobile_menus_50/menu-101.jpg": [
+      "e4e96d924bb3f47bfb8cad24fd8941617b23181b6f88933a3fa0d500ec6e46ff"
+    ],
+    "outputs/recognition/experiments/l2_retty_batch5_200x7_20261128/downloads/batch5_4ep/epoch_04.pt": [
+      "7448c590c1919b18a23e856d94c2d27bd97edca74f1c49c6c51e32789293665b"
+    ],
+    "outputs/recognition/validation/char_lm_followup_20261119/candidates/char_lm_4g_hp1010_v2.json.gz": [
+      "58721de9d92d9daf165dfc64d3f979b1ff9da83d253a6d2e11a2a7c8f99fbefb"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/coreml_v2_golden_parity_fixtures.json": [
+      "3b9b3dc6642acff71c25867a38c75f54c85a6b18b9c71733a861cbc44669a5be"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/golden_rendered.jsonl": [
+      "471a6a98d479d7f3bdceac3811e802f3721eca5c857465ace3ec1d9cf967df6c"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/neg_e762e3b87176_c090a28134360c01.png": [
+      "e3742ab9ca88092e7a2e17db569f2b68fce8605ee0ccfc2cc3fc7f587c75e859"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/neg_e762e3b87176_c090a28134360c01.png.sha256": [
+      "606c6fce25ca554b3a43e22abe5886e5911883755e2280aca510767b30dc377d"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_5010950db4aa_efb943f189caacc7.png": [
+      "9705f2191a543a23362356462f4f875b37ca064bb1696146245f32afb378596c"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_5010950db4aa_efb943f189caacc7.png.sha256": [
+      "43bfdbec381c56faca0b20a23277a4e5fb10808f0aa432949e632d27a927f6e6"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_67b5577efaa8_675e126e326f71ad.png": [
+      "185f3b35aa56272851e643fc07c48407f7f8c6d7999378d652b557ecf8be0fb0"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_67b5577efaa8_675e126e326f71ad.png.sha256": [
+      "c9814106c9fe932d06610bd305bbca1a5b93a5ab0e4576efc9601e1457c861b7"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_959ae33d958a_d2da322d01dc9959.png": [
+      "fb94c7b5357e0fd682ef2e9a3b5d5741c92a88f104c886c3168b6deaf6e22545"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_959ae33d958a_d2da322d01dc9959.png.sha256": [
+      "8fb795ffbfa8a34094e0b660f2b74e23f3157ceefd48a32d0c0df8a32275ffbe"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_9eded18f69d3_4025f161888093c9.png": [
+      "75dca13f0a419faa7339074edffc4d20fe89bfdd47a92a75a9e1e274ac1d9298"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_9eded18f69d3_4025f161888093c9.png.sha256": [
+      "68bb3f0be980ce5ca34806a109543e7741a84fae15f5ba9fab598fde03407eaa"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_bb319e722e8e_2e34a4d7af5d673d.png": [
+      "e763bb94edcb5f1c55538ce22e4d825e15fe0fb901fa8e9f286a86334dc45d62"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_bb319e722e8e_2e34a4d7af5d673d.png.sha256": [
+      "84c714bbcf62b2885c7c88652b3d86aaade4f167d25d364bda053664411d5c09"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_e3ec4c0ca0d6_b587c06bea5859bb.png": [
+      "478bf87c2e493ac28fcf9a66a61e5b2c4b6ae60533d0fd7aab19c45e7fcec456"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_e3ec4c0ca0d6_b587c06bea5859bb.png.sha256": [
+      "28bd2fb2220bfbacd75bfad3a33c07f9d6c1b9e048b84a4fae633494f1767f7d"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_eff980128394_e31420105a134cdf.png": [
+      "e023c378baec9e675e84e9d05842116756a20abb82141fbd9c70d7140f3e3410"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_eff980128394_e31420105a134cdf.png.sha256": [
+      "3f25ce0d023b23ace0f4867bc1d7acab71b189420c11b3410577c49ef937e140"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_f7ec8242fe4a_4c1a0c7194355fca.png": [
+      "d2be4ce08e628f8688fc027aaad0900d4d22c4aded3837dfda6a72087acdd33f"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/pos_f7ec8242fe4a_4c1a0c7194355fca.png.sha256": [
+      "102b6ecb08e8bfac99afff602ee2ae1b425c6276c1bd09f984e35dc192263869"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/golden_fixtures/images/v2_long_gt512_overlap100.png": [
+      "c2b544894dccd573f6de0a411430aac7746c8f4d2245dadb1429cda420d67b15"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/ppocrv6_menu101_ref.npz": [
+      "69222dfe9a73fc370eb96e33e210091a77ba61611331e70633c4afeece723fdc"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/ppv6_model/inference.json": [
+      "89240f689a4a77aad75ef55a8df0a15c8e1d4980a327d17e58f24bbadde5aeab"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/ppv6_model/inference.pdiparams": [
+      "5043d4ccc8d63402ccea8feefcee4db57077431a873e78d2191836a178a492da"
+    ],
+    "outputs/stage4/coreml_export_l2v09_ppv6_20261128/ppv6_model/inference.yml": [
+      "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516"
+    ]
+  },
+  "mlpackages": {
+    "fp32/PPOCRv6SmallDet960_fp32.mlpackage/Data/com.apple.CoreML/model.mlmodel": [
+      "2c6bad68030ca4042bb0b5b785b9574383001a678c05d1f79692aef1704c8b4f"
+    ],
+    "fp32/PPOCRv6SmallDet960_fp32.mlpackage/Data/com.apple.CoreML/weights/weight.bin": [
+      "b6c33198f3b66fb5034a793cceff90cc373fccbb5a831afe40607a51dc7f0043"
+    ],
+    "fp32/PPOCRv6SmallDet960_fp32.mlpackage/Manifest.json": [
+      "7495d694644df50ed54b6fd0e09a7a1f7f21cfd47dd30e4515eeddeac370e393"
+    ],
+    "fp32/RecognizerFeatureExtractor_fp32.mlpackage/Data/com.apple.CoreML/model.mlmodel": [
+      "e734c9d80b1eac94b72ba5a649df1768d46f826b18d76aff07abe06517ef1e6c"
+    ],
+    "fp32/RecognizerFeatureExtractor_fp32.mlpackage/Data/com.apple.CoreML/weights/weight.bin": [
+      "5283c2058c10b930adae10b19b0eef471bf895a6132df37b9ff3ef795a95d779"
+    ],
+    "fp32/RecognizerFeatureExtractor_fp32.mlpackage/Manifest.json": [
+      "c17d6508c4442e925c1e021478075119cde6ca8bf28571fec1974b1d4ec6a46c"
+    ],
+    "fp32/RecognizerRecurrentHead_fp32.mlpackage/Data/com.apple.CoreML/model.mlmodel": [
+      "ca51a7be5562eb67c0e9f59a34e8ccc2d1ef0ce0f6c277e4053d7fab8a22b85e"
+    ],
+    "fp32/RecognizerRecurrentHead_fp32.mlpackage/Data/com.apple.CoreML/weights/weight.bin": [
+      "2ce132c36400e7f733d1ca7865651618f1c3fff01cee739c60f5ed61123f543c"
+    ],
+    "fp32/RecognizerRecurrentHead_fp32.mlpackage/Manifest.json": [
+      "121dac43f784d4c7adafc3f77f684efe553cb9fa302c9ca7809bd849b4294e80"
+    ],
+    "coreml_v2_export_manifest.json": [
+      "7144921f4e774b6454bbbd8ad9acb31a61971529e01893a10338043fed13246a"
+    ]
+  },
+  "l4": {
+    "epoch_02.pt": [
+      "66646a540aaf5ca68c3bf788c7e0b243bafa35b69aba7289dfbd4abafad34087",
+      "a1993006a4ce0c2a23b44fa431ce1dea9f8607348212fa8276a3036c6f48316d",
+      "0bf9547b94c07a70a4eb187ba4bfbf8661971bd1efda4c2ec3b6bbb6bf74e8c5"
+    ],
+    "vocab.json": [
+      "1c55b87c1c4465bd09174b138a84ca064992f51aacbdf649425b5cabb2243cb6"
+    ],
+    "char_lm_4g_v3_2326.json.gz": [
+      "c669e852eef54539c6a9b2f20d7760945f717edf847e3585a8b8b501f41cf7de",
+      "3200d48181a713907efbdcca411fc4c89db016a61236ecaafa2e9a11c111ba13"
+    ],
+    "lexicon_index_v3_22112026.json.gz": [
+      "61587ffdb9cc0b7c2a1a71788113b7553a55a311bfd6a3e5c4a96e6b67b44de7",
+      "42975d0d60bebb142a8de287844e9ad1d6fca3eb2d2e9ecbdd858957e398b149"
+    ],
+    "culinary_menu.db": [
+      "37d327b6d82d47fb3b017746a10929ff38b1829a563d47001aec4eecbc8df4a3",
+      "7d5aaaf4cb1888467245cfd5819fd7c69138ad3338c7894ca64b5321e78c9db8"
+    ],
+    "menu-101.jpg": [
+      "e4e96d924bb3f47bfb8cad24fd8941617b23181b6f88933a3fa0d500ec6e46ff"
+    ]
+  }
+}

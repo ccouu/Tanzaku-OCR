@@ -148,15 +148,26 @@ class PublicClient:
             raise ValueError('Only public Tabelog page and photo hosts are allowed')
         time.sleep(max(0, self.delay - (time.monotonic()-self.last_request)))
         self.last_request = time.monotonic()
-        response = self.session.get(url, headers={'Referer': referer} if referer else {},
-                                    timeout=(15, 30), allow_redirects=False)
-        html = 'text/html' in response.headers.get('Content-Type', '')
-        if response.status_code in (401, 403, 429) or (html and 'cf-chl-' in response.text[:20000]):
-            raise AccessBlocked(f'Access blocked or rate limited (HTTP {response.status_code})')
-        response.raise_for_status()
-        if response.is_redirect:
-            raise RuntimeError('Unexpected redirect; inspect the public URL before continuing')
-        return response
+        with self.session.get(url, headers={'Referer': referer} if referer else {},
+                              timeout=(15, 30), allow_redirects=False, stream=True) as response:
+            if response.status_code in (401, 403, 429):
+                raise AccessBlocked(f'Access blocked or rate limited (HTTP {response.status_code})')
+            response.raise_for_status()
+            if response.is_redirect:
+                raise RuntimeError('Unexpected redirect; inspect the public URL before continuing')
+            html = 'text/html' in response.headers.get('Content-Type', '').lower()
+            limit = (4 if html else 20) * 1024 * 1024
+            body = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                if len(body) + len(chunk) > limit:
+                    raise ValueError('Tabelog response exceeds byte limit')
+                body.extend(chunk)
+            # Preserve the requests.Response API used by HTML and image consumers.
+            response._content = bytes(body)
+            response._content_consumed = True
+            if html and 'cf-chl-' in response.text[:20000]:
+                raise AccessBlocked('Access blocked by challenge page')
+            return response
 
     def close(self):
         self.session.close()

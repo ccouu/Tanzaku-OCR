@@ -37,8 +37,16 @@ on:
       ipa_version_tag:
         description: "Version label in IPA filename"
         required: true
-        default: "L4v8-PPv6-1.2.0"
+        default: "L4v15-PPv6-1.6.0-fp16"
         type: string
+      recognizer_precision:
+        description: "Core ML compute precision for L4 recognizer (fp16 or fp32)"
+        required: true
+        default: "fp16"
+        type: choice
+        options:
+          - fp16
+          - fp32
 
 permissions:
   contents: read
@@ -48,10 +56,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build_l4_unsigned_ipa:
-    # Draft release assets require push-level visibility; this job never publishes releases or modifies repo content.
+  fetch_assets:
     permissions:
       contents: write
+    uses: ./.github/workflows/stage4_fetch_release_assets.yml
+    with:
+      first_url: ${{ inputs.l4_assets_bundle_url }}
+      first_sha: ${{ inputs.l4_assets_bundle_sha256 }}
+      second_url: ${{ inputs.ppv6_mlpackages_bundle_url }}
+      second_sha: ${{ inputs.ppv6_mlpackages_bundle_sha256 }}
+
+  build_l4_unsigned_ipa:
+    needs: fetch_assets
+    permissions:
+      contents: read
     name: Export L4_v8 Core ML + Mac Parity + Functional Unsigned IPA
     runs-on: macos-15
     timeout-minutes: 45
@@ -86,46 +104,20 @@ jobs:
           pip install --upgrade pip
           pip install -r scripts/stage4/export_requirements_macos_linux.txt
 
-      - name: Download & SHA-256 verify L4_v8 assets + PP-OCRv6 detector mlpackage
-        env:
-          L4_URL: ${{ inputs.l4_assets_bundle_url }}
-          L4_SHA: ${{ inputs.l4_assets_bundle_sha256 }}
-          PPV6_URL: ${{ inputs.ppv6_mlpackages_bundle_url }}
-          PPV6_SHA: ${{ inputs.ppv6_mlpackages_bundle_sha256 }}
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-release-downloads
+          path: ${{ runner.temp }}/release-downloads
+      - name: Stage manifest-pinned data files
         run: |
           set -euo pipefail
-          download_bundle() {
-            case "$1" in
-              https://api.github.com/repos/ccouu/Tanzaku-OCR/releases/assets/*)
-                curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$1" -o "$2" ;;
-              https://*) curl -fsSL "$1" -o "$2" ;;
-              *) echo "Only HTTPS bundle URLs are supported" >&2; return 1 ;;
-            esac
-          }
-          mkdir -p "$RUNNER_TEMP/l4_assets" "$RUNNER_TEMP/ppv6_pkgs"
+          python3 -m src.stage4.release_assets l4 "$RUNNER_TEMP/release-downloads/first.tar.gz" "$RUNNER_TEMP/l4_assets"
+          python3 -m src.stage4.release_assets mlpackages "$RUNNER_TEMP/release-downloads/second.tar.gz" "$RUNNER_TEMP/ppv6_pkgs"
 
-          download_bundle "$L4_URL" "$RUNNER_TEMP/l4_assets.tar.gz"
-          GOT_L4_SHA="$(shasum -a 256 "$RUNNER_TEMP/l4_assets.tar.gz" | awk '{print $1}')"
-          if [ "$GOT_L4_SHA" != "$L4_SHA" ]; then
-            echo "L4 assets SHA-256 mismatch: expected $L4_SHA, got $GOT_L4_SHA" >&2
-            exit 1
-          fi
-          tar -xzf "$RUNNER_TEMP/l4_assets.tar.gz" -C "$RUNNER_TEMP/l4_assets"
-
-          download_bundle "$PPV6_URL" "$RUNNER_TEMP/ppv6_pkgs.tar.gz"
-          GOT_PPV6_SHA="$(shasum -a 256 "$RUNNER_TEMP/ppv6_pkgs.tar.gz" | awk '{print $1}')"
-          if [ "$GOT_PPV6_SHA" != "$PPV6_SHA" ]; then
-            echo "PPv6 mlpackages SHA-256 mismatch: expected $PPV6_SHA, got $GOT_PPV6_SHA" >&2
-            exit 1
-          fi
-          tar -xzf "$RUNNER_TEMP/ppv6_pkgs.tar.gz" -C "$RUNNER_TEMP/ppv6_pkgs"
-          test -d "$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage"
-          ls -lh "$RUNNER_TEMP/l4_assets"
-
-      - name: Export L4_v8 to Core ML FP32 & run mandatory Mac .predict() parity gate
+      - name: Export L4 Core ML & run mandatory Mac .predict() parity gate
         env:
           CKPT_SHA: ${{ inputs.checkpoint_sha256 }}
+          REC_PREC: ${{ inputs.recognizer_precision }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/coreml_venv/bin/activate"
@@ -134,6 +126,7 @@ jobs:
             --vocab "$RUNNER_TEMP/l4_assets/vocab.json" \
             --arch l4_h4_conformer2 \
             --arm ema \
+            --precision "$REC_PREC" \
             --expected-sha256 "$CKPT_SHA" \
             --out-dir "$RUNNER_TEMP/l4_coreml_out"
 

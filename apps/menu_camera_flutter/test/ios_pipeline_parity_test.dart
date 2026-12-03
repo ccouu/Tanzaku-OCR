@@ -138,8 +138,12 @@ void main() {
         tri: const {},
         quad: const {},
       );
-      // Digits get uniform log(0.1)
-      expect(lm.stepLogp('<BOS>', '<BOS>', '<BOS>', '5'), closeTo(lm.uniformDigitLp, 1e-9));
+      // Digits share the exact same context-aware digit-neutral log-prob (no flat log(0.1) boost)
+      expect(
+        lm.stepLogp('<BOS>', '<BOS>', '<BOS>', '5'),
+        closeTo(lm.stepLogp('<BOS>', '<BOS>', '<BOS>', '0'), 1e-9),
+      );
+      expect(lm.stepLogp('<BOS>', '<BOS>', '<BOS>', '5'), lessThan(lm.uniformDigitLp));
       // Expanded char not in LM vocab uses finite defaultUni fallback (no NaN / crash)
       final lpExp = lm.stepLogp('<BOS>', '<BOS>', '和', '𩸽');
       expect(lpExp.isFinite, isTrue);

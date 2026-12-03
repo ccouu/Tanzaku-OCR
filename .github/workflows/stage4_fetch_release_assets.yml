@@ -1,0 +1,48 @@
+name: Retrieve two repository release assets
+on:
+  workflow_call:
+    inputs:
+      first_url:
+        required: true
+        type: string
+      second_url:
+        required: true
+        type: string
+      first_sha:
+        required: true
+        type: string
+      second_sha:
+        required: true
+        type: string
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Draft releases. This job checks out and executes no repository code.
+    steps:
+      - name: Fetch opaque archives from this repository
+        env:
+          FIRST_URL: ${{ inputs.first_url }}
+          SECOND_URL: ${{ inputs.second_url }}
+          FIRST_SHA: ${{ inputs.first_sha }}
+          SECOND_SHA: ${{ inputs.second_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir archives
+          fetch() {
+            local url="$1" digest="$2" path="$3"
+            [[ "$url" =~ ^https://api\.github\.com/repos/ccouu/Tanzaku-OCR/releases/assets/[0-9]+$ ]]
+            [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]]
+            curl --proto '=https' --proto-redir '=https' -fsSL --max-filesize 536870912 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' "$url" -o "$path"
+            printf '%s  %s\n' "$digest" "$path" | sha256sum --check --status
+          }
+          fetch "$FIRST_URL" "$FIRST_SHA" archives/first.tar.gz
+          fetch "$SECOND_URL" "$SECOND_SHA" archives/second.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-release-downloads
+          path: archives/*.tar.gz
+          retention-days: 1
+          compression-level: 0

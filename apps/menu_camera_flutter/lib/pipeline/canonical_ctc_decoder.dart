@@ -199,6 +199,8 @@ class CharNGramLMV2 {
   late final Map<String, int> quadTot;
   final double uniformDigitLp = math.log(0.1);
 
+  static const List<String> _kAsciiDigits = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+
   double stepLogp(
     String p3,
     String p2,
@@ -206,13 +208,60 @@ class CharNGramLMV2 {
     String ch, {
     bool digitNeutral = true,
   }) {
+    final isDig = digitNeutral && _isAsciiDigit(ch);
     if (digitNeutral) {
-      if (_isAsciiDigit(ch)) return uniformDigitLp;
       if (_isAsciiDigit(p1)) p1 = '<DIG>';
       if (_isAsciiDigit(p2)) p2 = '<DIG>';
       if (_isAsciiDigit(p3)) p3 = '<DIG>';
     }
     final v = vocabSize.toDouble();
+    if (isDig) {
+      var sumU = 0.0;
+      for (final d in _kAsciiDigits) {
+        sumU += pUni[d] ?? defaultUni;
+      }
+      final pu = sumU / 10.0;
+      final bt = biTot[p1] ?? 0;
+      var pb = pu;
+      if (bt > 0) {
+        final row = bi[p1];
+        var bc = 0.0;
+        if (row != null) {
+          for (final d in _kAsciiDigits) {
+            bc += (row[d] ?? 0);
+          }
+        }
+        pb = (bc / 10.0 + 0.5 * pu * v) / (bt + 0.5 * v);
+      }
+      final k2 = '$p2\t$p1';
+      final tt = triTot[k2] ?? 0;
+      var pt = pb;
+      if (tt > 0) {
+        final row = tri[k2];
+        var tc = 0.0;
+        if (row != null) {
+          for (final d in _kAsciiDigits) {
+            tc += (row[d] ?? 0);
+          }
+        }
+        pt = (tc / 10.0 + 0.5 * pb * v) / (tt + 0.5 * v);
+      }
+      final k3 = '$p3\t$p2\t$p1';
+      final qt = quadTot[k3] ?? 0;
+      var pq = pt;
+      if (qt > 0) {
+        final row = quad[k3];
+        var qc = 0.0;
+        if (row != null) {
+          for (final d in _kAsciiDigits) {
+            qc += (row[d] ?? 0);
+          }
+        }
+        pq = (qc / 10.0 + 0.5 * pt * v) / (qt + 0.5 * v);
+      }
+      final mix = 0.45 * pq + 0.30 * pt + 0.15 * pb + 0.10 * pu;
+      return math.log(mix < 1e-12 ? 1e-12 : mix);
+    }
     final pu = pUni[ch] ?? defaultUni;
     final bt = biTot[p1] ?? 0;
     final pb = bt > 0 ? ((bi[p1]?[ch] ?? 0) + 0.5 * pu * v) / (bt + 0.5 * v) : pu;

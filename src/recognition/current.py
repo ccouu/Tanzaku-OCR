@@ -1,4 +1,5 @@
 """Resolve and load the explicitly promoted recognizer; no silent fallback."""
+from src.recognition.checkpointing import load_checkpoint
 import json
 from pathlib import Path
 from .utils import sha
@@ -26,7 +27,7 @@ def load_current_recognizer(device='cpu'):
     from .model import ARCH_SPECS, MenuRecognizer
     metadata=json.loads(REGISTRY.read_text(encoding='utf-8'))
     path=_registry_asset(metadata,'checkpoint','sha256')
-    saved=torch.load(path,map_location='cpu',weights_only=False)
+    saved=load_checkpoint(path)
     if metadata.get('vocabulary'):
         vocab_path=_registry_asset(metadata,'vocabulary','vocab_sha256')
         vocab=json.loads(vocab_path.read_text(encoding='utf-8'))

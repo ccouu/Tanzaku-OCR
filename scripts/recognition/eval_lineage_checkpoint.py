@@ -9,7 +9,6 @@ Evaluates ONLY our own MenuRecognizer on:
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import json
 from pathlib import Path
 import sys
@@ -17,180 +16,29 @@ import time
 from typing import Any
 
 import torch
-import torch.nn.functional as F
 
-ROOT = Path(r"D:\profolio\japanese_translation")
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from outputs.recognition.experiments.l2_v13_oov76_a4b2_20261130.eval_l2_v13 import (
+from src.recognition.evaluation_cohorts import (
     BATCH6_MANIFESTS,
     LABELS_2259,
     LABELS_BATCH6,
     LEDGER_P,
     PRIOR_MANIFESTS,
     preload,
-    standing_mod,
 )
-from outputs.recognition.experiments.l2_v14_r35_321_4ep_20261130.eval_l2_v14_charlm import (
+from src.recognition.evaluation_cohorts import (
     score_group,
-    stitch_window_logps,
 )
+from src.recognition import standing_evaluation
 from src.recognition.bn_calibration import snapshot_bn_buffers, verify_bn_buffers_identical
-from src.recognition.canonical_ctc import fold_parenthesis_logits
 from src.recognition.char_lm_beam import DecodeConfig, ImmutableCharNGramLM, decode_with_config
 from src.recognition.checkpointing import resolve_checkpoint_state, sha256_file
-from src.recognition.label_normalization import normalize_digits, normalize_parentheses
-from src.recognition.long_line_inference import window_ranges
 from src.recognition.model import ARCH_SPECS, MenuRecognizer
-from src.stage4.stage4_v2_export import V2_RECOGNIZER_BUCKETS, preprocess_crop_per_crop_std
 
-DEFAULT_VOCAB = ROOT / "checkpoints/l2_v14/vocab.json"
-DEFAULT_CHAR_LM_V3 = ROOT / "outputs/recognition/experiments/l2_v14_r35_321_4ep_20261130/char_lm_4g_v3_2326.json.gz"
-PRICE_ALLOWED = set("0123456789円¥,.-〜~()税込税抜%g個本/: ")
-
-
-def _levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        curr = [i] + [0] * len(b)
-        for j, cb in enumerate(b, 1):
-            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1))
-        prev = curr
-    return prev[-1]
-
-
-def score_digits(all_loaded, preds_by_split: dict[str, list[str]]) -> dict[str, Any]:
-    pure_crops, pure_ed, pure_len, pure_ex = 0, 0, 0, 0
-    any_crops, any_dig_ed, any_dig_len, any_dig_ex, any_full_ed, any_full_len = 0, 0, 0, 0, 0, 0
-    for sname, entries in all_loaded:
-        preds = preds_by_split[sname]
-        for e, pr in zip(entries, preds):
-            tr = e["text"]
-            tr_dig = "".join(c for c in tr if "0" <= c <= "9")
-            if not tr_dig:
-                continue
-            pr_dig = "".join(c for c in pr if "0" <= c <= "9")
-            any_crops += 1
-            any_dig_ed += _levenshtein(tr_dig, pr_dig)
-            any_dig_len += len(tr_dig)
-            if tr_dig == pr_dig:
-                any_dig_ex += 1
-            any_full_ed += _levenshtein(tr, pr)
-            any_full_len += len(tr)
-            if all(c in PRICE_ALLOWED for c in tr):
-                pure_crops += 1
-                pure_ed += _levenshtein(tr, pr)
-                pure_len += len(tr)
-                if tr == pr:
-                    pure_ex += 1
-    return {
-        "pure_digit_price": {
-            "crops": pure_crops,
-            "cer_pct": round(100.0 * pure_ed / max(1, pure_len), 2),
-            "exact_pct": round(100.0 * pure_ex / max(1, pure_crops), 2),
-        },
-        "any_digit_crops": {
-            "crops": any_crops,
-            "digit_only_cer_pct": round(100.0 * any_dig_ed / max(1, any_dig_len), 2),
-            "digit_exact_pct": round(100.0 * any_dig_ex / max(1, any_crops), 2),
-            "full_line_cer_pct": round(100.0 * any_full_ed / max(1, any_full_len), 2),
-        },
-    }
-
-
-def load_arm_arch(ckpt_path: Path, arm_key: str, vocab_path: Path, arch_name: str, device: torch.device):
-    vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
-    chars = list(vocab["characters"])
-    c2i = {c: i + 1 for i, c in enumerate(chars)}
-    i2c = {i + 1: c for i, c in enumerate(chars)}
-    spec = {"temporal": True, **ARCH_SPECS[arch_name]}
-    model = MenuRecognizer(
-        classes=len(chars) + 1,
-        pretrained=False,
-        orientation=True,
-        temporal_norm="batch",
-        use_bilstm=True,
-        **spec,
-    ).to(device)
-    resolved = resolve_checkpoint_state(ckpt_path, arm_key=arm_key)
-    state = resolved[0] if isinstance(resolved, tuple) else resolved
-    model.load_state_dict(state, strict=True)
-    model.eval()
-    return model, c2i, i2c
-
-
-def decode_arm(model, all_loaded, c2i, i2c, lm_v3, device, new_chars_set: set[str]):
-    cfg_r1 = DecodeConfig(
-        mode="beam4g_dn",
-        alpha_lm=0.30,
-        beam_width=5,
-        topk_t=6,
-        digit_neutral=True,
-        routing="r1_short_greedy",
-        short_greedy_max_chars=2,
-    )
-    preds_g: dict[str, list[str]] = {}
-    preds_lm: dict[str, list[str]] = {}
-    oov_details: list[dict[str, Any]] = []
-
-    for sname, entries in all_loaded:
-        by_bucket: dict[int, list[tuple[int, int, torch.Tensor, int, int]]] = defaultdict(list)
-        item_ranges: list[list[tuple[int, int]]] = []
-        for idx, e in enumerate(entries):
-            rgb, ori, w = e["rgb"], e["ori"], e["rgb"].width
-            ranges = window_ranges(w, max_width=512, overlap=100) if w > 512 else [(0, w)]
-            item_ranges.append(ranges)
-            for win_i, (left, right) in enumerate(ranges):
-                crop = rgb if (left == 0 and right == w and w <= 512) else rgb.crop((left, 0, right, 64))
-                vw = max(1, min(right - left, 512))
-                bucket = next((b for b in V2_RECOGNIZER_BUCKETS if vw <= b), 512)
-                t_in, _ = preprocess_crop_per_crop_std(crop, bucket_width=bucket, valid_width=vw)
-                vt = max(1, (vw + 3) // 4)
-                by_bucket[bucket].append((idx, win_i, t_in[0], ori, vt))
-
-        item_logps: list[list[torch.Tensor | None]] = [[None for _ in r] for r in item_ranges]
-        with torch.inference_mode():
-            for bucket, group in by_bucket.items():
-                for s in range(0, len(group), 64):
-                    chunk = group[s : s + 64]
-                    xs = torch.stack([g[2] for g in chunk], dim=0).to(device)
-                    oris = torch.tensor([g[3] for g in chunk], dtype=torch.int64, device=device)
-                    vts = torch.tensor([g[4] for g in chunk], dtype=torch.int64, device=device)
-                    logits = model(xs, oris, vts).detach().cpu().float()
-                    folded = fold_parenthesis_logits(logits, c2i, drop_aliases=False)
-                    for b_i, (orig_idx, win_i, _, _, vt) in enumerate(chunk):
-                        item_logps[orig_idx][win_i] = F.log_softmax(folded[:vt, b_i, :], dim=-1)
-
-        pg, pl = [""] * len(entries), [""] * len(entries)
-        for idx in range(len(entries)):
-            lp = stitch_window_logps([x for x in item_logps[idx] if x is not None], item_ranges[idx])
-            d = decode_with_config(lp, i2c, cfg_r1, lm=lm_v3)
-            pg[idx] = normalize_digits(normalize_parentheses(d["greedy"])).strip()
-            pl[idx] = normalize_digits(normalize_parentheses(d["text"])).strip()
-            tr = entries[idx]["text"]
-            new_chs = [c for c in tr if c in new_chars_set]
-            if new_chs:
-                oov_details.append({
-                    "split": sname,
-                    "new_chars": new_chs,
-                    "truth": tr,
-                    "greedy": pg[idx],
-                    "charlm_v3": pl[idx],
-                    "hit_greedy": all(c in pg[idx] for c in new_chs),
-                    "hit_charlm_v3": all(c in pl[idx] for c in new_chs),
-                })
-        preds_g[sname] = pg
-        preds_lm[sname] = pl
-
-    return preds_g, preds_lm, oov_details
-
+from src.recognition.lineage_evaluation import (DEFAULT_VOCAB, DEFAULT_CHAR_LM_V3, load_arm_arch, decode_arm, score_digits, _levenshtein)
 
 def main() -> int:
     ap = argparse.ArgumentParser()
@@ -222,7 +70,7 @@ def main() -> int:
             label_by_pid[rec["page_id"]] = rec
 
     all_loaded = preload(PRIOR_MANIFESTS, label_by_pid) + preload(BATCH6_MANIFESTS, label_by_pid)
-    standing = standing_mod._load_standing_cohorts()
+    standing = standing_evaluation.load_cohorts()
     print(f"[EVAL {tag}] Preloaded {sum(len(e) for _, e in all_loaded)} held-out crops in {time.perf_counter()-t0:.1f}s", flush=True)
 
     if args.bn_ref_ckpt:
@@ -249,7 +97,7 @@ def main() -> int:
             report["bn_147_identical_to_ref"] = bn_match
             print(f"[CHECK] 147 BN buffers identical to ref: {bn_match}/147", flush=True)
 
-        st = standing_mod._eval_standing(model, i2c, device, standing)
+        st = standing_evaluation.evaluate(model, i2c, device, standing)
         pg, pl, oov_det = decode_arm(model, all_loaded, c2i, i2c, lm_v3, device, new_chars_set)
         g_comb = score_group(all_loaded, pg, new_chars_set)
         lm_comb = score_group(all_loaded, pl, new_chars_set)

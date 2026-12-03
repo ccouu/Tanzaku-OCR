@@ -18,11 +18,11 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-ROOT = Path(r"D:\profolio\japanese_translation")
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from outputs.recognition.experiments.l2_v13_oov76_a4b2_20261130.eval_l2_v13 import (
+from src.recognition.evaluation_cohorts import (
     BATCH6_MANIFESTS,
     LABELS_2259,
     LABELS_BATCH6,

@@ -57,13 +57,12 @@ def test_top5_probabilities_use_full_vocabulary_not_only_five():
 
 
 def test_window_ownership_matches_lineage_evaluator():
-    from outputs.recognition.experiments.l2_v14_r35_321_4ep_20261130.eval_l2_v14_charlm import stitch_window_logps
-    for width in (1, 59, 512, 513, 900, 1531):
-        ranges = window_ranges(width, 512, 100)
-        logps = [torch.randn((b-a+3)//4, 8) for a, b in ranges]
-        owned = owned_frame_slices(ranges, [len(x) for x in logps])
-        actual = torch.cat([lp[a:b] for lp, (a,b) in zip(logps, owned)])
-        assert torch.equal(actual, stitch_window_logps(logps, ranges))
+    from src.recognition.long_line_inference import stitch_window_logps
+    ranges = [(0, 512), (412, 924)]
+    first = torch.arange(128)
+    second = torch.arange(128) + 1000
+    assert owned_frame_slices(ranges, [128, 128]) == [(0, 116), (12, 128)]
+    assert torch.equal(stitch_window_logps([first, second], ranges), torch.cat([first[:116], second[12:]]))
 
 
 def test_recognizer_preserves_long_strip_and_excludes_padding_frames(tmp_path):

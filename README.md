@@ -6,7 +6,7 @@ A staged pipeline for handwritten Japanese menu detection, recognition, and mobi
 | --- | --- |
 | 1 — Data preparation | Lexicon, synthetic datasets, photo collection and augmentation delivered; reviewed real text crops and hybrid assembly pending. |
 | 2 — Text detection | Reviewed annotations and YOLO11n-OBB training delivered; accuracy gates unmet and fresh-photo inspection pending. |
-| 3 — Recognition | Production registry: L2_v06 epoch02 EMA. Core experiment candidate: Step1000 RAW2105; see the preferred checkpoint record for metrics and remaining retention failures. |
+| 3 — Recognition | The [recognition registry](src/recognition/current_model.json) identifies the promoted model. Inspector and iOS recipes pin their own candidates. |
 | 4 — Mobile app | Flutter UI + iPhone Core ML foundation and Windows demo authorized; shutter-triggered full-menu processing. See Stage4 docs for actual implementation/verification status. |
 
 Use Python 3.12. Stage 1 dependencies are in `requirements-stage1.txt`; Stage 2 local proposal dependencies are in `requirements-stage2.txt`. Colab training pins its own Ultralytics version; see the training guide. Existing `python -m scripts...` commands remain supported.
@@ -33,7 +33,7 @@ Open the review editor at http://localhost:7860. No training or remote session s
 | `checkpoints/` | Selected detector weights and model provenance |
 | `.cache/` | Local test scratch and runtime settings |
 
-[Workflow](WORKFLOW.md) · [Overview and handoffs](docs/overview.md) · [Stage 1 guide](docs/stage1_data/README.md) · [Stage 2 guide](docs/stage2_detection/README.md) · [Stage 3 guide](docs/stage3_recognition/README.md) · [Migration notes](docs/reorganization.md)
+[Workflow](WORKFLOW.md) · [Overview and handoffs](docs/overview.md) · [Stage 1 guide](docs/stage1_data/README.md) · [Stage 2 guide](docs/stage2_detection/README.md) · [Stage 3 guide](docs/stage3_recognition/README.md) · [Refactoring plan](docs/project_refactoring_plan.md)
 
 Generated menu prompt text and detector proposals are unverified. Reviewed detector boxes do not establish OCR transcription ground truth. Source notices and licensing metadata remain with their assets.
 
@@ -48,7 +48,7 @@ archive remain local and are excluded from Git. Running training or data-backed
 evaluations requires restoring the separately managed assets at the documented
 paths. Image galleries linked from reports also require those generated assets.
 
-The reusable recognition implementation remains V27. Recent V29–V31 pilot
+Active training uses the [unified recognition pipeline](docs/stage3_recognition/unified_training_pipeline.md). Historical V29–V31 pilot
 scripts are tracked under `outputs/recognition/`; generated output from those
 scripts remains ignored. See the [V31 curated-term analysis](outputs/recognition/pilots/v31_curated_short_2000/analysis.md)
 and [single-character decoder analysis](outputs/recognition/evaluation/v31_onechar_blank_decoders/analysis.md).

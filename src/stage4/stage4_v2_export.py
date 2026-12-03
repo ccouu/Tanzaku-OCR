@@ -22,6 +22,7 @@ import shutil
 import sys
 from typing import Any, Optional
 
+from src.recognition.preprocessing import V2_STD_FLOOR, V2_RECOGNIZER_BUCKETS, preprocess_crop_per_crop_std
 import numpy as np
 from PIL import Image
 import torch
@@ -45,10 +46,8 @@ from src.stage4.coreml_export import (
 )
 
 STAGE4_V2_BUNDLE_ID = "stage4_l2v09_ema_2250_ppv6_lmv2_lexv3_20261128"
-V2_RECOGNIZER_BUCKETS: tuple[int, ...] = (64, 128, 256, 384, 512)
 V2_VALID_T_MIN = 1
 V2_VALID_T_MAX = 128
-V2_STD_FLOOR = 0.05
 V2_DETECTOR_SIZE = 960
 V2_DET_IMAGENET_MEAN = (0.485, 0.456, 0.406)
 V2_DET_IMAGENET_STD = (0.229, 0.224, 0.225)
@@ -168,37 +167,6 @@ def load_pinned_v2_recognizer(root: Path = ROOT, device: str = "cpu") -> tuple[M
     model.to(torch.device(device)).eval()
     state_sha = compute_model_state_sha256(model)
     return model, bundle, state_sha
-
-
-def preprocess_crop_per_crop_std(
-    rgb_img: Image.Image,
-    *,
-    bucket_width: int,
-    valid_width: int | None = None,
-    std_floor: float = V2_STD_FLOOR,
-) -> tuple[torch.Tensor, int]:
-    """Prepare [1, 3, 64, bucket_width] float32 tensor with per_crop_std(std_floor=0.05, valid_only=True)
-    and physical replicate-padding on the right edge (matching L2_v08/L2_v09 training & eval).
-    """
-    rgb = rgb_img.convert("RGB")
-    if rgb.height != 64:
-        rw = max(1, min(bucket_width, int(round(rgb.width * 64.0 / rgb.height))))
-        rgb = rgb.resize((rw, 64), Image.Resampling.BICUBIC)
-    arr = np.asarray(rgb, dtype=np.float32) / 255.0  # [64, W, 3]
-    w = arr.shape[1]
-    vw = int(valid_width) if valid_width is not None else w
-    vw = max(1, min(vw, w, bucket_width))
-    if w < bucket_width:
-        pad = np.repeat(arr[:, w - 1 : w, :], bucket_width - w, axis=1)
-        arr = np.concatenate([arr, pad], axis=1)
-    elif w > bucket_width:
-        arr = arr[:, :bucket_width, :]
-    chw = torch.from_numpy(arr.transpose(2, 0, 1).copy())  # [3, 64, bucket_width]
-    ref = chw[..., :vw] if 0 < vw < chw.shape[-1] else chw
-    m = ref.mean(dim=(-2, -1), keepdim=True)
-    s = ref.std(dim=(-2, -1), keepdim=True, unbiased=False).clamp(min=float(std_floor))
-    norm = (chw - m) / s
-    return norm[None, ...], vw
 
 
 def preprocess_ppv6_det_960(rgb: Image.Image, target_size: int = V2_DETECTOR_SIZE) -> tuple[np.ndarray, dict[str, float]]:

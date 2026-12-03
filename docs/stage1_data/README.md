@@ -21,4 +21,10 @@ python -m scripts.data.verify_menu_augmentation --data-root data/processed/augme
 
 The 1,100-pair and 500-pair augmentation runs remain separate. Do not combine correlated crops as independent examples. Retain the existing generation ledger and source licenses.
 
+## Collection & local review contracts (2026-12-03)
+
+- **Shared `src/` implementations:** Both manual photo labellers share [src/data/photo_label_review.py](../../src/data/photo_label_review.py) and [src/data/photo_label_review.html](../../src/data/photo_label_review.html). Together with [src/data/menu_selection_review.py](../../src/data/menu_selection_review.py) ([src/data/menu_selection_review.html](../../src/data/menu_selection_review.html)), they use the shared loopback write capability in [src/common/local_review.py](../../src/common/local_review.py) and [src/common/review_capability.js](../../src/common/review_capability.js). Saved photo identity is resolved strictly from the server inventory.
+- **Printed session write URL & packaged UI resources:** Open the launch URL printed by the review server process — its URL fragment authorizes edits for that browser session. Share the plain URL (without fragment) for read-only viewing. Include the `.html` and `.js` resources when packaging these UIs, and restart older running processes to pick up changes.
+- **Streaming scrape limits:** [src/data/tabelog_collection.py](../../src/data/tabelog_collection.py) enforces decoded response byte caps during streaming rather than buffering unbounded responses in memory.
+
 [Summary and limitations](stage1_summary.md) · [Augmentation](menu_augmentation.md) · [Photo collection](tabelog_scraper_review.md)

@@ -203,3 +203,36 @@ def test_menu_collection_skips_empty_venues_and_preserves_no_fake_text(tmp_path,
     assert verify(tmp_path,target=2)['photo_kind']=='menu'
     with pytest.raises(ValueError,match='Cannot mix'):
         crawler.run_crawler(tmp_path,target=2,delay=1,photo_kind='interior')
+def test_public_client_stops_oversized_html_while_streaming(monkeypatch):
+    from src.data.tabelog_collection import PublicClient
+    import pytest
+
+    class OversizedPage:
+        headers = {"Content-Type": "text/html"}
+        status_code = 200
+        is_redirect = False
+        closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.closed = True
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            for _ in range(4 * 1024 * 1024 // chunk_size + 1):
+                yield bytes(chunk_size)
+            pytest.fail("Client continued consuming an oversized page")
+
+    page = OversizedPage()
+    client = PublicClient(delay=0)
+    def get(url, **kwargs):
+        assert kwargs["stream"] and not kwargs["allow_redirects"]
+        return page
+    monkeypatch.setattr(client.session, "get", get)
+    with pytest.raises(ValueError, match="byte limit"):
+        client.get("https://tabelog.com/")
+    assert page.closed

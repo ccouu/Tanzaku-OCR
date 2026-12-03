@@ -1,24 +1,21 @@
 """Evaluate recognition checkpoints on Clean Held-Out Benchmark v2 (13,269 crops, overlap512 + CharLM v3 + Digits)."""
 from __future__ import annotations
 
-import argparse
-from collections import defaultdict
 import json
 from pathlib import Path
 import sys
 import time
 from typing import Any
 
-from PIL import Image
 import torch
 
-ROOT = Path(r"D:\profolio\japanese_translation")
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from outputs.recognition.experiments.l2_v13_oov76_a4b2_20261130.eval_l2_v13 import LEDGER_P
-from outputs.recognition.experiments.l2_v14_r35_321_4ep_20261130.eval_l2_v14_charlm import score_group
-from scripts.recognition.eval_lineage_checkpoint import (
+from src.recognition.evaluation_cohorts import LEDGER_P
+from src.recognition.evaluation_cohorts import score_group
+from src.recognition.lineage_evaluation import (
     DEFAULT_CHAR_LM_V3,
     DEFAULT_VOCAB,
     decode_arm,
@@ -27,34 +24,9 @@ from scripts.recognition.eval_lineage_checkpoint import (
 )
 from src.recognition.char_lm_beam import ImmutableCharNGramLM
 from src.recognition.checkpointing import sha256_file
-from src.recognition.label_normalization import normalize_digits, normalize_parentheses
-from src.recognition.model import ARCH_SPECS
 
-CLEAN_V2_MANIFEST = ROOT / "data/processed/recognition/clean_heldout_v2_20261201/clean_heldout_v2.jsonl"
+from src.recognition.evaluation_cohorts import CLEAN_V2_MANIFEST, load_clean_v2
 OUT_REPORT = ROOT / "data/processed/recognition/clean_heldout_v2_20261201/eval_clean_v2_l4v6_l4v5_l2v14.json"
-
-
-def load_clean_v2(manifest_p: Path) -> list[tuple[str, list[dict[str, Any]]]]:
-    by_split: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    with manifest_p.open("r", encoding="utf-8") as f:
-        for line in f:
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            with Image.open(r["image_abs"]) as im:
-                rgb = im.convert("RGB")
-                if rgb.height != 64:
-                    nw = max(8, int(round(rgb.width * 64.0 / max(1, rgb.height))))
-                    rgb = rgb.resize((nw, 64), Image.Resampling.BICUBIC)
-            txt = normalize_digits(normalize_parentheses(str(r["text"]))).strip()
-            by_split[r["split"]].append({
-                "rgb": rgb,
-                "ori": int(r["orientation_flag"]),
-                "text": txt,
-                "rating": str(r.get("rating") or ""),
-                "is_hw": bool(r.get("is_hw", False)),
-            })
-    return [(k, by_split[k]) for k in sorted(by_split.keys())]
 
 
 def main() -> int:

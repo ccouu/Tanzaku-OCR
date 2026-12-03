@@ -184,17 +184,38 @@ class ImmutableCharNGramLM:
             )
 
     def step_logp(self, p3: str, p2: str, p1: str, ch: str, *, digit_neutral: bool) -> float:
-        if digit_neutral:
-            if "0" <= ch <= "9":
-                return self.uniform_digit_lp
-            if self.context_transform == CTX_DIG_UNK_V2:
-                if "0" <= p1 <= "9":
-                    p1 = "<DIG>"
-                if "0" <= p2 <= "9":
-                    p2 = "<DIG>"
-                if "0" <= p3 <= "9":
-                    p3 = "<DIG>"
+        is_dig = digit_neutral and len(ch) == 1 and "0" <= ch <= "9"
+        if digit_neutral and self.context_transform == CTX_DIG_UNK_V2:
+            if len(p1) == 1 and "0" <= p1 <= "9":
+                p1 = "<DIG>"
+            if len(p2) == 1 and "0" <= p2 <= "9":
+                p2 = "<DIG>"
+            if len(p3) == 1 and "0" <= p3 <= "9":
+                p3 = "<DIG>"
         V = self.vocab_size
+        if is_dig:
+            p_u = sum(self.p_uni.get(d, self.default_uni) for d in "0123456789") / 10.0
+            bt = self.bi_tot.get(p1, 0)
+            if bt > 0:
+                row = self.bi[p1]
+                p_b = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_u * V) / (bt + 0.5 * V)
+            else:
+                p_b = p_u
+            k2 = f"{p2}\t{p1}"
+            tt = self.tri_tot.get(k2, 0)
+            if tt > 0:
+                row = self.tri[k2]
+                p_t = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_b * V) / (tt + 0.5 * V)
+            else:
+                p_t = p_b
+            k3 = f"{p3}\t{p2}\t{p1}"
+            qt = self.quad_tot.get(k3, 0)
+            if qt > 0:
+                row = self.quad[k3]
+                p_q = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_t * V) / (qt + 0.5 * V)
+            else:
+                p_q = p_t
+            return math.log(max(1e-12, 0.45 * p_q + 0.30 * p_t + 0.15 * p_b + 0.10 * p_u))
         p_u = self.p_uni.get(ch, self.default_uni)
         bt = self.bi_tot.get(p1, 0)
         p_b = (self.bi[p1].get(ch, 0) + 0.5 * p_u * V) / (bt + 0.5 * V) if bt > 0 else p_u
@@ -418,16 +439,38 @@ class CharNGramLM:
         self.quad_tot = {k: sum(v.values()) for k, v in quad.items()}
 
     def step_logp(self, p3: str, p2: str, p1: str, ch: str) -> float:
+        is_dig = self.digit_neutral and len(ch) == 1 and "0" <= ch <= "9"
         if self.digit_neutral:
-            if "0" <= ch <= "9":
-                return self.uniform_digit_lp
-            if "0" <= p1 <= "9":
+            if len(p1) == 1 and "0" <= p1 <= "9":
                 p1 = "<DIG>"
-            if "0" <= p2 <= "9":
+            if len(p2) == 1 and "0" <= p2 <= "9":
                 p2 = "<DIG>"
-            if "0" <= p3 <= "9":
+            if len(p3) == 1 and "0" <= p3 <= "9":
                 p3 = "<DIG>"
         V = self.vocab_size
+        if is_dig:
+            p_u = sum(self.p_uni.get(d, self.default_uni) for d in "0123456789") / 10.0
+            bt = self.bi_tot.get(p1, 0)
+            if bt > 0:
+                row = self.bi[p1]
+                p_b = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_u * V) / (bt + 0.5 * V)
+            else:
+                p_b = p_u
+            k2 = f"{p2}\t{p1}"
+            tt = self.tri_tot.get(k2, 0)
+            if tt > 0:
+                row = self.tri[k2]
+                p_t = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_b * V) / (tt + 0.5 * V)
+            else:
+                p_t = p_b
+            k3 = f"{p3}\t{p2}\t{p1}"
+            qt = self.quad_tot.get(k3, 0)
+            if qt > 0:
+                row = self.quad[k3]
+                p_q = (sum(row.get(d, 0) for d in "0123456789") / 10.0 + 0.5 * p_t * V) / (qt + 0.5 * V)
+            else:
+                p_q = p_t
+            return math.log(max(1e-12, 0.45 * p_q + 0.30 * p_t + 0.15 * p_b + 0.10 * p_u))
         p_u = self.p_uni.get(ch, self.default_uni)
         bt = self.bi_tot.get(p1, 0)
         p_b = (self.bi[p1].get(ch, 0) + 0.5 * p_u * V) / (bt + 0.5 * V) if bt > 0 else p_u

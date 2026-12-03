@@ -17,7 +17,7 @@ from torch.utils.data import DataLoader
 
 from .metrics import align_errors,summarise,decode_with_blank_penalty
 from .utils import fit_margins,seed_all,sha,loss_for,training_device,write_json
-from .checkpointing import cpu_snapshot,save_atomic
+from .checkpointing import load_checkpoint,cpu_snapshot,save_atomic
 from .data import collate,preprocess
 from .datasets import FontLines,Minimum128,GuardedLines,canvas_for
 from .model import MenuRecognizer
@@ -167,7 +167,7 @@ def run(args):
     work=args.output;work.mkdir(parents=True,exist_ok=True);status=lambda **kw:write_json(work/'status.json',kw)
     try:
         torch.set_num_threads(4);seed_all(args.seed);device=training_device('cuda:0','RTX 3070')
-        source=torch.load(args.checkpoint,map_location='cpu',weights_only=False);cfg=source['config'];source_sha=sha(args.checkpoint)
+        source=load_checkpoint(args.checkpoint);cfg=source['config'];source_sha=sha(args.checkpoint)
         root=Path('data/datasets/recognition/v27_fonts');manifest=json.loads((root/'manifest.json').read_text())
         if sha(root/'labels.jsonl')!=manifest['labels_sha256']:raise ValueError('Font dataset changed')
         train=TrainingLines(root,'train',cfg['mean'],cfg['std'])
@@ -215,7 +215,7 @@ def run(args):
             epoch=epoch,updates=updates,best_cer=best_score,baseline_retention=baseline,
             rng_python=random.getstate(),rng_numpy=np.random.get_state(),rng_torch=torch.get_rng_state(),rng_cuda=torch.cuda.get_rng_state_all())
         if (work/'last.pt').exists():
-            saved=torch.load(work/'last.pt',map_location='cpu',weights_only=False);model.load_state_dict(saved['model']);optimizer.load_state_dict(saved['optimizer'])
+            saved=load_checkpoint(work/'last.pt');model.load_state_dict(saved['model']);optimizer.load_state_dict(saved['optimizer'])
             start=saved['epoch'];updates=saved['updates'];best_score=saved['best_cer'];best_state=saved['best_checkpoint'];baseline=saved['baseline_retention'];save_atomic(work/'best.pt',best_state)
             if best_state['epoch']==0:
                 initial=json.loads((work/'initial.json').read_text(encoding='utf-8'))
@@ -260,10 +260,10 @@ def run(args):
             if args.stop_after_epoch and epoch==args.stop_after_epoch:
                 status(state='smoke_checkpoint_boundary',epoch=epoch,updates=updates);return
         final_tests={}
-        for name,state in [('baseline',source),('best',best_state),('last',torch.load(work/'last.pt',map_location='cpu',weights_only=False))]:
+        for name,state in [('baseline',source),('best',best_state),('last',load_checkpoint(work/'last.pt'))]:
             model.load_state_dict(state['model']);final_tests[name]=evaluate(model,reserved,device)
         write_json(work/'reserved_strong_final.json',final_tests)
-        last=torch.load(work/'last.pt',map_location='cpu',weights_only=False)
+        last=load_checkpoint(work/'last.pt')
         deltas={int(v-source['model'][k]) for k,v in last['model'].items() if k.endswith('num_batches_tracked')}
         if deltas!={updates} or sha(args.checkpoint)!=source_sha:raise ValueError('Final checkpoint audit failed')
         write_json(work/'completion.json',dict(epochs=args.epochs,updates=updates,best_epoch=best_state['epoch'],best_score=best_score,

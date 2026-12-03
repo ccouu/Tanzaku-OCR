@@ -15,8 +15,12 @@ def test_clean_hotpepper_title():
 def test_digit_neutral_and_gz_roundtrip(tmp_path: Path):
     char_to_id = {"ニ": 1, "二": 2, "ラ": 3, "人": 4, "前": 5, "0": 6, "8": 7, "1": 8}
     lm_dn = CharNGramLM._from_weighted_strings([("ニラ", 20), ("二人前", 20), ("100", 50)], char_to_id, digit_neutral=True)
-    assert lm_dn.step_logp("<BOS>", "1", "0", "0") == math.log(0.1)
-    assert lm_dn.step_logp("<BOS>", "1", "0", "8") == math.log(0.1)
+    assert math.isclose(
+        lm_dn.step_logp("<BOS>", "1", "0", "0"),
+        lm_dn.step_logp("<BOS>", "1", "0", "8"),
+        rel_tol=1e-9,
+    )
+    assert lm_dn.step_logp("<BOS>", "<BOS>", "ニ", "0") < math.log(0.1)
 
     gz_dn = tmp_path / "lm_dn.json.gz"
     lm_dn.save_gz(gz_dn)

@@ -29,7 +29,8 @@ from src.recognition.bn_calibration import (
     freeze_all_bn_eval,
     snapshot_bn_buffers,
 )
-from src.recognition.checkpointing import resolve_checkpoint_state, save_atomic_with_sha256, sha256_file
+from src.recognition.checkpointing import load_checkpoint, resolve_checkpoint_state, save_atomic_with_sha256, sha256_file
+from src.recognition.preprocessing import normalize_crop_tensor
 from src.recognition.data import IMAGENET_MEAN, IMAGENET_STD, decode
 from src.recognition.ema import FrozenAwareEMA, export_canonical_model_state
 from src.recognition.losses import compute_masked_canonical_teacher_kl, compute_mixed_ctc_and_blank_nll
@@ -76,38 +77,6 @@ def _resolve_record_image(base_dir: Path, images_dir: Path, image_rel: str) -> P
         return alt
     return cand
 
-
-def normalize_crop_tensor(
-    img_chw: torch.Tensor,
-    mode: str = "imagenet",
-    *,
-    mean: torch.Tensor | None = None,
-    std: torch.Tensor | None = None,
-    std_floor: float = 1e-3,
-    valid_width: int | None = None,
-) -> torch.Tensor:
-    """Shared input normalization for both training and inference (CHW float32 in [0, 1]).
-
-    - "imagenet": standard channel-wise ImageNet mean/std.
-    - "per_crop_std": per-crop independent standardization across (H, W) with `clamp(min=std_floor)`.
-      When `valid_width` is provided (and `0 < valid_width < W`), mean/std are computed strictly over
-      the unpadded content `img_chw[..., :valid_width]` so stored right-padding does not bias stats.
-    """
-    if mode == "per_crop_std":
-        if valid_width is not None and 0 < int(valid_width) < int(img_chw.shape[-1]):
-            ref = img_chw[..., : int(valid_width)]
-        else:
-            ref = img_chw
-        m = ref.mean(dim=(-2, -1), keepdim=True)
-        s = ref.std(dim=(-2, -1), keepdim=True, unbiased=False).clamp(min=float(std_floor))
-        return (img_chw - m) / s
-    if mode == "imagenet":
-        if mean is None:
-            mean = torch.tensor(IMAGENET_MEAN, dtype=img_chw.dtype, device=img_chw.device).view(-1, 1, 1)
-        if std is None:
-            std = torch.tensor(IMAGENET_STD, dtype=img_chw.dtype, device=img_chw.device).view(-1, 1, 1)
-        return (img_chw - mean) / std
-    raise ValueError(f"Unknown input_norm_mode={mode!r}; expected 'imagenet' or 'per_crop_std'")
 
 
 class RenderedLineDataset(Dataset):
@@ -251,9 +220,10 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _capture_rng_state() -> dict[str, Any]:
+    algo, keys, pos, has_gauss, cached = np.random.get_state()
     state: dict[str, Any] = {
         "python": random.getstate(),
-        "numpy": np.random.get_state(),
+        "numpy": (algo, keys.tolist(), pos, has_gauss, cached),
         "torch": torch.get_rng_state(),
     }
     if torch.cuda.is_available():
@@ -802,7 +772,7 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
     resumed_prior_artifacts_not_in_outdir: dict[str, str] = {}
 
     if config.resume_ckpt is not None and not config.smoke_only:
-        ckpt = torch.load(config.resume_ckpt, map_location="cpu", weights_only=False)
+        ckpt = load_checkpoint(config.resume_ckpt)
         if ckpt.get("config_signature") != cfg_sig:
             raise ValueError(
                 f"Resume checkpoint {config.resume_ckpt} config_signature mismatch: "
