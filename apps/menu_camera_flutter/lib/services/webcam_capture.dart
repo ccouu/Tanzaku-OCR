@@ -12,11 +12,13 @@ class WebcamFrame {
     required this.pngBytes,
     required this.streamWidth,
     required this.streamHeight,
+    this.nativeFrameId,
   });
 
   final Uint8List pngBytes;
   final int streamWidth;
   final int streamHeight;
+  final String? nativeFrameId;
 }
 
 abstract class WebcamController {

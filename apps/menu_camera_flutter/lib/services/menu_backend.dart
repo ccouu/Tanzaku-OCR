@@ -12,7 +12,14 @@ import 'package:http/http.dart' as http;
 import '../models/contracts.dart';
 import 'ios_coreml_backend.dart';
 
-export 'ios_coreml_backend.dart' show IosCoreMLBackend, IosCoreMLNativeBridge;
+export 'ios_coreml_backend.dart'
+    show
+        IosCoreMLBackend,
+        IosCoreMLNativeBridge,
+        LiveSpotlightCapableIosCoreMLBridge,
+        LiveSpotlightItem,
+        LiveSpotlightResult,
+        NativeFrameCapableIosCoreMLBridge;
 
 /// Select platform backend explicitly: iOS routes to native Core ML plugin (never localhost Python);
 /// Windows/Web desktop routes to local Python reference backend.
@@ -36,12 +43,14 @@ abstract class MenuBackend {
     required int streamHeight,
     required String captureSource,
     required AppSettings settings,
+    String? nativeFrameId,
   });
   Future<PageRun> startReprocess({
     required String captureId,
     required AppSettings settings,
   });
   Future<PageRun> fetchRun(String runId);
+  Stream<PageRun>? watchRun(String runId) => null;
   Future<void> cancelRun(String runId);
   Future<Uint8List> fetchCaptureImage(String captureId);
 }
@@ -90,6 +99,7 @@ class DesktopReferenceBackend implements MenuBackend {
     required int streamHeight,
     required String captureSource,
     required AppSettings settings,
+    String? nativeFrameId,
   }) async {
     if (_token == null) await initialize();
     final resp = await _client.post(
@@ -150,6 +160,9 @@ class DesktopReferenceBackend implements MenuBackend {
     }
     return PageRun.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
   }
+
+  @override
+  Stream<PageRun>? watchRun(String runId) => null;
 
   @override
   Future<void> cancelRun(String runId) async {

@@ -54,6 +54,19 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   String? _selectedCropId;
   bool _timingsExpanded = false;
   Timer? _pollTimer;
+  StreamSubscription<PageRun>? _runSubscription;
+
+  // Live Spotlight Mode state (1–3 dishes inside centered reticle, zero-PNG native ROI)
+  static const double _spotRoiX = 0.14;
+  static const double _spotRoiY = 0.22;
+  static const double _spotRoiW = 0.72;
+  static const double _spotRoiH = 0.34;
+  bool _spotlightActive = false;
+  bool _spotlightPaused = false;
+  bool _spotlightLoopRunning = false;
+  LiveSpotlightResult? _spotlightResult;
+  DateTime? _spotlightLastNonEmptyAt;
+  String? _spotlightError;
 
   // Frontend monotonic Stopwatch (independent of server clocks — zero cross-process subtraction)
   Stopwatch? _clientStopwatch;
@@ -100,9 +113,98 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
 
   @override
   void dispose() {
+    _spotlightActive = false;
     _pollTimer?.cancel();
+    unawaited(_runSubscription?.cancel());
     _webcam.dispose();
     super.dispose();
+  }
+
+  bool get _supportsLiveSpotlight {
+    final b = widget.backend;
+    return b is IosCoreMLBackend && b.supportsLiveSpotlight;
+  }
+
+  void _stopSpotlight({bool updateUi = true}) {
+    final wasActive = _spotlightActive;
+    _spotlightActive = false;
+    _spotlightPaused = false;
+    if (wasActive && widget.backend is IosCoreMLBackend) {
+      unawaited((widget.backend as IosCoreMLBackend).clearLiveSpotlightCache());
+    }
+    if (updateUi && mounted) {
+      setState(() {
+        _spotlightResult = null;
+        _spotlightError = null;
+      });
+    }
+  }
+
+  void _toggleSpotlight() {
+    if (_spotlightActive) {
+      _stopSpotlight();
+      return;
+    }
+    setState(() {
+      _spotlightActive = true;
+      _spotlightPaused = false;
+      _spotlightError = null;
+      _spotlightResult = null;
+      _spotlightLastNonEmptyAt = null;
+    });
+    unawaited(_runSpotlightLoop());
+  }
+
+  Future<void> _runSpotlightLoop() async {
+    if (_spotlightLoopRunning) return;
+    _spotlightLoopRunning = true;
+    try {
+      while (_spotlightActive && mounted && _stillImageBytes == null) {
+        if (_spotlightPaused || !_webcam.isReady) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          continue;
+        }
+        try {
+          final backend = widget.backend as IosCoreMLBackend;
+          final res = await backend.runLiveSpotlightStep(
+            roiX: _spotRoiX,
+            roiY: _spotRoiY,
+            roiW: _spotRoiW,
+            roiH: _spotRoiH,
+            settings: _settings,
+            maxCrops: 3,
+          );
+          if (!mounted || !_spotlightActive) break;
+          final now = DateTime.now();
+          if (res.items.isNotEmpty) {
+            _spotlightLastNonEmptyAt = now;
+            setState(() {
+              _spotlightResult = res;
+              _spotlightError = null;
+            });
+          } else {
+            // Brief 650ms hold to avoid blank flicker on single blurry frames.
+            final holdElapsed = _spotlightLastNonEmptyAt == null
+                ? 9999
+                : now.difference(_spotlightLastNonEmptyAt!).inMilliseconds;
+            if (holdElapsed > 650) {
+              setState(() {
+                _spotlightResult = res;
+                _spotlightError = null;
+              });
+            }
+          }
+        } catch (e) {
+          if (!mounted || !_spotlightActive) break;
+          setState(() => _spotlightError = '$e');
+          await Future<void>.delayed(const Duration(milliseconds: 250));
+        }
+        // Short cool-down between cycles to keep iPhone thermals low.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+      }
+    } finally {
+      _spotlightLoopRunning = false;
+    }
   }
 
   Future<Size> _decodeImageSize(Uint8List bytes, int hintW, int hintH) async {
@@ -135,8 +237,12 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     required Stopwatch clientSw,
     required String actionLabel,
     required double captureEncodeMs,
+    String? nativeFrameId,
   }) async {
+    _stopSpotlight(updateUi: false);
     _pollTimer?.cancel();
+    unawaited(_runSubscription?.cancel());
+    _runSubscription = null;
     if (_activeRun != null && !_activeRun!.isTerminal) {
       unawaited(widget.backend.cancelRun(_activeRun!.runId));
     }
@@ -165,6 +271,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         streamHeight: streamHeight > 0 ? streamHeight : sz.height.toInt(),
         captureSource: source,
         settings: snapSettings,
+        nativeFrameId: nativeFrameId,
       );
       if (!mounted) return;
       final ackMs = _elapsedMs(clientSw);
@@ -177,7 +284,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         }
       });
       if (!run.isTerminal) {
-        _startPolling(run.runId);
+        _observeRun(run.runId);
       }
     } catch (e) {
       if (!mounted) return;
@@ -189,20 +296,22 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   }
 
   Future<void> _onShutterPressed() async {
-    // Start frontend monotonic stopwatch BEFORE PNG encoding / upload
+    _stopSpotlight(updateUi: false);
+    // Start frontend monotonic stopwatch BEFORE frame capture / inference
     final sw = Stopwatch()..start();
     try {
       final frame = await _webcam.captureExactStreamFrame();
       final encodeMs = _elapsedMs(sw);
       await _submitImage(
         bytes: frame.pngBytes,
-        filename: 'shutter_${DateTime.now().millisecondsSinceEpoch}.png',
+        filename: 'shutter_${DateTime.now().millisecondsSinceEpoch}.jpg',
         streamWidth: frame.streamWidth,
         streamHeight: frame.streamHeight,
         source: 'webcam_stream_buffer',
         clientSw: sw,
         actionLabel: 'Shutter→Result',
         captureEncodeMs: encodeMs,
+        nativeFrameId: frame.nativeFrameId,
       );
     } catch (e) {
       if (!mounted) return;
@@ -278,7 +387,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         }
       });
       if (!run.isTerminal) {
-        _startPolling(run.runId);
+        _observeRun(run.runId);
       }
     } catch (e) {
       if (!mounted) return;
@@ -287,6 +396,41 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         _errorBanner = 'Reprocess failed: $e';
       });
     }
+  }
+
+  void _observeRun(String runId) {
+    _pollTimer?.cancel();
+    unawaited(_runSubscription?.cancel());
+    _runSubscription = null;
+    final stream = widget.backend.watchRun(runId);
+    if (stream != null) {
+      _runSubscription = stream.listen(
+        (updated) {
+          if (!mounted || _expectedRunId != runId) return;
+          setState(() {
+            _activeRun = updated;
+            if (updated.isTerminal && _clientStopwatch != null) {
+              _finishClientStopwatch(_clientStopwatch!);
+            }
+          });
+          if (updated.isTerminal) {
+            unawaited(_runSubscription?.cancel());
+            _runSubscription = null;
+          }
+        },
+        onError: (Object e) {
+          if (!mounted || _expectedRunId != runId) return;
+          setState(() {
+            if (_clientStopwatch != null) {
+              _finishClientStopwatch(_clientStopwatch!);
+            }
+            _errorBanner = 'Run stream error: $e';
+          });
+        },
+      );
+      return;
+    }
+    _startPolling(runId);
   }
 
   void _startPolling(String runId) {
@@ -343,6 +487,8 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
 
   void _onRetake() {
     _pollTimer?.cancel();
+    unawaited(_runSubscription?.cancel());
+    _runSubscription = null;
     _clientStopwatch?.stop();
     final cur = _activeRun;
     if (cur != null && !cur.isTerminal) {
@@ -480,6 +626,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   }
 
   Widget _buildPreviewView() {
+    final spot = _spotlightResult;
     return Container(
       color: Colors.black,
       child: Column(
@@ -489,6 +636,21 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
               fit: StackFit.expand,
               children: [
                 _webcam.buildPreview(),
+                if (_spotlightActive)
+                  IgnorePointer(
+                    child: CustomPaint(
+                      painter: _SpotlightOverlayPainter(
+                        roi: const Rect.fromLTWH(
+                          _spotRoiX,
+                          _spotRoiY,
+                          _spotRoiW,
+                          _spotRoiH,
+                        ),
+                        items: spot?.items ?? const [],
+                        isPaused: _spotlightPaused,
+                      ),
+                    ),
+                  ),
                 if (_webcam.isReady)
                   Positioned(
                     top: 12,
@@ -501,11 +663,20 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        'Live stream: ${_webcam.streamWidth}×${_webcam.streamHeight} (no live inference)',
+                        _spotlightActive
+                            ? 'Live Spotlight • ${_webcam.streamWidth}×${_webcam.streamHeight}'
+                            : 'Live stream: ${_webcam.streamWidth}×${_webcam.streamHeight} (no live inference)',
                         style:
                             const TextStyle(color: Colors.white, fontSize: 12),
                       ),
                     ),
+                  ),
+                if (_spotlightActive)
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: 14,
+                    child: _buildSpotlightCard(spot),
                   ),
               ],
             ),
@@ -516,7 +687,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             child: Wrap(
               alignment: WrapAlignment.center,
-              spacing: 14,
+              spacing: 12,
               runSpacing: 10,
               children: [
                 OutlinedButton.icon(
@@ -525,28 +696,179 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white54),
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
+                        horizontal: 14, vertical: 12),
                   ),
                   onPressed: _onImportImage,
                   icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('Import Menu Image'),
+                  label: const Text('Import'),
                 ),
+                if (_supportsLiveSpotlight)
+                  FilledButton.icon(
+                    key: const Key('live_spotlight_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _spotlightActive
+                          ? const Color(0xFFF59E0B)
+                          : const Color(0xFF1E293B),
+                      foregroundColor:
+                          _spotlightActive ? Colors.black : Colors.white,
+                      side: BorderSide(
+                        color: _spotlightActive
+                            ? const Color(0xFFF59E0B)
+                            : const Color(0xFF10B981),
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 12),
+                    ),
+                    onPressed: _webcam.isReady ? _toggleSpotlight : null,
+                    icon: Icon(_spotlightActive
+                        ? Icons.center_focus_weak
+                        : Icons.center_focus_strong),
+                    label: Text(
+                      _spotlightActive ? 'Stop Spotlight' : 'Live Spotlight',
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
                 FilledButton.icon(
                   key: const Key('shutter_btn'),
                   style: FilledButton.styleFrom(
                     backgroundColor: const Color(0xFF10B981),
                     foregroundColor: Colors.black,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 12),
+                        horizontal: 18, vertical: 12),
                   ),
                   onPressed: _webcam.isReady ? _onShutterPressed : null,
                   icon: const Icon(Icons.camera_alt),
-                  label: const Text('Shutter (Capture Menu)',
+                  label: const Text('Shutter',
                       style: TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSpotlightCard(LiveSpotlightResult? spot) {
+    final items = spot?.items ?? const <LiveSpotlightItem>[];
+    final timingText = spot != null
+        ? '${spot.totalMs.round()} ms (det ${spot.detectMs.round()} + rec ${spot.recMs.round()} + lm ${spot.decodeLookupMs.round()})'
+        : 'scanning...';
+
+    return Container(
+      key: const Key('live_spotlight_card'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xE60F172A),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: _spotlightPaused
+              ? Colors.amberAccent
+              : const Color(0xFF10B981),
+          width: 1.4,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                _spotlightPaused ? Icons.pause_circle : Icons.bolt,
+                size: 16,
+                color: _spotlightPaused
+                    ? Colors.amberAccent
+                    : const Color(0xFF10B981),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _spotlightPaused ? 'Paused • $timingText' : timingText,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              InkWell(
+                key: const Key('spotlight_pause_btn'),
+                onTap: () =>
+                    setState(() => _spotlightPaused = !_spotlightPaused),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    _spotlightPaused ? 'Resume' : 'Freeze',
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_spotlightError != null)
+            Text(
+              'Spotlight error: $_spotlightError',
+              style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            )
+          else if (items.isEmpty)
+            const Text(
+              'Aim the green box at 1–3 menu items...',
+              style: TextStyle(color: Colors.white60, fontSize: 13),
+            )
+          else
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const Divider(height: 10, color: Colors.white12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Flexible(
+                    child: Text(
+                      items[i].japanese,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (items[i].reading.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '(${items[i].reading})',
+                      style: const TextStyle(
+                        color: Colors.white54,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              if (items[i].english.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    items[i].english,
+                    style: const TextStyle(
+                      color: Color(0xFF34D399),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+            ],
         ],
       ),
     );
@@ -853,4 +1175,92 @@ class _BoxesPainter extends CustomPainter {
       old.selectedCropId != selectedCropId ||
       old.transform.scale != transform.scale ||
       old.transform.offset != transform.offset;
+}
+
+class _SpotlightOverlayPainter extends CustomPainter {
+  const _SpotlightOverlayPainter({
+    required this.roi,
+    required this.items,
+    required this.isPaused,
+  });
+
+  final Rect roi;
+  final List<LiveSpotlightItem> items;
+  final bool isPaused;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Rect.fromLTWH(
+      roi.left * size.width,
+      roi.top * size.height,
+      roi.width * size.width,
+      roi.height * size.height,
+    );
+
+    // Dim surround outside the spotlight reticle.
+    final overlayPath = Path()
+      ..addRect(Offset.zero & size)
+      ..addRRect(RRect.fromRectAndRadius(box, const Radius.circular(14)))
+      ..fillType = PathFillType.evenOdd;
+    canvas.drawPath(
+      overlayPath,
+      Paint()..color = Colors.black.withValues(alpha: 0.48),
+    );
+
+    // Draw live detected polygons inside the preview.
+    for (final item in items) {
+      if (item.normalizedPolygon.length < 3) continue;
+      final path = Path()
+        ..moveTo(
+          item.normalizedPolygon.first[0] * size.width,
+          item.normalizedPolygon.first[1] * size.height,
+        );
+      for (var i = 1; i < item.normalizedPolygon.length; i++) {
+        path.lineTo(
+          item.normalizedPolygon[i][0] * size.width,
+          item.normalizedPolygon[i][1] * size.height,
+        );
+      }
+      path.close();
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xFF10B981).withValues(alpha: 0.20)
+          ..style = PaintingStyle.fill,
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = const Color(0xFF34D399)
+          ..strokeWidth = 2.0
+          ..style = PaintingStyle.stroke,
+      );
+    }
+
+    // Crisp corner brackets on the spotlight reticle.
+    final borderColor = isPaused ? Colors.amberAccent : const Color(0xFF10B981);
+    final bracketPaint = Paint()
+      ..color = borderColor
+      ..strokeWidth = 3.2
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    const corner = 22.0;
+
+    // Top-left
+    canvas.drawLine(box.topLeft, box.topLeft + const Offset(corner, 0), bracketPaint);
+    canvas.drawLine(box.topLeft, box.topLeft + const Offset(0, corner), bracketPaint);
+    // Top-right
+    canvas.drawLine(box.topRight, box.topRight + const Offset(-corner, 0), bracketPaint);
+    canvas.drawLine(box.topRight, box.topRight + const Offset(0, corner), bracketPaint);
+    // Bottom-left
+    canvas.drawLine(box.bottomLeft, box.bottomLeft + const Offset(corner, 0), bracketPaint);
+    canvas.drawLine(box.bottomLeft, box.bottomLeft + const Offset(0, -corner), bracketPaint);
+    // Bottom-right
+    canvas.drawLine(box.bottomRight, box.bottomRight + const Offset(-corner, 0), bracketPaint);
+    canvas.drawLine(box.bottomRight, box.bottomRight + const Offset(0, -corner), bracketPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _SpotlightOverlayPainter old) =>
+      old.roi != roi || old.items != items || old.isPaused != isPaused;
 }

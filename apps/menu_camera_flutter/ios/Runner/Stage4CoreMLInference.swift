@@ -321,7 +321,8 @@ final class Stage4CoreMLInference {
     /// exact stride-aware `valid_T` prefix slicing and multi-window (>512px) handling.
     func recognizeCropBatch(
         sourceImage: UIImage,
-        crops: [(polygon: [[Double]], orientationFlag: Int)]
+        crops: [(polygon: [[Double]], orientationFlag: Int)],
+        includePreviewPng: Bool = true
     ) throws -> [[String: Any]] {
         try loadModelsIfNeeded()
         guard let featModel = featExtractorModel,
@@ -346,7 +347,7 @@ final class Stage4CoreMLInference {
                 throw Stage4PluginError.inferenceFailure("Invalid crop polygon at index \(i).")
             }
             let stripCG = try rectifyAndScaleToH64(cgImage: cg, polygon: item.polygon, orientationFlag: item.orientationFlag)
-            let previewPNG = UIImage(cgImage: stripCG).pngData() ?? Data()
+            let previewPNG = includePreviewPng ? (UIImage(cgImage: stripCG).pngData() ?? Data()) : Data()
 
             if stripCG.width > 512 {
                 let ranges = computeWindowRanges(width: stripCG.width, maxWidth: 512, overlap: 100)

@@ -402,5 +402,199 @@ void main() {
       final delHits = lex.searchLogitConstrainedTrie(delLp, i2c, enablePitchDeletionRescue: true);
       expect(delHits.map((h) => h.term), contains('焼餃子'));
     });
+
+    test('Native frame ID bypasses byte transfer, watchRun pushes completion, and Live Spotlight translates ROI', () async {
+      final bridge = _FakeSpotlightAndNativeBridge();
+      final backend = IosCoreMLBackend(
+        bridge: bridge,
+        charToId: const {'焼': 1, '餃': 2, '子': 3},
+        lm: CharNGramLMV2(
+          schemaVersion: 2,
+          contextTransform: 'dig_unk_v2',
+          vocabChars: const ['焼', '餃', '子'],
+          uni: const {'焼': 10, '餃': 10, '子': 10},
+          bi: const {'焼': {'餃': 10}, '餃': {'子': 10}},
+          tri: const {},
+          quad: const {},
+        ),
+        lexiconIndex: LexiconV3Index.fromTerms(['焼餃子']),
+      );
+
+      // 1. Shutter with nativeFrameId uses native frame methods & pushes completion via watchRun
+      final initial = await backend.startCapture(
+        imageBytes: Uint8List.fromList([1, 2, 3, 4]),
+        filename: 'shutter.jpg',
+        streamWidth: 1080,
+        streamHeight: 1920,
+        captureSource: 'ios_avfoundation_stream_buffer',
+        settings: AppSettings.defaults,
+        nativeFrameId: 'ios_frame_77',
+      );
+      final terminal = await backend.watchRun(initial.runId)!.firstWhere((r) => r.isTerminal);
+      expect(terminal.status, 'completed');
+      expect(bridge.nativeDetectorCalls, 1);
+      expect(bridge.byteDetectorCalls, 0);
+
+      // 2. Live Spotlight runs ROI detect -> recognizes -> translates -> normalizes polygon to [0, 1]
+      expect(backend.supportsLiveSpotlight, isTrue);
+      final spot = await backend.runLiveSpotlightStep(
+        roiX: 0.14,
+        roiY: 0.22,
+        roiW: 0.72,
+        roiH: 0.34,
+        settings: AppSettings.defaults,
+      );
+      expect(bridge.spotlightDetectCalls, 1);
+      expect(bridge.spotlightRecCalls, 1);
+      expect(spot.items, hasLength(1));
+      expect(spot.items.first.japanese, '焼餃子');
+      expect(spot.items.first.english, 'Pan-fried Gyoza');
+      for (final pt in spot.items.first.normalizedPolygon) {
+        expect(pt[0], inInclusiveRange(0.0, 1.0));
+        expect(pt[1], inInclusiveRange(0.0, 1.0));
+      }
+    });
   });
+}
+
+class _FakeSpotlightAndNativeBridge
+    implements
+        IosCoreMLNativeBridge,
+        NativeFrameCapableIosCoreMLBridge,
+        LiveSpotlightCapableIosCoreMLBridge {
+  int byteDetectorCalls = 0;
+  int nativeDetectorCalls = 0;
+  int spotlightDetectCalls = 0;
+  int spotlightRecCalls = 0;
+
+  Uint8List _makeProbMapWithBox() {
+    const sz = 64;
+    final floats = Float32List(sz * sz);
+    for (var y = 20; y < 44; y++) {
+      for (var x = 16; x < 48; x++) {
+        floats[y * sz + x] = 0.95;
+      }
+    }
+    return floats.buffer.asUint8List();
+  }
+
+  Uint8List _makeGyozaLogits() {
+    // 3 frames x 4 classes (0=blank, 1=焼, 2=餃, 3=子)
+    final floats = Float32List.fromList([
+      -10, 10, -10, -10,
+      -10, -10, 10, -10,
+      -10, -10, -10, 10,
+    ]);
+    return floats.buffer.asUint8List();
+  }
+
+  @override
+  Future<Map<String, dynamic>> initialize() async => {'status': 'ready'};
+
+  @override
+  Future<Map<String, dynamic>> runDetectorOBB1024(Uint8List imageBytes) async {
+    byteDetectorCalls++;
+    return {
+      'detector_type': 'ppocrv6_dbnet_960',
+      'prob_map_f32': _makeProbMapWithBox(),
+      'canvas_size': 64,
+      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> runDetectorByNativeFrame(String nativeFrameId) async {
+    nativeDetectorCalls++;
+    return {
+      'detector_type': 'ppocrv6_dbnet_960',
+      'prob_map_f32': _makeProbMapWithBox(),
+      'canvas_size': 64,
+      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> runRecognizerCrop({
+    required Uint8List imageBytes,
+    required List<List<double>> polygon,
+    required int orientationFlag,
+  }) async => {
+    'multi_window': false,
+    'valid_T': 3,
+    'logits_f32': _makeGyozaLogits(),
+  };
+
+  @override
+  Future<List<Map<String, dynamic>>> runRecognizerBatchByNativeFrame({
+    required String nativeFrameId,
+    required List<Map<String, dynamic>> crops,
+  }) async => [
+    for (var i = 0; i < crops.length; i++)
+      {
+        'multi_window': false,
+        'valid_T': 3,
+        'logits_f32': _makeGyozaLogits(),
+      },
+  ];
+
+  @override
+  Future<Map<String, dynamic>> runLiveSpotlightDetect({
+    required double roiX,
+    required double roiY,
+    required double roiW,
+    required double roiH,
+  }) async {
+    spotlightDetectCalls++;
+    return {
+      'detector_type': 'ppocrv6_dbnet_960',
+      'prob_map_f32': _makeProbMapWithBox(),
+      'canvas_size': 64,
+      'ppv6_meta': {'src_w': 64.0, 'src_h': 64.0, 'new_w': 64.0, 'new_h': 64.0},
+      'roi_px_x': 100.0,
+      'roi_px_y': 200.0,
+      'roi_px_w': 64.0,
+      'roi_px_h': 64.0,
+      'stream_width': 1080,
+      'stream_height': 1920,
+    };
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
+    required List<Map<String, dynamic>> crops,
+  }) async {
+    spotlightRecCalls++;
+    return [
+      for (var i = 0; i < crops.length; i++)
+        {
+          'multi_window': false,
+          'valid_T': 3,
+          'logits_f32': _makeGyozaLogits(),
+        },
+    ];
+  }
+
+  @override
+  Future<void> clearLiveSpotlightCache() async {}
+
+  @override
+  Future<Map<String, TranslationRecord>> lookupSqlTerms(Set<String> terms) async {
+    if (terms.contains('焼餃子')) {
+      return {
+        '焼餃子': const TranslationRecord(
+          canonicalJp: '焼餃子',
+          nameEn: 'Pan-fried Gyoza',
+          readingHiragana: 'やきぎょうざ',
+          dbId: 1,
+        ),
+      };
+    }
+    return const {};
+  }
+
+  @override
+  Future<PhrasePlanRecord?> lookupPhrasePlan(String canonicalPhrase) async => null;
+
+  @override
+  Future<Uint8List> loadBundledAssetBytes(String filename) async => Uint8List(0);
 }

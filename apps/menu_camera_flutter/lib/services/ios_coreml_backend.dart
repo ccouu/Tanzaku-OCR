@@ -66,8 +66,76 @@ abstract class BatchCapableIosCoreMLBridge {
   });
 }
 
+/// Optional native-frame-ID capability so Shutter Core ML inference uses the lossless
+/// native CGImage retained in Swift without PNG encode/decode across MethodChannel.
+abstract class NativeFrameCapableIosCoreMLBridge {
+  Future<Map<String, dynamic>> runDetectorByNativeFrame(String nativeFrameId);
+  Future<List<Map<String, dynamic>>> runRecognizerBatchByNativeFrame({
+    required String nativeFrameId,
+    required List<Map<String, dynamic>> crops,
+  });
+}
+
+/// Optional Live Spotlight capability (zero-PNG ROI detect + 1–3 crop batch recognition).
+abstract class LiveSpotlightCapableIosCoreMLBridge {
+  Future<Map<String, dynamic>> runLiveSpotlightDetect({
+    required double roiX,
+    required double roiY,
+    required double roiW,
+    required double roiH,
+  });
+  Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
+    required List<Map<String, dynamic>> crops,
+  });
+  Future<void> clearLiveSpotlightCache();
+}
+
+class LiveSpotlightItem {
+  const LiveSpotlightItem({
+    required this.japanese,
+    required this.english,
+    required this.reading,
+    required this.matchMethod,
+    required this.confidence,
+    required this.normalizedPolygon,
+  });
+
+  final String japanese;
+  final String english;
+  final String reading;
+  final String matchMethod;
+  final double confidence;
+
+  /// Polygon points normalized to [0, 1] in full preview stream coordinates.
+  final List<List<double>> normalizedPolygon;
+}
+
+class LiveSpotlightResult {
+  const LiveSpotlightResult({
+    required this.items,
+    required this.totalMs,
+    required this.detectMs,
+    required this.recMs,
+    required this.decodeLookupMs,
+    required this.streamWidth,
+    required this.streamHeight,
+  });
+
+  final List<LiveSpotlightItem> items;
+  final double totalMs;
+  final double detectMs;
+  final double recMs;
+  final double decodeLookupMs;
+  final int streamWidth;
+  final int streamHeight;
+}
+
 class MethodChannelIosCoreMLBridge
-    implements IosCoreMLNativeBridge, BatchCapableIosCoreMLBridge {
+    implements
+        IosCoreMLNativeBridge,
+        BatchCapableIosCoreMLBridge,
+        NativeFrameCapableIosCoreMLBridge,
+        LiveSpotlightCapableIosCoreMLBridge {
   MethodChannelIosCoreMLBridge({MethodChannel? channel})
     : _channel =
           channel ??
@@ -126,6 +194,79 @@ class MethodChannelIosCoreMLBridge
     return res
         .map((e) => Map<String, dynamic>.from(e as Map))
         .toList(growable: false);
+  }
+
+  @override
+  Future<Map<String, dynamic>> runDetectorByNativeFrame(
+    String nativeFrameId,
+  ) async {
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'runDetectorOBB1024',
+      {'native_frame_id': nativeFrameId},
+    );
+    if (res == null) throw StateError('runDetectorOBB1024 returned null');
+    return res;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> runRecognizerBatchByNativeFrame({
+    required String nativeFrameId,
+    required List<Map<String, dynamic>> crops,
+  }) async {
+    if (crops.isEmpty) return const [];
+    final res = await _channel.invokeListMethod<dynamic>(
+      'runRecognizerBatch',
+      {
+        'native_frame_id': nativeFrameId,
+        'crops': crops,
+      },
+    );
+    if (res == null) throw StateError('runRecognizerBatch returned null');
+    return res
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList(growable: false);
+  }
+
+  @override
+  Future<Map<String, dynamic>> runLiveSpotlightDetect({
+    required double roiX,
+    required double roiY,
+    required double roiW,
+    required double roiH,
+  }) async {
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'runLiveSpotlightDetect',
+      {
+        'roi_x': roiX,
+        'roi_y': roiY,
+        'roi_w': roiW,
+        'roi_h': roiH,
+      },
+    );
+    if (res == null) throw StateError('runLiveSpotlightDetect returned null');
+    return res;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> runLiveSpotlightRecognizeBatch({
+    required List<Map<String, dynamic>> crops,
+  }) async {
+    if (crops.isEmpty) return const [];
+    final res = await _channel.invokeListMethod<dynamic>(
+      'runLiveSpotlightRecognizeBatch',
+      {'crops': crops},
+    );
+    if (res == null) {
+      throw StateError('runLiveSpotlightRecognizeBatch returned null');
+    }
+    return res
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList(growable: false);
+  }
+
+  @override
+  Future<void> clearLiveSpotlightCache() async {
+    await _channel.invokeMethod<dynamic>('clearLiveSpotlightCache');
   }
 
   @override
@@ -215,11 +356,13 @@ class _CachedCapture {
     required this.captureId,
     required this.imageBytes,
     required this.meta,
+    this.nativeFrameId,
   });
 
   final String captureId;
   final Uint8List imageBytes;
   final CapturedPageMeta meta;
+  final String? nativeFrameId;
   final Map<String, List<_CachedCropOcr>> ocrCacheByConf = {};
   final Map<String, List<ObbDetection>> detsByConf = {};
 }
@@ -260,11 +403,24 @@ class IosCoreMLBackend implements MenuBackend {
 
   final Map<String, _CachedCapture> _captures = {};
   final Map<String, PageRun> _runs = {};
+  final Map<String, StreamController<PageRun>> _runControllers = {};
   final Set<String> _cancelledRunIds = {};
   int _runCounter = 0;
   int _capCounter = 0;
   String? _activeRunId;
   Future<void> _serialChain = Future<void>.value();
+
+  void _emitRunUpdate(String runId, PageRun run) {
+    _runs[runId] = run;
+    final ctrl = _runControllers[runId];
+    if (ctrl != null && !ctrl.isClosed) {
+      ctrl.add(run);
+      if (run.isTerminal) {
+        unawaited(ctrl.close());
+        _runControllers.remove(runId);
+      }
+    }
+  }
 
   @override
   String get backendLabel =>
@@ -455,6 +611,7 @@ class IosCoreMLBackend implements MenuBackend {
     required int streamHeight,
     required String captureSource,
     required AppSettings settings,
+    String? nativeFrameId,
   }) async {
     final parityOk = verifyStreamSavedParity(
       streamWidth: streamWidth,
@@ -485,6 +642,7 @@ class IosCoreMLBackend implements MenuBackend {
       captureId: capId,
       imageBytes: imageBytes,
       meta: meta,
+      nativeFrameId: nativeFrameId,
     );
     if (_captures.length >= 4) {
       _captures.remove(_captures.keys.first);
@@ -568,14 +726,17 @@ class IosCoreMLBackend implements MenuBackend {
     Stopwatch reqSw,
   ) async {
     if (_cancelledRunIds.contains(runId)) {
-      _runs[runId] = _markCancelled(
+      _emitRunUpdate(
         runId,
-        cap,
-        settings,
-        isReprocess,
-        reqSw,
-        0.0,
-        'cancelled_before_start',
+        _markCancelled(
+          runId,
+          cap,
+          settings,
+          isReprocess,
+          reqSw,
+          0.0,
+          'cancelled_before_start',
+        ),
       );
       return;
     }
@@ -609,17 +770,26 @@ class IosCoreMLBackend implements MenuBackend {
         rawDetCount = cachedOcr.length;
       } else {
         final dSw = Stopwatch()..start();
-        final detRaw = await _bridge.runDetectorOBB1024(cap.imageBytes);
+        final useNativeFrame =
+            cap.nativeFrameId != null &&
+            _bridge is NativeFrameCapableIosCoreMLBridge;
+        final detRaw = useNativeFrame
+            ? await (_bridge as NativeFrameCapableIosCoreMLBridge)
+                .runDetectorByNativeFrame(cap.nativeFrameId!)
+            : await _bridge.runDetectorOBB1024(cap.imageBytes);
         detectMs = dSw.elapsedMicroseconds / 1000.0;
         if (_cancelledRunIds.contains(runId)) {
-          _runs[runId] = _markCancelled(
+          _emitRunUpdate(
             runId,
-            cap,
-            settings,
-            isReprocess,
-            reqSw,
-            pipeSw.elapsedMicroseconds / 1000.0,
-            'cancelled',
+            _markCancelled(
+              runId,
+              cap,
+              settings,
+              isReprocess,
+              reqSw,
+              pipeSw.elapsedMicroseconds / 1000.0,
+              'cancelled',
+            ),
           );
           return;
         }
@@ -669,14 +839,17 @@ class IosCoreMLBackend implements MenuBackend {
         cropOcrList = [];
         if (dets.isNotEmpty) {
           if (_cancelledRunIds.contains(runId)) {
-            _runs[runId] = _markCancelled(
+            _emitRunUpdate(
               runId,
-              cap,
-              settings,
-              isReprocess,
-              reqSw,
-              pipeSw.elapsedMicroseconds / 1000.0,
-              'cancelled',
+              _markCancelled(
+                runId,
+                cap,
+                settings,
+                isReprocess,
+                reqSw,
+                pipeSw.elapsedMicroseconds / 1000.0,
+                'cancelled',
+              ),
             );
             return;
           }
@@ -689,19 +862,26 @@ class IosCoreMLBackend implements MenuBackend {
                 },
               )
               .toList(growable: false);
-          final batchOut = _bridge is BatchCapableIosCoreMLBridge
-              ? await (_bridge as BatchCapableIosCoreMLBridge).runRecognizerBatch(
-                  imageBytes: cap.imageBytes,
-                  crops: batchReq,
-                )
-              : [
-                  for (final d in dets)
-                    await _bridge.runRecognizerCrop(
-                      imageBytes: cap.imageBytes,
-                      polygon: d.points,
-                      orientationFlag: d.orientationFlag,
-                    ),
-                ];
+          final batchOut = useNativeFrame
+              ? await (_bridge as NativeFrameCapableIosCoreMLBridge)
+                  .runRecognizerBatchByNativeFrame(
+                    nativeFrameId: cap.nativeFrameId!,
+                    crops: batchReq,
+                  )
+              : (_bridge is BatchCapableIosCoreMLBridge
+                    ? await (_bridge as BatchCapableIosCoreMLBridge)
+                        .runRecognizerBatch(
+                          imageBytes: cap.imageBytes,
+                          crops: batchReq,
+                        )
+                    : [
+                        for (final d in dets)
+                          await _bridge.runRecognizerCrop(
+                            imageBytes: cap.imageBytes,
+                            polygon: d.points,
+                            orientationFlag: d.orientationFlag,
+                          ),
+                      ]);
           recMs += rSw.elapsedMicroseconds / 1000.0;
 
           for (var i = 0; i < dets.length; i++) {
@@ -783,14 +963,17 @@ class IosCoreMLBackend implements MenuBackend {
 
       for (var i = 0; i < cropOcrList.length; i++) {
         if (_cancelledRunIds.contains(runId)) {
-          _runs[runId] = _markCancelled(
+          _emitRunUpdate(
             runId,
-            cap,
-            settings,
-            isReprocess,
-            reqSw,
-            pipeSw.elapsedMicroseconds / 1000.0,
-            'cancelled',
+            _markCancelled(
+              runId,
+              cap,
+              settings,
+              isReprocess,
+              reqSw,
+              pipeSw.elapsedMicroseconds / 1000.0,
+              'cancelled',
+            ),
           );
           return;
         }
@@ -866,14 +1049,17 @@ class IosCoreMLBackend implements MenuBackend {
       // Pass 2: Optional Price/Category Bias + Lexicon V4 CTC-Fuzzy + SQLite lookup
       for (var i = 0; i < cropOcrList.length; i++) {
         if (_cancelledRunIds.contains(runId)) {
-          _runs[runId] = _markCancelled(
+          _emitRunUpdate(
             runId,
-            cap,
-            settings,
-            isReprocess,
-            reqSw,
-            pipeSw.elapsedMicroseconds / 1000.0,
-            'cancelled',
+            _markCancelled(
+              runId,
+              cap,
+              settings,
+              isReprocess,
+              reqSw,
+              pipeSw.elapsedMicroseconds / 1000.0,
+              'cancelled',
+            ),
           );
           return;
         }
@@ -1022,7 +1208,9 @@ class IosCoreMLBackend implements MenuBackend {
 
       final reqTotMs = reqSw.elapsedMicroseconds / 1000.0;
       final pipeTotMs = pipeSw.elapsedMicroseconds / 1000.0;
-      _runs[runId] = _buildRun(
+      _emitRunUpdate(
+        runId,
+        _buildRun(
         runId: runId,
         cap: cap,
         settings: settings,
@@ -1060,11 +1248,14 @@ class IosCoreMLBackend implements MenuBackend {
           ),
         ),
         crops: cropsOut,
+      ),
       );
     } catch (e) {
       final reqTotMs = reqSw.elapsedMicroseconds / 1000.0;
       final pipeTotMs = pipeSw.elapsedMicroseconds / 1000.0;
-      _runs[runId] = _buildRun(
+      _emitRunUpdate(
+        runId,
+        _buildRun(
         runId: runId,
         cap: cap,
         settings: settings,
@@ -1099,6 +1290,7 @@ class IosCoreMLBackend implements MenuBackend {
         ),
         crops: const [],
         error: e.toString(),
+      ),
       );
     }
   }
@@ -1188,11 +1380,241 @@ class IosCoreMLBackend implements MenuBackend {
     );
   }
 
+  bool get supportsLiveSpotlight =>
+      _bridge is LiveSpotlightCapableIosCoreMLBridge;
+
+  Future<void> clearLiveSpotlightCache() async {
+    if (_bridge is LiveSpotlightCapableIosCoreMLBridge) {
+      await (_bridge as LiveSpotlightCapableIosCoreMLBridge)
+          .clearLiveSpotlightCache();
+    }
+  }
+
+  /// Runs a single fast Live Spotlight cycle on a cropped center ROI (1–3 dishes max)
+  /// with zero PNG encoding/decoding and zero full-frame image byte transfer.
+  Future<LiveSpotlightResult> runLiveSpotlightStep({
+    required double roiX,
+    required double roiY,
+    required double roiW,
+    required double roiH,
+    required AppSettings settings,
+    int maxCrops = 3,
+  }) async {
+    if (_bridge is! LiveSpotlightCapableIosCoreMLBridge) {
+      throw UnsupportedError('Live Spotlight requires native iOS Core ML bridge');
+    }
+    final totalSw = Stopwatch()..start();
+    await _ensureTextAssetsLoaded();
+    final charToId = _charToId!;
+    final idToChar = _idToChar!;
+    final lm = _lm!;
+    final lexPipe = _lexPipe!;
+    final liveBridge = _bridge as LiveSpotlightCapableIosCoreMLBridge;
+
+    final dSw = Stopwatch()..start();
+    final detRaw = await liveBridge.runLiveSpotlightDetect(
+      roiX: roiX,
+      roiY: roiY,
+      roiW: roiW,
+      roiH: roiH,
+    );
+    final detectMs = dSw.elapsedMicroseconds / 1000.0;
+
+    final probBytes = detRaw['prob_map_f32'] as Uint8List;
+    final probFloats = decodeNativeFloat32Bytes(probBytes);
+    final canvasSz = (detRaw['canvas_size'] as num).toInt();
+    final pm = detRaw['ppv6_meta'] as Map;
+    final roiPxX = (detRaw['roi_px_x'] as num).toDouble();
+    final roiPxY = (detRaw['roi_px_y'] as num).toDouble();
+    final roiPxW = (detRaw['roi_px_w'] as num).toDouble();
+    final roiPxH = (detRaw['roi_px_h'] as num).toDouble();
+    final streamW = (detRaw['stream_width'] as num).toInt();
+    final streamH = (detRaw['stream_height'] as num).toInt();
+
+    final dets = decodePPv6ProbMap(
+      probFloats,
+      PPv6DetMeta(
+        srcWidth: (pm['src_w'] as num).toDouble(),
+        srcHeight: (pm['src_h'] as num).toDouble(),
+        newWidth: (pm['new_w'] as num).round(),
+        newHeight: (pm['new_h'] as num).round(),
+        canvasSize: canvasSz,
+      ),
+      boxThresh: settings.yoloConfidence,
+    );
+
+    if (dets.isEmpty || streamW <= 0 || streamH <= 0) {
+      return LiveSpotlightResult(
+        items: const [],
+        totalMs: totalSw.elapsedMicroseconds / 1000.0,
+        detectMs: detectMs,
+        recMs: 0,
+        decodeLookupMs: 0,
+        streamWidth: streamW,
+        streamHeight: streamH,
+      );
+    }
+
+    // Rank detections by distance to the ROI center so we always translate what the user aims at.
+    final centerX = roiPxW * 0.5;
+    final centerY = roiPxH * 0.5;
+    final ranked = List<ObbDetection>.from(dets)
+      ..sort((a, b) {
+        double dist2(ObbDetection d) {
+          var sx = 0.0;
+          var sy = 0.0;
+          for (final p in d.points) {
+            sx += p[0];
+            sy += p[1];
+          }
+          final n = d.points.isEmpty ? 1 : d.points.length;
+          final dx = (sx / n - centerX) / (roiPxW > 1 ? roiPxW : 1);
+          final dy = (sy / n - centerY) / (roiPxH > 1 ? roiPxH : 1);
+          return dx * dx + dy * dy;
+        }
+
+        return dist2(a).compareTo(dist2(b));
+      });
+    final selected = ranked.take(maxCrops).toList(growable: false);
+
+    final rSw = Stopwatch()..start();
+    final batchReq = selected
+        .map(
+          (d) => <String, dynamic>{
+            'polygon': d.points,
+            'orientation_flag': d.orientationFlag,
+          },
+        )
+        .toList(growable: false);
+    final batchOut = await liveBridge.runLiveSpotlightRecognizeBatch(
+      crops: batchReq,
+    );
+    final recMs = rSw.elapsedMicroseconds / 1000.0;
+
+    final dlSw = Stopwatch()..start();
+    final decodedTexts = <String>[];
+    final decodedLogps = <List<List<double>>?>[];
+    final decodedMinProbs = <double?>[];
+    final decodedMinMargins = <double?>[];
+    final decodedConfs = <double>[];
+
+    for (var i = 0; i < selected.length && i < batchOut.length; i++) {
+      final recOut = batchOut[i];
+      final isMulti = recOut['multi_window'] as bool? ?? false;
+      if (isMulti) {
+        final ranges = ((recOut['window_ranges'] as List?) ?? const [])
+            .map((r) => (r as List).map((v) => (v as num).toInt()).toList())
+            .toList();
+        final paths = ((recOut['window_paths'] as List?) ?? const [])
+            .map((p) => (p as List).map((v) => (v as num).toInt()).toList())
+            .toList();
+        final mergedIds = mergeOwnedWindowTokens(paths, ranges);
+        final rawMerged = mergedIds.map((id) => idToChar[id] ?? '').join();
+        decodedTexts.add(canonicalizeOcrText(rawMerged));
+        decodedLogps.add(null);
+        decodedMinProbs.add(null);
+        decodedMinMargins.add(null);
+        decodedConfs.add(selected[i].confidence);
+      } else {
+        final validT = (recOut['valid_T'] as num).toInt();
+        final lbBytes = recOut['logits_f32'] as Uint8List;
+        final floats = decodeNativeFloat32Bytes(lbBytes);
+        final classes = validT > 0 ? floats.length ~/ validT : 2327;
+        final rawTC = List<List<double>>.generate(
+          validT,
+          (t) => List<double>.generate(
+            classes,
+            (c) => floats[t * classes + c],
+          ),
+        );
+        final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+        final dRes = decodeWithR1Routing(
+          logpTC: logpTC,
+          idToChar: idToChar,
+          mode: settings.decodeMode,
+          alphaLm: settings.charLmAlpha,
+          lm: lm,
+          adaptiveConfidence: true,
+        );
+        decodedTexts.add(dRes.text);
+        decodedLogps.add(logpTC);
+        decodedMinProbs.add(dRes.minProb);
+        decodedMinMargins.add(dRes.minMargin);
+        decodedConfs.add(dRes.minProb);
+      }
+    }
+
+    await lexPipe.prefetchPageTerms(decodedTexts);
+    final items = <LiveSpotlightItem>[];
+    for (var i = 0; i < decodedTexts.length; i++) {
+      final rawText = decodedTexts[i].trim();
+      if (rawText.isEmpty) continue;
+      final tr = await lexPipe.lookupAndFormat(
+        rawText,
+        logpTC: decodedLogps[i],
+        charToId: charToId,
+        idToChar: idToChar,
+        minProb: decodedMinProbs[i],
+        minMargin: decodedMinMargins[i],
+      );
+      final normPoly = selected[i].points
+          .map(
+            (p) => <double>[
+              ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
+              ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
+            ],
+          )
+          .toList(growable: false);
+      final bestEn = (tr.reviewedWholePhraseEn != null &&
+              tr.reviewedWholePhraseEn!.isNotEmpty)
+          ? tr.reviewedWholePhraseEn!
+          : tr.primaryEnglish;
+      final reading = tr.components
+          .map((c) => c.reading)
+          .where((r) => r.isNotEmpty)
+          .join(' ');
+      items.add(
+        LiveSpotlightItem(
+          japanese: rawText,
+          english: bestEn,
+          reading: reading,
+          matchMethod: tr.translationStatus,
+          confidence: decodedConfs[i],
+          normalizedPolygon: normPoly,
+        ),
+      );
+    }
+    final decodeLookupMs = dlSw.elapsedMicroseconds / 1000.0;
+
+    return LiveSpotlightResult(
+      items: items,
+      totalMs: totalSw.elapsedMicroseconds / 1000.0,
+      detectMs: detectMs,
+      recMs: recMs,
+      decodeLookupMs: decodeLookupMs,
+      streamWidth: streamW,
+      streamHeight: streamH,
+    );
+  }
+
   @override
   Future<PageRun> fetchRun(String runId) async {
     final run = _runs[runId];
     if (run == null) throw StateError('Run $runId not found');
     return run;
+  }
+
+  @override
+  Stream<PageRun>? watchRun(String runId) {
+    final existing = _runs[runId];
+    if (existing != null && existing.isTerminal) {
+      return Stream<PageRun>.value(existing);
+    }
+    final ctrl = _runControllers.putIfAbsent(
+      runId,
+      () => StreamController<PageRun>.broadcast(),
+    );
+    return ctrl.stream;
   }
 
   @override

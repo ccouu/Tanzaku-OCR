@@ -167,6 +167,7 @@ class _FakeBackend implements MenuBackend {
     required int streamHeight,
     required String captureSource,
     required AppSettings settings,
+    String? nativeFrameId,
   }) async {
     if (uploadDelay > Duration.zero) {
       await Future<void>.delayed(uploadDelay);
@@ -188,6 +189,9 @@ class _FakeBackend implements MenuBackend {
   @override
   Future<PageRun> fetchRun(String runId) async =>
       _makeRun(runId, 'completed', 'fresh_full_inference');
+
+  @override
+  Stream<PageRun>? watchRun(String runId) => null;
 
   @override
   Future<void> cancelRun(String runId) async {

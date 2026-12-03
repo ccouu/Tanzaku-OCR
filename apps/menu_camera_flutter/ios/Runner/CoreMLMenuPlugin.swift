@@ -41,6 +41,34 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
     private let inference = Stage4CoreMLInference()
     private let sqliteStore = Stage4SQLiteStore()
     private let camera: Stage4NativeCamera
+    private var lastSpotlightRoiImage: UIImage?
+    private var nativeFrameCache: [String: UIImage] = [:]
+    private var nativeFrameOrder: [String] = []
+    private var nativeFrameCounter: Int = 0
+
+    private func storeNativeFrame(_ image: UIImage) -> String {
+        nativeFrameCounter += 1
+        let frameId = "ios_frame_\(nativeFrameCounter)"
+        if nativeFrameOrder.count >= 4, let oldest = nativeFrameOrder.first {
+            nativeFrameOrder.removeFirst()
+            nativeFrameCache.removeValue(forKey: oldest)
+        }
+        nativeFrameCache[frameId] = image
+        nativeFrameOrder.append(frameId)
+        return frameId
+    }
+
+    private func resolveSourceImage(args: [String: Any]) throws -> UIImage {
+        if let frameId = args["native_frame_id"] as? String,
+           let cached = nativeFrameCache[frameId] {
+            return cached
+        }
+        if let typed = args["image_bytes"] as? FlutterStandardTypedData,
+           let uiImg = UIImage(data: typed.data) {
+            return uiImg
+        }
+        throw Stage4PluginError.invalidArguments("Expected valid 'native_frame_id' or 'image_bytes'.")
+    }
 
     init(textureRegistry: FlutterTextureRegistry?) {
         self.camera = Stage4NativeCamera(textureRegistry: textureRegistry)
@@ -124,7 +152,22 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
-                    let frame = try self.camera.captureExactStreamFrame()
+                    let snap = try self.camera.captureLatestCGImage()
+                    let uiImg = UIImage(cgImage: snap.cgImage)
+                    let frameId = self.storeNativeFrame(uiImg)
+                    // Hardware-accelerated JPEG for Flutter UI display (~15ms vs ~200ms PNG),
+                    // while Core ML runs directly on the lossless native CGImage via native_frame_id.
+                    guard let previewBytes = uiImg.jpegData(compressionQuality: 0.92) ?? uiImg.pngData() else {
+                        throw Stage4PluginError.inferenceFailure("Failed to encode shutter preview frame.")
+                    }
+                    let frame: [String: Any] = [
+                        "png_bytes": FlutterStandardTypedData(bytes: previewBytes),
+                        "stream_width": snap.width,
+                        "stream_height": snap.height,
+                        "stream_rotation": 0,
+                        "capture_source": "ios_avfoundation_stream_buffer",
+                        "native_frame_id": frameId,
+                    ]
                     DispatchQueue.main.async { result(frame) }
                 } catch {
                     DispatchQueue.main.async {
@@ -167,15 +210,14 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             }
 
         case "runDetectorOBB1024":
-            guard let args = call.arguments as? [String: Any],
-                  let typed = args["image_bytes"] as? FlutterStandardTypedData,
-                  let uiImg = UIImage(data: typed.data) else {
-                result(Stage4PluginError.invalidArguments("Expected 'image_bytes' for runDetectorOBB1024.").flutterError)
+            guard let args = call.arguments as? [String: Any] else {
+                result(Stage4PluginError.invalidArguments("Expected arguments map for runDetectorOBB1024.").flutterError)
                 return
             }
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
+                    let uiImg = try self.resolveSourceImage(args: args)
                     let (probBytes, canvasSz, meta) = try self.inference.runDetectorPPv6_960(image: uiImg)
                     DispatchQueue.main.async {
                         result([
@@ -194,16 +236,15 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
 
         case "runRecognizerCrop":
             guard let args = call.arguments as? [String: Any],
-                  let typed = args["image_bytes"] as? FlutterStandardTypedData,
-                  let uiImg = UIImage(data: typed.data),
                   let poly = args["polygon"] as? [[Double]],
                   let ori = args["orientation_flag"] as? Int else {
-                result(Stage4PluginError.invalidArguments("Expected image_bytes, polygon, orientation_flag.").flutterError)
+                result(Stage4PluginError.invalidArguments("Expected polygon, orientation_flag, and native_frame_id/image_bytes.").flutterError)
                 return
             }
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
+                    let uiImg = try self.resolveSourceImage(args: args)
                     let out = try self.inference.recognizeCrop(
                         sourceImage: uiImg,
                         polygon: poly,
@@ -219,10 +260,8 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
 
         case "runRecognizerBatch":
             guard let args = call.arguments as? [String: Any],
-                  let typed = args["image_bytes"] as? FlutterStandardTypedData,
-                  let uiImg = UIImage(data: typed.data),
                   let rawCrops = args["crops"] as? [[String: Any]] else {
-                result(Stage4PluginError.invalidArguments("Expected image_bytes and crops list for runRecognizerBatch.").flutterError)
+                result(Stage4PluginError.invalidArguments("Expected crops list and native_frame_id/image_bytes for runRecognizerBatch.").flutterError)
                 return
             }
             var parsed: [(polygon: [[Double]], orientationFlag: Int)] = []
@@ -238,6 +277,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
+                    let uiImg = try self.resolveSourceImage(args: args)
                     let batchOut = try self.inference.recognizeCropBatch(sourceImage: uiImg, crops: parsed)
                     DispatchQueue.main.async { result(batchOut) }
                 } catch let err as Stage4PluginError {
@@ -245,6 +285,92 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 } catch {
                     DispatchQueue.main.async { result(Stage4PluginError.inferenceFailure(error.localizedDescription).flutterError) }
                 }
+            }
+
+        case "runLiveSpotlightDetect":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let roiXNorm = (args["roi_x"] as? NSNumber)?.doubleValue ?? 0.15
+            let roiYNorm = (args["roi_y"] as? NSNumber)?.doubleValue ?? 0.28
+            let roiWNorm = (args["roi_w"] as? NSNumber)?.doubleValue ?? 0.70
+            let roiHNorm = (args["roi_h"] as? NSNumber)?.doubleValue ?? 0.36
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let snap = try self.camera.captureLatestCGImage()
+                    let sw = Double(snap.width)
+                    let sh = Double(snap.height)
+                    let x0 = max(0.0, min(sw - 64.0, (roiXNorm * sw).rounded(.down)))
+                    let y0 = max(0.0, min(sh - 64.0, (roiYNorm * sh).rounded(.down)))
+                    let rw = max(64.0, min(sw - x0, (roiWNorm * sw).rounded(.up)))
+                    let rh = max(64.0, min(sh - y0, (roiHNorm * sh).rounded(.up)))
+                    let cropRect = CGRect(x: x0, y: y0, width: rw, height: rh)
+                    guard let roiCG = snap.cgImage.cropping(to: cropRect) else {
+                        throw Stage4PluginError.inferenceFailure("Failed to crop live spotlight ROI.")
+                    }
+                    let roiUI = UIImage(cgImage: roiCG)
+                    self.lastSpotlightRoiImage = roiUI
+                    let (probBytes, canvasSz, meta) = try self.inference.runDetectorPPv6_960(image: roiUI)
+                    DispatchQueue.main.async {
+                        result([
+                            "detector_type": "ppocrv6_dbnet_960",
+                            "prob_map_f32": FlutterStandardTypedData(bytes: probBytes),
+                            "canvas_size": canvasSz,
+                            "ppv6_meta": meta,
+                            "roi_px_x": x0,
+                            "roi_px_y": y0,
+                            "roi_px_w": Double(roiCG.width),
+                            "roi_px_h": Double(roiCG.height),
+                            "stream_width": snap.width,
+                            "stream_height": snap.height,
+                        ])
+                    }
+                } catch let err as Stage4PluginError {
+                    DispatchQueue.main.async { result(err.flutterError) }
+                } catch {
+                    DispatchQueue.main.async { result(Stage4PluginError.inferenceFailure(error.localizedDescription).flutterError) }
+                }
+            }
+
+        case "runLiveSpotlightRecognizeBatch":
+            guard let args = call.arguments as? [String: Any],
+                  let rawCrops = args["crops"] as? [[String: Any]] else {
+                result(Stage4PluginError.invalidArguments("Expected crops list for runLiveSpotlightRecognizeBatch.").flutterError)
+                return
+            }
+            var parsed: [(polygon: [[Double]], orientationFlag: Int)] = []
+            parsed.reserveCapacity(rawCrops.count)
+            for item in rawCrops {
+                guard let poly = item["polygon"] as? [[Double]],
+                      let ori = item["orientation_flag"] as? Int else {
+                    result(Stage4PluginError.invalidArguments("Invalid crop entry in runLiveSpotlightRecognizeBatch.").flutterError)
+                    return
+                }
+                parsed.append((polygon: poly, orientationFlag: ori))
+            }
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                guard let roiUI = self.lastSpotlightRoiImage else {
+                    DispatchQueue.main.async { result([]) }
+                    return
+                }
+                do {
+                    let batchOut = try self.inference.recognizeCropBatch(
+                        sourceImage: roiUI,
+                        crops: parsed,
+                        includePreviewPng: false
+                    )
+                    DispatchQueue.main.async { result(batchOut) }
+                } catch let err as Stage4PluginError {
+                    DispatchQueue.main.async { result(err.flutterError) }
+                } catch {
+                    DispatchQueue.main.async { result(Stage4PluginError.inferenceFailure(error.localizedDescription).flutterError) }
+                }
+            }
+
+        case "clearLiveSpotlightCache":
+            inferenceQueue.async { [weak self] in
+                self?.lastSpotlightRoiImage = nil
+                DispatchQueue.main.async { result(["cleared": true]) }
             }
 
         case "lookupSqlTerms":

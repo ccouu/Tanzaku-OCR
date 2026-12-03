@@ -15,6 +15,7 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
     private let videoOutput = AVCaptureVideoDataOutput()
     private let sessionQueue = DispatchQueue(label: "com.menucamera.stage4.camera_session")
     private let bufferLock = NSLock()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private weak var textureRegistry: FlutterTextureRegistry?
     private var captureDevice: AVCaptureDevice?
@@ -73,7 +74,7 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
         }
     }
 
-    func captureExactStreamFrame() throws -> [String: Any] {
+    func captureLatestCGImage() throws -> (cgImage: CGImage, width: Int, height: Int) {
         bufferLock.lock()
         let pb = latestPixelBuffer
         let w = latestWidth
@@ -88,15 +89,19 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
             )
         }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let ctx = CIContext(options: [.useSoftwareRenderer: false])
-        guard let cgImage = ctx.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: w, height: h)) else {
+        guard let cgImage = ciContext.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: w, height: h)) else {
             throw NSError(
                 domain: "Stage4NativeCamera",
                 code: 1002,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to rasterize CVPixelBuffer to CGImage."]
             )
         }
-        let uiImage = UIImage(cgImage: cgImage)
+        return (cgImage: cgImage, width: w, height: h)
+    }
+
+    func captureExactStreamFrame() throws -> [String: Any] {
+        let snap = try captureLatestCGImage()
+        let uiImage = UIImage(cgImage: snap.cgImage)
         guard let pngData = uiImage.pngData() else {
             throw NSError(
                 domain: "Stage4NativeCamera",
@@ -106,8 +111,8 @@ final class Stage4NativeCamera: NSObject, FlutterTexture, AVCaptureVideoDataOutp
         }
         return [
             "png_bytes": FlutterStandardTypedData(bytes: pngData),
-            "stream_width": w,
-            "stream_height": h,
+            "stream_width": snap.width,
+            "stream_height": snap.height,
             "stream_rotation": 0,
             "capture_source": "ios_avfoundation_stream_buffer",
         ]

@@ -93,6 +93,7 @@ class _FailingRunBackend implements MenuBackend {
     required int streamHeight,
     required String captureSource,
     required AppSettings settings,
+    String? nativeFrameId,
   }) async =>
       PageRun(
         runId: 'fail_run_1',
@@ -152,6 +153,9 @@ class _FailingRunBackend implements MenuBackend {
 
   @override
   Future<PageRun> fetchRun(String runId) => throw UnimplementedError();
+
+  @override
+  Stream<PageRun>? watchRun(String runId) => null;
 
   @override
   Future<void> cancelRun(String runId) async {}

@@ -96,12 +96,18 @@ class IosNativeCameraController implements WebcamController {
     final bytes = res['png_bytes'] as Uint8List?;
     final sw = (res['stream_width'] as num?)?.toInt() ?? 0;
     final sh = (res['stream_height'] as num?)?.toInt() ?? 0;
+    final nativeFrameId = res['native_frame_id'] as String?;
     if (bytes == null || bytes.isEmpty || sw <= 0 || sh <= 0) {
       throw StateError('Invalid preview stream frame captured (${sw}x$sh)');
     }
     _streamWidth = sw;
     _streamHeight = sh;
-    return WebcamFrame(pngBytes: bytes, streamWidth: sw, streamHeight: sh);
+    return WebcamFrame(
+      pngBytes: bytes,
+      streamWidth: sw,
+      streamHeight: sh,
+      nativeFrameId: nativeFrameId,
+    );
   }
 
   @override
