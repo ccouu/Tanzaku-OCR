@@ -33,7 +33,16 @@ final RegExp _protectedPriceRe = RegExp(
   // 6. Plain prices / numbers
   r'|(?:[¥￥]?(?<!\d)\d+(?:,\d{3})*(?:\.\d+)?(?:円|税込|税抜)?)',
 );
-final RegExp _symbolOnlyRe = RegExp(r'^[\s0-9.,¥￥円()（）/\-~〜～・、。&＆+%％!！?？:：\[\]【】「」『』★☆◎○●◇◆※]+$');
+final RegExp _symbolOnlyRe = RegExp(
+  r'^[\s0-9.,¥￥円()（）\[\]［］【】「」『』〔〕《》〈〉{}｛｝/\-~〜～・、。&＆+%％!！?？:：★☆◎○●◇◆※]+$',
+);
+
+const Set<String> _kOpenBrackets = {
+  '(', '（', '[', '［', '【', '「', '『', '〔', '《', '〈', '{', '｛',
+};
+const Set<String> _kCloseBrackets = {
+  ')', '）', ']', '］', '】', '」', '』', '〕', '》', '〉', '}', '｝',
+};
 
 class TranslationRecord {
   const TranslationRecord({
@@ -1180,12 +1189,12 @@ class LexiconV3Pipeline {
       }
       if (seg.kind == 'symbol') {
         components.add(TranslationComponent(text: seg.text, kind: 'symbol', english: seg.text));
-        if (seg.text == '(' || seg.text == '（') {
-          compDisplayParts.add('(');
-        } else if (seg.text == ')' || seg.text == '）') {
-          compDisplayParts.add(')');
+        if (_kOpenBrackets.contains(seg.text) || _kCloseBrackets.contains(seg.text)) {
+          compDisplayParts.add(seg.text);
         } else if (seg.text == '/' || seg.text == '／') {
           compDisplayParts.add('/');
+        } else if (seg.text == '〜' || seg.text == '~' || seg.text == '～') {
+          compDisplayParts.add('–');
         }
         continue;
       }
@@ -1318,7 +1327,10 @@ class LexiconV3Pipeline {
       final cleaned = <String>[];
       for (final p in parts) {
         if (p.isEmpty) continue;
-        if (p == '·' && (cleaned.isEmpty || cleaned.last == '·' || cleaned.last == '(')) {
+        if (p == '·' &&
+            (cleaned.isEmpty ||
+                cleaned.last == '·' ||
+                _kOpenBrackets.contains(cleaned.last))) {
           continue;
         }
         cleaned.add(p);
@@ -1335,11 +1347,11 @@ class LexiconV3Pipeline {
           buf.write(cur);
           continue;
         }
-        if (cur == ')' || prev == '(') {
+        if (_kCloseBrackets.contains(cur) || _kOpenBrackets.contains(prev)) {
           buf.write(cur);
-        } else if (cur == '·' || cur == '/') {
+        } else if (cur == '·' || cur == '/' || cur == '–') {
           buf.write(' $cur ');
-        } else if (prev == '·' || prev == '/') {
+        } else if (prev == '·' || prev == '/' || prev == '–') {
           buf.write(cur);
         } else if (isCjkCompact) {
           buf.write(cur);
