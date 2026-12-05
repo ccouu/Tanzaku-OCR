@@ -893,6 +893,7 @@ extension CoreMLMenuPlugin: PHPickerViewControllerDelegate, UIAdaptivePresentati
                 return
             }
             self.inferenceQueue.async {
+                let encodeStart = CFAbsoluteTimeGetCurrent()
                 let upright = self.normalizeUprightImage(rawImg)
                 let frameId = self.storeNativeFrame(upright)
                 let width = Int(upright.cgImage?.width ?? Int(upright.size.width))
@@ -903,6 +904,7 @@ extension CoreMLMenuPlugin: PHPickerViewControllerDelegate, UIAdaptivePresentati
                     }
                     return
                 }
+                let encodeMs = (CFAbsoluteTimeGetCurrent() - encodeStart) * 1000.0
                 DispatchQueue.main.async {
                     cb([
                         "bytes": FlutterStandardTypedData(bytes: jpegData),
@@ -910,6 +912,7 @@ extension CoreMLMenuPlugin: PHPickerViewControllerDelegate, UIAdaptivePresentati
                         "width": width,
                         "height": height,
                         "native_frame_id": frameId,
+                        "encode_ms": encodeMs,
                     ])
                 }
             }

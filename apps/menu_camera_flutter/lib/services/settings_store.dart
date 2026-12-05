@@ -6,6 +6,7 @@ import '../models/contracts.dart';
 
 class SettingsStore {
   static const _kConf = 'stage4_yolo_confidence';
+  static const _kDetPixelThresh = 'stage4_det_pixel_thresh';
   static const _kAlpha = 'stage4_charlm_alpha';
   static const _kMode = 'stage4_decode_mode';
   static const _kLayoutPrice = 'stage4_enable_layout_grouping_price_bias';
@@ -18,6 +19,8 @@ class SettingsStore {
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
     final conf = prefs.getDouble(_kConf) ?? AppSettings.defaults.yoloConfidence;
+    final pixThresh = prefs.getDouble(_kDetPixelThresh) ??
+        AppSettings.defaults.detPixelThresh;
     final alpha = prefs.getDouble(_kAlpha) ?? AppSettings.defaults.charLmAlpha;
     final mode = prefs.getString(_kMode) ?? AppSettings.defaults.decodeMode;
     final layoutPrice = prefs.getBool(_kLayoutPrice) ??
@@ -33,7 +36,8 @@ class SettingsStore {
     final appleMode = prefs.getString(_kAppleTranslationMode) ??
         AppSettings.defaults.appleTranslationMode;
     return AppSettings(
-      yoloConfidence: conf.clamp(0.10, 0.90),
+      yoloConfidence: conf.clamp(0.10, 0.95),
+      detPixelThresh: pixThresh.clamp(0.10, 0.75),
       charLmAlpha: alpha.clamp(0.00, 0.60),
       decodeMode: (mode == 'greedy' || mode == 'charlm_r1') ? mode : 'charlm_r1',
       enableLayoutGroupingAndPriceBias: layoutPrice,
@@ -56,6 +60,7 @@ class SettingsStore {
   Future<void> save(AppSettings settings) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_kConf, settings.yoloConfidence);
+    await prefs.setDouble(_kDetPixelThresh, settings.detPixelThresh);
     await prefs.setDouble(_kAlpha, settings.charLmAlpha);
     await prefs.setString(_kMode, settings.decodeMode);
     await prefs.setBool(_kLayoutPrice, settings.enableLayoutGroupingAndPriceBias);

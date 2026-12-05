@@ -28,6 +28,7 @@ String targetLanguageDisplayName(String code) {
 class AppSettings {
   const AppSettings({
     this.yoloConfidence = 0.35,
+    this.detPixelThresh = 0.20,
     this.charLmAlpha = 0.30,
     this.decodeMode = 'charlm_r1',
     this.enableLayoutGroupingAndPriceBias = false,
@@ -40,7 +41,8 @@ class AppSettings {
 
   static const AppSettings defaults = AppSettings();
 
-  final double yoloConfidence;
+  final double yoloConfidence; // PP-OCRv6 box_thresh (0.10..0.95)
+  final double detPixelThresh; // PP-OCRv6 DBNet pixel thresh (0.10..0.75)
   final double charLmAlpha;
   final String decodeMode; // 'charlm_r1' | 'greedy'
   final bool enableLayoutGroupingAndPriceBias;
@@ -52,6 +54,7 @@ class AppSettings {
 
   AppSettings copyWith({
     double? yoloConfidence,
+    double? detPixelThresh,
     double? charLmAlpha,
     String? decodeMode,
     bool? enableLayoutGroupingAndPriceBias,
@@ -63,6 +66,7 @@ class AppSettings {
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
+      detPixelThresh: detPixelThresh ?? this.detPixelThresh,
       charLmAlpha: charLmAlpha ?? this.charLmAlpha,
       decodeMode: decodeMode ?? this.decodeMode,
       enableLayoutGroupingAndPriceBias:
@@ -81,6 +85,7 @@ class AppSettings {
   bool operator ==(Object other) =>
       other is AppSettings &&
       (other.yoloConfidence - yoloConfidence).abs() < 1e-6 &&
+      (other.detPixelThresh - detPixelThresh).abs() < 1e-6 &&
       (other.charLmAlpha - charLmAlpha).abs() < 1e-6 &&
       other.decodeMode == decodeMode &&
       other.enableLayoutGroupingAndPriceBias == enableLayoutGroupingAndPriceBias &&
@@ -93,6 +98,7 @@ class AppSettings {
   @override
   int get hashCode => Object.hash(
         (yoloConfidence * 100).round(),
+        (detPixelThresh * 100).round(),
         (charLmAlpha * 100).round(),
         decodeMode,
         enableLayoutGroupingAndPriceBias,

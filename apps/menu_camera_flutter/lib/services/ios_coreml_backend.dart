@@ -616,9 +616,10 @@ class IosCoreMLBackend implements MenuBackend {
   String get backendLabel =>
       'iOS Core ML Native ($_deviceName • $_status) • $_bundleId';
 
-  String _confKey(double conf) => conf.toStringAsFixed(2);
+  String _confKey(AppSettings s) =>
+      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}';
   String _configId(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}';
 
   @override
   Future<Map<String, dynamic>> initialize() async {
@@ -635,7 +636,7 @@ class IosCoreMLBackend implements MenuBackend {
 
   /// Opens the native iOS Photo Library (PHPickerViewController) to select a menu photo.
   /// Returns null if the user cancels.
-  Future<({Uint8List bytes, String filename, int width, int height, String? nativeFrameId})?>
+  Future<({Uint8List bytes, String filename, int width, int height, String? nativeFrameId, double encodeMs})?>
       pickPhotoFromLibrary() async {
     final raw = await const MethodChannel('com.menucamera.stage4/coreml_backend')
         .invokeMapMethod<String, dynamic>('pickPhotoFromLibrary');
@@ -648,6 +649,7 @@ class IosCoreMLBackend implements MenuBackend {
       width: (raw['width'] as num?)?.toInt() ?? 0,
       height: (raw['height'] as num?)?.toInt() ?? 0,
       nativeFrameId: raw['native_frame_id'] as String?,
+      encodeMs: (raw['encode_ms'] as num?)?.toDouble() ?? 0.0,
     );
   }
 
@@ -974,7 +976,7 @@ class IosCoreMLBackend implements MenuBackend {
     }
 
     final pipeSw = Stopwatch()..start();
-    final ck = _confKey(settings.yoloConfidence);
+    final ck = _confKey(settings);
     try {
       await _ensureTextAssetsLoaded();
       final charToId = _charToId!;
@@ -1043,6 +1045,7 @@ class IosCoreMLBackend implements MenuBackend {
               newHeight: (pm['new_h'] as num).round(),
               canvasSize: canvasSz,
             ),
+            thresh: settings.detPixelThresh,
             boxThresh: settings.yoloConfidence,
           );
         } else {
@@ -2278,6 +2281,7 @@ class IosCoreMLBackend implements MenuBackend {
         newHeight: (pm['new_h'] as num).round(),
         canvasSize: canvasSz,
       ),
+      thresh: settings.detPixelThresh,
       boxThresh: settings.yoloConfidence,
     );
 

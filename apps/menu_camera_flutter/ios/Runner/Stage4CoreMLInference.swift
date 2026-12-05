@@ -342,11 +342,40 @@ final class Stage4CoreMLInference {
         var singles: [SingleWork] = []
         singles.reserveCapacity(crops.count)
 
+        // Precompute expanded AABBs for fast neighbor overlap detection
+        var expandedAABBs: [(minX: Double, minY: Double, maxX: Double, maxY: Double)] = []
+        expandedAABBs.reserveCapacity(crops.count)
+        for item in crops {
+            let xs = item.polygon.map { $0[0] }
+            let ys = item.polygon.map { $0[1] }
+            let minX = xs.min() ?? 0.0
+            let maxX = xs.max() ?? 0.0
+            let minY = ys.min() ?? 0.0
+            let maxY = ys.max() ?? 0.0
+            let padX = max(2.0, (maxX - minX) * 0.08)
+            let padY = max(2.0, (maxY - minY) * 0.08)
+            expandedAABBs.append((minX - padX, minY - padY, maxX + padX, maxY + padY))
+        }
+
         for (i, item) in crops.enumerated() {
             guard item.polygon.count >= 4 else {
                 throw Stage4PluginError.inferenceFailure("Invalid crop polygon at index \(i).")
             }
-            let stripCG = try rectifyAndScaleToH64(cgImage: cg, polygon: item.polygon, orientationFlag: item.orientationFlag)
+            let boxI = expandedAABBs[i]
+            var neighborPolys: [[[Double]]] = []
+            for j in 0..<crops.count where j != i {
+                let boxJ = expandedAABBs[j]
+                if boxI.minX <= boxJ.maxX && boxI.maxX >= boxJ.minX &&
+                   boxI.minY <= boxJ.maxY && boxI.maxY >= boxJ.minY {
+                    neighborPolys.append(crops[j].polygon)
+                }
+            }
+            let stripCG = try rectifyAndScaleToH64(
+                cgImage: cg,
+                polygon: item.polygon,
+                orientationFlag: item.orientationFlag,
+                neighborPolygons: neighborPolys
+            )
             let previewPNG = includePreviewPng ? (UIImage(cgImage: stripCG).pngData() ?? Data()) : Data()
 
             if stripCG.width > 512 {
@@ -616,28 +645,39 @@ final class Stage4CoreMLInference {
         return (logitsData, validT, numClasses)
     }
 
-    /// Clipped 4-corner perspective rectification + once-only 90° CCW vertical rotation + H64 scaling.
-    private func rectifyAndScaleToH64(cgImage: CGImage, polygon: [[Double]], orientationFlag: Int) throws -> CGImage {
+    /// Clipped 4-corner perspective rectification + neighbor-contour overlap masking
+    /// (`neighbor & ~self + Hard Mask + Head/Tail Mean Fill`) + once-only 90° CCW vertical rotation + H64 scaling.
+    private func rectifyAndScaleToH64(
+        cgImage: CGImage,
+        polygon: [[Double]],
+        orientationFlag: Int,
+        neighborPolygons: [[[Double]]] = []
+    ) throws -> CGImage {
         let imgW = Double(cgImage.width)
         let imgH = Double(cgImage.height)
         let fullCI = CIImage(cgImage: cgImage)
         var ci: CIImage
+        var expQuadTL: [[Double]]? = nil
 
         if polygon.count == 4 {
             // Polygon is ordered [topLeft, topRight, botRight, botLeft] in top-left image coords.
             // Expand slightly outward by 6% of short side and clip strictly to [0, imgW-1] x [0, imgH-1].
             let cx = 0.25 * (polygon[0][0] + polygon[1][0] + polygon[2][0] + polygon[3][0])
             let cy = 0.25 * (polygon[0][1] + polygon[1][1] + polygon[2][1] + polygon[3][1])
-            func clipPt(_ p: [Double]) -> CGPoint {
+            func expTL(_ p: [Double]) -> [Double] {
                 let ex = min(max(0.0, cx + (p[0] - cx) * 1.06), imgW - 1.0)
                 let ey = min(max(0.0, cy + (p[1] - cy) * 1.06), imgH - 1.0)
-                // CoreImage uses bottom-left origin
-                return CGPoint(x: ex, y: imgH - ey)
+                return [ex, ey]
             }
-            let tl = clipPt(polygon[0])
-            let tr = clipPt(polygon[1])
-            let br = clipPt(polygon[2])
-            let bl = clipPt(polygon[3])
+            let q0 = expTL(polygon[0])
+            let q1 = expTL(polygon[1])
+            let q2 = expTL(polygon[2])
+            let q3 = expTL(polygon[3])
+            // CoreImage uses bottom-left origin
+            let tl = CGPoint(x: q0[0], y: imgH - q0[1])
+            let tr = CGPoint(x: q1[0], y: imgH - q1[1])
+            let br = CGPoint(x: q2[0], y: imgH - q2[1])
+            let bl = CGPoint(x: q3[0], y: imgH - q3[1])
             if let filter = CIFilter(name: "CIPerspectiveCorrection") {
                 filter.setValue(fullCI, forKey: kCIInputImageKey)
                 filter.setValue(CIVector(cgPoint: tl), forKey: "inputTopLeft")
@@ -646,6 +686,7 @@ final class Stage4CoreMLInference {
                 filter.setValue(CIVector(cgPoint: bl), forKey: "inputBottomLeft")
                 if let out = filter.outputImage, out.extent.width >= 2 && out.extent.height >= 2 {
                     ci = out
+                    expQuadTL = [q0, q1, q2, q3]
                 } else {
                     ci = axisAlignedFallbackCrop(fullCI: fullCI, polygon: polygon, imgW: imgW, imgH: imgH)
                 }
@@ -656,8 +697,47 @@ final class Stage4CoreMLInference {
             ci = axisAlignedFallbackCrop(fullCI: fullCI, polygon: polygon, imgW: imgW, imgH: imgH)
         }
 
+        // Apply neighbor-contour overlap masking in pre-rotated rectified space before vertical rotation
+        let isVertical = (orientationFlag == 1 && ci.extent.height > ci.extent.width)
+        if !neighborPolygons.isEmpty, let srcQuad = expQuadTL {
+            let ext = ci.extent
+            let dstW: Int
+            let dstH: Int
+            if isVertical {
+                let scale = 64.0 / max(1.0, Double(ext.width))
+                dstW = 64
+                dstH = max(4, Int((Double(ext.height) * scale).rounded()))
+            } else {
+                let scale = 64.0 / max(1.0, Double(ext.height))
+                dstW = max(4, Int((Double(ext.width) * scale).rounded()))
+                dstH = 64
+            }
+            let sx = Double(dstW) / max(1.0, Double(ext.width))
+            let sy = Double(dstH) / max(1.0, Double(ext.height))
+            let scaledPre = ci.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+            if let preCG = ciContext.createCGImage(
+                scaledPre,
+                from: CGRect(x: scaledPre.extent.minX, y: scaledPre.extent.minY, width: CGFloat(dstW), height: CGFloat(dstH))
+            ),
+               let maskedCG = applyNeighborOverlapMask(
+                   rectifiedCG: preCG,
+                   srcQuadTL: srcQuad,
+                   selfPolyTL: polygon,
+                   neighborPolysTL: neighborPolygons,
+                   isVertical: isVertical
+               ) {
+                if isVertical {
+                    let rotatedCI = CIImage(cgImage: maskedCG).oriented(.left)
+                    if let outRot = ciContext.createCGImage(rotatedCI, from: rotatedCI.extent) {
+                        return outRot
+                    }
+                }
+                return maskedCG
+            }
+        }
+
         // Once-only 90° CCW rotation for vertical text lines (matching Python native_strip)
-        if orientationFlag == 1 && ci.extent.height > ci.extent.width {
+        if isVertical {
             ci = ci.oriented(.left)
         }
         let extent = ci.extent
@@ -671,6 +751,168 @@ final class Stage4CoreMLInference {
             throw Stage4PluginError.inferenceFailure("Failed to rasterize H64 rectified crop.")
         }
         return outCG
+    }
+
+    /// Solve 3x3 homography H mapping 4 source points -> 4 destination points (top-left coordinates).
+    private func solveHomography3x3(src: [[Double]], dst: [[Double]]) -> [Double]? {
+        guard src.count == 4, dst.count == 4 else { return nil }
+        var a = Array(repeating: Array(repeating: 0.0, count: 9), count: 8)
+        for i in 0..<4 {
+            let x = src[i][0], y = src[i][1]
+            let u = dst[i][0], v = dst[i][1]
+            a[2 * i]     = [x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y, u]
+            a[2 * i + 1] = [0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y, v]
+        }
+        for col in 0..<8 {
+            var pivot = col
+            var maxVal = abs(a[col][col])
+            for row in (col + 1)..<8 {
+                let v = abs(a[row][col])
+                if v > maxVal { maxVal = v; pivot = row }
+            }
+            if maxVal < 1e-12 { return nil }
+            if pivot != col { a.swapAt(col, pivot) }
+            let div = a[col][col]
+            for j in col..<9 { a[col][j] /= div }
+            for row in 0..<8 where row != col {
+                let factor = a[row][col]
+                if abs(factor) > 1e-15 {
+                    for j in col..<9 { a[row][j] -= factor * a[col][j] }
+                }
+            }
+        }
+        return [a[0][8], a[1][8], a[2][8], a[3][8], a[4][8], a[5][8], a[6][8], a[7][8], 1.0]
+    }
+
+    private func projectPoint(_ h: [Double], _ p: [Double]) -> CGPoint {
+        let x = p[0], y = p[1]
+        let w = max(1e-9, h[6] * x + h[7] * y + h[8])
+        return CGPoint(
+            x: (h[0] * x + h[1] * y + h[2]) / w,
+            y: (h[3] * x + h[4] * y + h[5]) / w
+        )
+    }
+
+    private func rasterizeMask(width: Int, height: Int, polygons: [[CGPoint]]) -> [UInt8]? {
+        var buf = [UInt8](repeating: 0, count: width * height)
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: &buf,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return nil }
+        // Flip to top-left origin so CGPoint(x, y) matches top-left pixel buffer rows
+        ctx.translateBy(x: 0, y: CGFloat(height))
+        ctx.scaleBy(x: 1.0, y: -1.0)
+        ctx.setFillColor(gray: 1.0, alpha: 1.0)
+        for poly in polygons where poly.count >= 3 {
+            ctx.beginPath()
+            ctx.move(to: poly[0])
+            for pt in poly.dropFirst() { ctx.addLine(to: pt) }
+            ctx.closePath()
+            ctx.fillPath()
+        }
+        return buf
+    }
+
+    /// Applies `neighbor_contour & ~self_contour + Hard Mask + Head/Tail Mean Fill` to a rectified strip.
+    private func applyNeighborOverlapMask(
+        rectifiedCG: CGImage,
+        srcQuadTL: [[Double]],
+        selfPolyTL: [[Double]],
+        neighborPolysTL: [[[Double]]],
+        isVertical: Bool
+    ) -> CGImage? {
+        let w = rectifiedCG.width
+        let h = rectifiedCG.height
+        let dstQuad = [[0.0, 0.0], [Double(w - 1), 0.0], [Double(w - 1), Double(h - 1)], [0.0, Double(h - 1)]]
+        guard let H = solveHomography3x3(src: srcQuadTL, dst: dstQuad) else { return nil }
+
+        let selfProj = selfPolyTL.map { projectPoint(H, $0) }
+        let nbProjs = neighborPolysTL.map { nb in nb.map { projectPoint(H, $0) } }
+        guard let selfMask = rasterizeMask(width: w, height: h, polygons: [selfProj]),
+              let nbMask = rasterizeMask(width: w, height: h, polygons: nbProjs) else {
+            return nil
+        }
+
+        let total = w * h
+        var hardMask = [Bool](repeating: false, count: total)
+        var maskedCount = 0
+        for i in 0..<total {
+            if nbMask[i] > 127 && selfMask[i] <= 127 {
+                hardMask[i] = true
+                maskedCount += 1
+            }
+        }
+        if Double(maskedCount) / Double(max(1, total)) < 0.005 {
+            return nil
+        }
+
+        var rgba = [UInt8](repeating: 0, count: total * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &rgba,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: cs,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        ctx.draw(rectifiedCG, in: CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Head/Tail Mean Fill RGB from unmasked first 15% and last 15% along text axis
+        var htR = 0.0, htG = 0.0, htB = 0.0, htN = 0.0
+        var allR = 0.0, allG = 0.0, allB = 0.0, allN = 0.0
+        let headEndX = max(1, Int(Double(w) * 0.15))
+        let tailStartX = min(w - 1, Int(Double(w) * 0.85))
+        let headEndY = max(1, Int(Double(h) * 0.15))
+        let tailStartY = min(h - 1, Int(Double(h) * 0.85))
+
+        for y in 0..<h {
+            let rowOff = y * w
+            for x in 0..<w {
+                let idx = rowOff + x
+                if hardMask[idx] { continue }
+                let p = idx * 4
+                let r = Double(rgba[p]), g = Double(rgba[p + 1]), b = Double(rgba[p + 2])
+                allR += r; allG += g; allB += b; allN += 1.0
+                let inHeadTail = isVertical
+                    ? (y < headEndY || y >= tailStartY)
+                    : (x < headEndX || x >= tailStartX)
+                if inHeadTail {
+                    htR += r; htG += g; htB += b; htN += 1.0
+                }
+            }
+        }
+        let fillR: UInt8
+        let fillG: UInt8
+        let fillB: UInt8
+        if htN > 0 {
+            fillR = UInt8(min(255, max(0, Int((htR / htN).rounded()))))
+            fillG = UInt8(min(255, max(0, Int((htG / htN).rounded()))))
+            fillB = UInt8(min(255, max(0, Int((htB / htN).rounded()))))
+        } else if allN > 0 {
+            fillR = UInt8(min(255, max(0, Int((allR / allN).rounded()))))
+            fillG = UInt8(min(255, max(0, Int((allG / allN).rounded()))))
+            fillB = UInt8(min(255, max(0, Int((allB / allN).rounded()))))
+        } else {
+            fillR = 235; fillG = 235; fillB = 235
+        }
+
+        for i in 0..<total where hardMask[i] {
+            let p = i * 4
+            rgba[p] = fillR
+            rgba[p + 1] = fillG
+            rgba[p + 2] = fillB
+            rgba[p + 3] = 255
+        }
+
+        return ctx.makeImage()
     }
 
     private func axisAlignedFallbackCrop(fullCI: CIImage, polygon: [[Double]], imgW: Double, imgH: Double) -> CIImage {

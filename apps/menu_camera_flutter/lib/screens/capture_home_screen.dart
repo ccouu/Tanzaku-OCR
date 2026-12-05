@@ -434,14 +434,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   Future<void> _onImportImage() async {
     final backend = widget.backend;
     if (backend is IosCoreMLBackend) {
-      final sw = Stopwatch()..start();
       try {
         final photo = await backend.pickPhotoFromLibrary();
-        if (photo == null) {
-          sw.stop();
-          return;
-        }
-        final readMs = _elapsedMs(sw);
+        if (photo == null) return;
+        // Start stopwatch strictly AFTER the user selects a photo (never count picker browsing time)
+        final sw = Stopwatch()..start();
         await _submitImage(
           bytes: photo.bytes,
           filename: photo.filename,
@@ -450,11 +447,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           source: 'ios_photo_library',
           clientSw: sw,
           actionLabel: 'Album→Result',
-          captureEncodeMs: readMs,
+          captureEncodeMs: photo.encodeMs,
           nativeFrameId: photo.nativeFrameId,
         );
       } catch (e) {
-        sw.stop();
         if (mounted) {
           setState(() => _errorBanner = 'Photo Library import failed: $e');
         }

@@ -23,6 +23,7 @@ class SettingsSheet extends StatefulWidget {
 
 class _SettingsSheetState extends State<SettingsSheet> {
   late double _conf;
+  late double _detPixelThresh;
   late double _alpha;
   late String _mode;
   late bool _enableLayoutPrice;
@@ -36,6 +37,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   void initState() {
     super.initState();
     _conf = widget.initial.yoloConfidence;
+    _detPixelThresh = widget.initial.detPixelThresh;
     _alpha = widget.initial.charLmAlpha;
     _mode = widget.initial.decodeMode;
     _enableLayoutPrice = widget.initial.enableLayoutGroupingAndPriceBias;
@@ -74,6 +76,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   onPressed: () {
                     setState(() {
                       _conf = AppSettings.defaults.yoloConfidence;
+                      _detPixelThresh = AppSettings.defaults.detPixelThresh;
                       _alpha = AppSettings.defaults.charLmAlpha;
                       _mode = AppSettings.defaults.decodeMode;
                       _enableLayoutPrice =
@@ -141,21 +144,39 @@ class _SettingsSheetState extends State<SettingsSheet> {
             const Divider(),
             const SizedBox(height: 8),
             Text(
-              'YOLO Detection Confidence: ${_conf.toStringAsFixed(2)}',
+              'PP-OCRv6 Box Confidence (box_thresh): ${_conf.toStringAsFixed(2)}',
               style: const TextStyle(fontWeight: FontWeight.w600),
             ),
             const Text(
-              'Applies to next capture or explicit Reprocess. Detector confidence is not OCR certainty.',
+              'Filters low-confidence text boxes (DBNet box scores typically sit around 0.70–0.95). Applies on next capture or Reprocess.',
               style: TextStyle(fontSize: 12, color: Colors.black54),
             ),
             Slider(
               key: const Key('settings_conf_slider'),
-              value: _conf,
+              value: _conf.clamp(0.10, 0.95),
               min: 0.10,
-              max: 0.90,
-              divisions: 16,
+              max: 0.95,
+              divisions: 17,
               label: _conf.toStringAsFixed(2),
               onChanged: (v) => setState(() => _conf = (v * 20).round() / 20.0),
+            ),
+            Text(
+              'PP-OCRv6 Pixel Threshold (thresh): ${_detPixelThresh.toStringAsFixed(2)}',
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text(
+              'Higher values tighten DBNet text contours and drop faint/background noise (default 0.20; 0.45–0.60 for strict filtering).',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            Slider(
+              key: const Key('settings_pixel_thresh_slider'),
+              value: _detPixelThresh.clamp(0.10, 0.75),
+              min: 0.10,
+              max: 0.75,
+              divisions: 13,
+              label: _detPixelThresh.toStringAsFixed(2),
+              onChanged: (v) =>
+                  setState(() => _detPixelThresh = (v * 20).round() / 20.0),
             ),
             const SizedBox(height: 8),
             const Text(
@@ -291,6 +312,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 onPressed: () {
                   widget.onApply(AppSettings(
                     yoloConfidence: _conf,
+                    detPixelThresh: _detPixelThresh,
                     charLmAlpha: _alpha,
                     decodeMode: _mode,
                     enableLayoutGroupingAndPriceBias: _enableLayoutPrice,
