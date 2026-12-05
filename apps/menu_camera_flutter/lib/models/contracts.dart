@@ -35,6 +35,7 @@ class AppSettings {
     this.spotlightBatchMode = 'progressive',
     this.spotlightStillThreshold = 0.06,
     this.targetLanguage = 'en',
+    this.appleTranslationMode = 'off',
   });
 
   static const AppSettings defaults = AppSettings();
@@ -47,6 +48,7 @@ class AppSettings {
   final String spotlightBatchMode; // 'progressive' (3->4->...) | 'all_at_once'
   final double spotlightStillThreshold; // max ROI drift fraction (0.02..0.15) considered "still"
   final String targetLanguage; // 'en' | 'zh-Hans' | 'zh-Hant' | 'ko' | 'de'
+  final String appleTranslationMode; // 'off' | 'fallback' | 'always'
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -57,6 +59,7 @@ class AppSettings {
     String? spotlightBatchMode,
     double? spotlightStillThreshold,
     String? targetLanguage,
+    String? appleTranslationMode,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -70,6 +73,7 @@ class AppSettings {
       spotlightStillThreshold:
           spotlightStillThreshold ?? this.spotlightStillThreshold,
       targetLanguage: targetLanguage ?? this.targetLanguage,
+      appleTranslationMode: appleTranslationMode ?? this.appleTranslationMode,
     );
   }
 
@@ -83,7 +87,8 @@ class AppSettings {
       other.enableCategoryBiasDecoding == enableCategoryBiasDecoding &&
       other.spotlightBatchMode == spotlightBatchMode &&
       (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6 &&
-      other.targetLanguage == targetLanguage;
+      other.targetLanguage == targetLanguage &&
+      other.appleTranslationMode == appleTranslationMode;
 
   @override
   int get hashCode => Object.hash(
@@ -95,6 +100,7 @@ class AppSettings {
         spotlightBatchMode,
         (spotlightStillThreshold * 1000).round(),
         targetLanguage,
+        appleTranslationMode,
       );
 }
 

@@ -618,7 +618,7 @@ class IosCoreMLBackend implements MenuBackend {
 
   String _confKey(double conf) => conf.toStringAsFixed(2);
   String _configId(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}';
 
   @override
   Future<Map<String, dynamic>> initialize() async {
@@ -649,6 +649,30 @@ class IosCoreMLBackend implements MenuBackend {
       height: (raw['height'] as num?)?.toInt() ?? 0,
       nativeFrameId: raw['native_frame_id'] as String?,
     );
+  }
+
+  /// Runs Apple's iOS 18+ on-device Translation framework in a single batch call.
+  /// Returns a list aligned with [texts] (empty strings on fallback/error/iOS<18).
+  Future<List<String>> _translateBatchAppleOnDevice(
+    List<String> texts, {
+    required String targetLanguage,
+  }) async {
+    if (texts.isEmpty || _bridge is! MethodChannelIosCoreMLBridge) {
+      return const [];
+    }
+    try {
+      final raw = await const MethodChannel('com.menucamera.stage4/coreml_backend')
+          .invokeMapMethod<String, dynamic>(
+        'translateBatchAppleOnDevice',
+        {'texts': texts, 'target_lang': targetLanguage},
+      );
+      if (raw == null || raw['status'] != 'ok') return const [];
+      final list = raw['translations'] as List?;
+      if (list == null) return const [];
+      return list.map((e) => e.toString().trim()).toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Detection-only device probe. No recognizer, vocabulary, LM or DB is loaded.
@@ -1419,6 +1443,85 @@ class IosCoreMLBackend implements MenuBackend {
         firstResultMs ??= reqSw.elapsedMicroseconds / 1000.0;
       }
 
+      // Optional Apple iOS 18+ On-Device Translation pass (single batch call)
+      if (settings.appleTranslationMode != 'off' && cropsOut.isNotEmpty) {
+        final appleIndices = <int>[];
+        final appleTexts = <String>[];
+        for (var idx = 0; idx < cropsOut.length; idx++) {
+          final c = cropsOut[idx];
+          if (c.status != 'completed' || c.decodedOcr.trim().isEmpty) continue;
+          final st = c.translation?.translationStatus ?? 'no_lexicon_match';
+          if (st == 'numeric_or_symbol_only' || st == 'no_readable_text') {
+            continue;
+          }
+          final needApple = settings.appleTranslationMode == 'always' ||
+              (settings.appleTranslationMode == 'fallback' &&
+                  (st == 'no_lexicon_match' ||
+                      st == 'partial_segment_english' ||
+                      st == 'fuzzy_suggestion_english'));
+          if (needApple) {
+            appleIndices.add(idx);
+            appleTexts.add(c.decodedOcr.trim());
+          }
+        }
+        if (appleTexts.isNotEmpty) {
+          final aSw = Stopwatch()..start();
+          final appleRes = await _translateBatchAppleOnDevice(
+            appleTexts,
+            targetLanguage: settings.targetLanguage,
+          );
+          lookMs += aSw.elapsedMicroseconds / 1000.0;
+          for (var j = 0; j < appleIndices.length && j < appleRes.length; j++) {
+            final translated = appleRes[j];
+            if (translated.isEmpty) continue;
+            final idx = appleIndices[j];
+            final c = cropsOut[idx];
+            final prevTr = c.translation;
+            final mergedBadges = <String>[
+              ...(prevTr?.badges ?? const []),
+              settings.appleTranslationMode == 'always'
+                  ? 'Apple On-Device'
+                  : 'Apple Fallback',
+            ];
+            cropsOut[idx] = CropResult(
+              cropId: c.cropId,
+              cropIndex: c.cropIndex,
+              status: c.status,
+              confidence: c.confidence,
+              orientation: c.orientation,
+              polygon: c.polygon,
+              windowCount: c.windowCount,
+              multiWindowFallback: c.multiWindowFallback,
+              cropPreviewPngB64: c.cropPreviewPngB64,
+              greedyOcr: c.greedyOcr,
+              decodedOcr: c.decodedOcr,
+              decoderRoute: c.decoderRoute,
+              numericDisagreement: c.numericDisagreement,
+              translation: CropTranslation(
+                primaryEnglish: translated,
+                reviewedWholePhraseEn: null,
+                translationStatus: settings.appleTranslationMode == 'always'
+                    ? 'apple_on_device'
+                    : 'apple_fallback',
+                components: prevTr?.components ?? const [],
+                suggestions: prevTr?.suggestions ?? const [],
+                targetLanguage: settings.targetLanguage,
+                unknownJpSpans: const [],
+                ingredientCues: prevTr?.ingredientCues ?? const [],
+                badges: mergedBadges,
+                description: prevTr?.description,
+                sakeCard: prevTr?.sakeCard,
+              ),
+              error: c.error,
+              layoutRole: c.layoutRole,
+              linkedPrices: c.linkedPrices,
+              linkedDish: c.linkedDish,
+              sectionCategory: c.sectionCategory,
+            );
+          }
+        }
+      }
+
       final reqTotMs = reqSw.elapsedMicroseconds / 1000.0;
       final pipeTotMs = pipeSw.elapsedMicroseconds / 1000.0;
       _emitRunUpdate(
@@ -1825,6 +1928,48 @@ class IosCoreMLBackend implements MenuBackend {
         confidence: decodedConfs[k],
         normalizedPolygon: normPoly,
       );
+    }
+    if (settings.appleTranslationMode != 'off' && results.isNotEmpty) {
+      final appleKeys = <int>[];
+      final appleTexts = <String>[];
+      for (final entry in results.entries) {
+        final it = entry.value;
+        if (it.matchMethod == 'numeric_or_symbol_only' ||
+            it.matchMethod == 'no_readable_text') {
+          continue;
+        }
+        final needApple = settings.appleTranslationMode == 'always' ||
+            (settings.appleTranslationMode == 'fallback' &&
+                (it.matchMethod == 'no_lexicon_match' ||
+                    it.matchMethod == 'partial_segment_english' ||
+                    it.matchMethod == 'fuzzy_suggestion_english'));
+        if (needApple) {
+          appleKeys.add(entry.key);
+          appleTexts.add(it.japanese);
+        }
+      }
+      if (appleTexts.isNotEmpty) {
+        final appleRes = await _translateBatchAppleOnDevice(
+          appleTexts,
+          targetLanguage: settings.targetLanguage,
+        );
+        for (var j = 0; j < appleKeys.length && j < appleRes.length; j++) {
+          final translated = appleRes[j];
+          if (translated.isEmpty) continue;
+          final key = appleKeys[j];
+          final prev = results[key]!;
+          results[key] = LiveSpotlightItem(
+            japanese: prev.japanese,
+            english: translated,
+            reading: prev.reading,
+            matchMethod: settings.appleTranslationMode == 'always'
+                ? 'apple_on_device'
+                : 'apple_fallback',
+            confidence: prev.confidence,
+            normalizedPolygon: prev.normalizedPolygon,
+          );
+        }
+      }
     }
     final decodeLookupMs = dlSw.elapsedMicroseconds / 1000.0;
 

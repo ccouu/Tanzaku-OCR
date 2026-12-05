@@ -30,6 +30,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late String _spotlightBatchMode;
   late double _spotlightStillThreshold;
   late String _targetLanguage;
+  late String _appleTranslationMode;
 
   @override
   void initState() {
@@ -42,6 +43,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _spotlightBatchMode = widget.initial.spotlightBatchMode;
     _spotlightStillThreshold = widget.initial.spotlightStillThreshold;
     _targetLanguage = widget.initial.targetLanguage;
+    _appleTranslationMode = widget.initial.appleTranslationMode;
   }
 
   @override
@@ -83,6 +85,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       _spotlightStillThreshold =
                           AppSettings.defaults.spotlightStillThreshold;
                       _targetLanguage = AppSettings.defaults.targetLanguage;
+                      _appleTranslationMode =
+                          AppSettings.defaults.appleTranslationMode;
                     });
                     widget.onReset();
                   },
@@ -111,6 +115,27 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     },
                   ),
               ],
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Apple On-Device Translation (iOS 18+)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text(
+              'Test Apple\'s built-in offline Translation framework: Off (Dict v6 only), Fallback (rescue unknown/partial lines), or Apple Only (A/B compare).',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              key: const Key('settings_apple_translation_mode'),
+              segments: const [
+                ButtonSegment(value: 'off', label: Text('Off')),
+                ButtonSegment(value: 'fallback', label: Text('Fallback')),
+                ButtonSegment(value: 'always', label: Text('Apple Only')),
+              ],
+              selected: {_appleTranslationMode},
+              onSelectionChanged: (s) =>
+                  setState(() => _appleTranslationMode = s.first),
             ),
             const SizedBox(height: 12),
             const Divider(),
@@ -273,6 +298,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     spotlightBatchMode: _spotlightBatchMode,
                     spotlightStillThreshold: _spotlightStillThreshold,
                     targetLanguage: _targetLanguage,
+                    appleTranslationMode: _appleTranslationMode,
                   ));
                   Navigator.of(context).pop();
                 },

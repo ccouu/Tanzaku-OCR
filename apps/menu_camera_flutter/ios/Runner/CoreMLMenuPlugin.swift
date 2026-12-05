@@ -14,6 +14,10 @@
 import Flutter
 import Foundation
 import PhotosUI
+import SwiftUI
+#if canImport(Translation)
+import Translation
+#endif
 import UIKit
 import Vision
 
@@ -785,6 +789,21 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 self?.presentPhotoLibraryPicker(result: result)
             }
 
+        case "translateBatchAppleOnDevice":
+            guard let args = call.arguments as? [String: Any],
+                  let texts = args["texts"] as? [String] else {
+                result(Stage4PluginError.invalidArguments("Expected 'texts' list for translateBatchAppleOnDevice.").flutterError)
+                return
+            }
+            let targetLang = (args["target_lang"] as? String) ?? "en"
+            DispatchQueue.main.async { [weak self] in
+                self?.runAppleOnDeviceBatchTranslation(
+                    texts: texts,
+                    targetLang: targetLang,
+                    result: result
+                )
+            }
+
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -896,4 +915,109 @@ extension CoreMLMenuPlugin: PHPickerViewControllerDelegate, UIAdaptivePresentati
             }
         }
     }
+
+    private func runAppleOnDeviceBatchTranslation(
+        texts: [String],
+        targetLang: String,
+        result: @escaping FlutterResult
+    ) {
+        if texts.isEmpty {
+            result(["status": "ok", "translations": [String]()])
+            return
+        }
+        #if canImport(Translation)
+        if #available(iOS 18.0, *) {
+            guard let presenter = topMostViewController() else {
+                result(["status": "no_presenter", "translations": [String]()])
+                return
+            }
+            var completed = false
+            var hostRef: UIHostingController<AppleBatchTranslationBridgeView>?
+            let finish: ([String: Any]) -> Void = { payload in
+                DispatchQueue.main.async {
+                    guard !completed else { return }
+                    completed = true
+                    if let host = hostRef {
+                        host.willMove(toParent: nil)
+                        host.view.removeFromSuperview()
+                        host.removeFromParent()
+                        hostRef = nil
+                    }
+                    result(payload)
+                }
+            }
+
+            let bridgeView = AppleBatchTranslationBridgeView(
+                texts: texts,
+                targetLang: targetLang,
+                onComplete: { translated, errMsg in
+                    if let errMsg = errMsg {
+                        finish(["status": "error", "error": errMsg, "translations": translated])
+                    } else {
+                        finish(["status": "ok", "translations": translated])
+                    }
+                }
+            )
+            let host = UIHostingController(rootView: bridgeView)
+            hostRef = host
+            host.view.backgroundColor = .clear
+            host.view.isUserInteractionEnabled = false
+            host.view.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+            presenter.addChild(host)
+            presenter.view.addSubview(host.view)
+            host.didMove(toParent: presenter)
+
+            // Safety timeout in case user dismisses language download sheet or system stalls
+            DispatchQueue.main.asyncAfter(deadline: .now() + 25.0) {
+                finish(["status": "timeout", "translations": [String]()])
+            }
+            return
+        }
+        #endif
+        result(["status": "ios18_required", "translations": [String]()])
+    }
 }
+
+#if canImport(Translation)
+@available(iOS 18.0, *)
+private struct AppleBatchTranslationBridgeView: View {
+    let texts: [String]
+    let targetLang: String
+    let onComplete: ([String], String?) -> Void
+
+    private static func mapLocaleId(_ code: String) -> String {
+        switch code {
+        case "zh-Hans": return "zh-Hans"
+        case "zh-Hant": return "zh-Hant"
+        case "ko": return "ko"
+        case "de": return "de"
+        default: return "en"
+        }
+    }
+
+    var body: some View {
+        Color.clear
+            .translationTask(
+                source: Locale.Language(identifier: "ja"),
+                target: Locale.Language(identifier: Self.mapLocaleId(targetLang))
+            ) { session in
+                do {
+                    try await session.prepareTranslation()
+                    let requests = texts.enumerated().map { idx, txt in
+                        TranslationSession.Request(sourceText: txt, clientIdentifier: "\(idx)")
+                    }
+                    let responses = try await session.translations(from: requests)
+                    var out = Array(repeating: "", count: texts.count)
+                    for resp in responses {
+                        if let cid = resp.clientIdentifier, let idx = Int(cid), idx >= 0 && idx < out.count {
+                            out[idx] = resp.targetText
+                        }
+                    }
+                    onComplete(out, nil)
+                } catch {
+                    onComplete([], error.localizedDescription)
+                }
+            }
+    }
+}
+#endif

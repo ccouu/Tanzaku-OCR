@@ -13,6 +13,7 @@ class SettingsStore {
   static const _kSpotlightBatchMode = 'stage4_spotlight_batch_mode';
   static const _kSpotlightStillThreshold = 'stage4_spotlight_still_threshold';
   static const _kTargetLanguage = 'stage4_target_language';
+  static const _kAppleTranslationMode = 'stage4_apple_translation_mode';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -29,6 +30,8 @@ class SettingsStore {
         AppSettings.defaults.spotlightStillThreshold;
     final targetLang = prefs.getString(_kTargetLanguage) ??
         AppSettings.defaults.targetLanguage;
+    final appleMode = prefs.getString(_kAppleTranslationMode) ??
+        AppSettings.defaults.appleTranslationMode;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.90),
       charLmAlpha: alpha.clamp(0.00, 0.60),
@@ -43,6 +46,10 @@ class SettingsStore {
       targetLanguage: kSupportedTargetLanguages.contains(targetLang)
           ? targetLang
           : 'en',
+      appleTranslationMode:
+          (appleMode == 'off' || appleMode == 'fallback' || appleMode == 'always')
+              ? appleMode
+              : 'off',
     );
   }
 
@@ -57,6 +64,7 @@ class SettingsStore {
     await prefs.setDouble(
         _kSpotlightStillThreshold, settings.spotlightStillThreshold);
     await prefs.setString(_kTargetLanguage, settings.targetLanguage);
+    await prefs.setString(_kAppleTranslationMode, settings.appleTranslationMode);
   }
 
   Future<AppSettings> reset() async {
