@@ -121,24 +121,18 @@ class _SettingsSheetState extends State<SettingsSheet> {
             ),
             const SizedBox(height: 12),
             const Text(
-              'Apple On-Device Translation (iOS 18+)',
+              'Decoder Mode',
               style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-            const Text(
-              'Test Apple\'s built-in offline Translation framework: Off (Dict v6 only), Fallback (rescue unknown/partial lines), or Apple Only (A/B compare).',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
             ),
             const SizedBox(height: 6),
             SegmentedButton<String>(
-              key: const Key('settings_apple_translation_mode'),
+              key: const Key('settings_decoder_mode'),
               segments: const [
-                ButtonSegment(value: 'off', label: Text('Off')),
-                ButtonSegment(value: 'fallback', label: Text('Fallback')),
-                ButtonSegment(value: 'always', label: Text('Apple Only')),
+                ButtonSegment(value: 'charlm_r1', label: Text('CharLM R1')),
+                ButtonSegment(value: 'greedy', label: Text('Canonical Greedy')),
               ],
-              selected: {_appleTranslationMode},
-              onSelectionChanged: (s) =>
-                  setState(() => _appleTranslationMode = s.first),
+              selected: {_mode},
+              onSelectionChanged: (s) => setState(() => _mode = s.first),
             ),
             const SizedBox(height: 12),
             const Divider(),
@@ -180,18 +174,24 @@ class _SettingsSheetState extends State<SettingsSheet> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Decoder Mode',
+              'Apple On-Device Translation (iOS 18+)',
               style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const Text(
+              'Test Apple\'s built-in offline Translation framework: Off (Dict v6 only), Fallback (rescue unknown/partial lines), or Apple Only (A/B compare).',
+              style: TextStyle(fontSize: 12, color: Colors.black54),
             ),
             const SizedBox(height: 6),
             SegmentedButton<String>(
-              key: const Key('settings_decoder_mode'),
+              key: const Key('settings_apple_translation_mode'),
               segments: const [
-                ButtonSegment(value: 'charlm_r1', label: Text('CharLM R1')),
-                ButtonSegment(value: 'greedy', label: Text('Canonical Greedy')),
+                ButtonSegment(value: 'off', label: Text('Off')),
+                ButtonSegment(value: 'fallback', label: Text('Fallback')),
+                ButtonSegment(value: 'always', label: Text('Apple Only')),
               ],
-              selected: {_mode},
-              onSelectionChanged: (s) => setState(() => _mode = s.first),
+              selected: {_appleTranslationMode},
+              onSelectionChanged: (s) =>
+                  setState(() => _appleTranslationMode = s.first),
             ),
             const SizedBox(height: 12),
             Text(
