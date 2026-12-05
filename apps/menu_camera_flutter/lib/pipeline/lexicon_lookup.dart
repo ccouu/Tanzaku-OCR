@@ -15,9 +15,25 @@ import 'dart:math' as math;
 import '../models/contracts.dart';
 import 'canonical_ctc_decoder.dart';
 
-const Set<String> kParticleChars = {'で', 'の', 'を', 'に', 'と', 'は', 'が', 'も', 'や'};
-final RegExp _protectedPriceRe = RegExp(r'[¥￥]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?(?:円|税込|税抜)?');
-final RegExp _symbolOnlyRe = RegExp(r'^[\s0-9.,¥￥円()（）/\-~〜・&＆+%!！?？:：]+$');
+const Set<String> kParticleChars = {'で', 'の', 'を', 'に', 'と', 'は', 'が', 'も', 'や', '・', '、'};
+final RegExp _protectedPriceRe = RegExp(
+  // 1. Weekday lists (e.g. 土・日・祝, 月〜金)
+  r'(?:[月火水木金土日祝](?:[・、,\/〜~～\-][月火水木金土日祝])+)'
+  // 2. Time ranges / clock times (e.g. 13:00, 17:00〜22:00, 18時30分, 十八時)
+  r'|(?:(?<!\d)\d{1,2}:\d{2}(?:\s*[〜~～\-]\s*\d{1,2}:\d{2})?(?!\d))'
+  r'|(?:[一二三四五六七八九十〇零]+時(?:[一二三四五六七八九十〇零]+分|半)?)'
+  r'|(?:(?<!\d)\d{1,2}時(?:\d{1,2}分|半)?(?:\s*[〜~～\-]\s*\d{1,2}時(?:\d{1,2}分|半)?)?(?!\d))'
+  // 3. Month/date ranges (e.g. 五月〜九月, 10月, 3/15)
+  r'|(?:[一二三四五六七八九十]+月(?:\s*[〜~～\-]\s*[一二三四五六七八九十]+月)?)'
+  r'|(?:(?<!\d)\d{1,2}月(?:\d{1,2}日)?(?:\s*[〜~～\-]\s*\d{1,2}月(?:\d{1,2}日)?)?(?!\d))'
+  // 4. Arabic prices, deltas, per-person, and range counters (e.g. ¥1,280, 1000円/人, 100円増し, 4〜6才, 3粒, 180ml)
+  r'|(?:[¥￥+＋\-]?(?<!\d)\d+(?:,\d{3})*(?:\.\d+)?(?:\s*[〜~～\-]\s*\d+(?:,\d{3})*(?:\.\d+)?)?(?:円(?:\s*[/／]\s*[人名杯本個])?(?:増し|引き|割引)?|税込|税抜|%|％|g|kg|ml|mL|L|cc|cm|個|本|枚|切|切れ|粒|貫|尾|杯|合|合瓶|名様?|人前|人|才|歳|分|時間|日間|年間))'
+  // 5. Kanji prices & year counters (e.g. 税込三五二〇, 五八〇, 百円, 百年)
+  r'|(?:(?:税込|税抜)?[一二三四五六七八九十百千万〇零]{2,}(?:円|年)?)'
+  // 6. Plain prices / numbers
+  r'|(?:[¥￥]?(?<!\d)\d+(?:,\d{3})*(?:\.\d+)?(?:円|税込|税抜)?)',
+);
+final RegExp _symbolOnlyRe = RegExp(r'^[\s0-9.,¥￥円()（）/\-~〜～・、。&＆+%％!！?？:：\[\]【】「」『』★☆◎○●◇◆※]+$');
 
 class TranslationRecord {
   const TranslationRecord({
@@ -25,12 +41,40 @@ class TranslationRecord {
     required this.nameEn,
     this.readingHiragana = '',
     this.dbId,
+    this.description = '',
+    this.semanticRole = '',
+    this.isProperNoun = false,
+    this.isExactDish = false,
+    this.isNotableSpecialty = false,
+    this.region = '',
+    this.season = '',
+    this.ingredientCues = const [],
   });
 
   final String canonicalJp;
   final String nameEn;
   final String readingHiragana;
   final int? dbId;
+  final String description;
+  final String semanticRole;
+  final bool isProperNoun;
+  final bool isExactDish;
+  final bool isNotableSpecialty;
+  final String region;
+  final String season;
+  final List<String> ingredientCues;
+}
+
+class AmbiguousSenseRule {
+  const AmbiguousSenseRule({
+    required this.whenKeywords,
+    required this.whenCategories,
+    required this.en,
+  });
+
+  final List<String> whenKeywords;
+  final List<String> whenCategories;
+  final String en;
 }
 
 class PhrasePlanRecord {
@@ -49,6 +93,19 @@ class PhrasePlanRecord {
 abstract class ReadOnlyTranslationStore {
   Future<Map<String, TranslationRecord>> lookupTerms(Set<String> terms);
   Future<PhrasePlanRecord?> lookupPhrasePlan(String canonicalPhrase);
+}
+
+/// Optional v6 multi-language & Sakenowa capability for ReadOnlyTranslationStore.
+abstract class ReadOnlyTranslationStoreV6 implements ReadOnlyTranslationStore {
+  Future<Map<String, TranslationRecord>> lookupTermsV6(
+    Set<String> terms, {
+    required String lang,
+  });
+  Future<Map<String, SakeCardInfo>> lookupSakeBrands(
+    Set<String> names, {
+    required String lang,
+  });
+  Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses();
 }
 
 class InMemoryTranslationStore implements ReadOnlyTranslationStore {
@@ -553,51 +610,113 @@ class LexiconV3Pipeline {
 
   final LexiconV3Index index;
   final ReadOnlyTranslationStore store;
-  final Map<String, TranslationRecord?> _termCache = <String, TranslationRecord?>{};
+  final Map<String, Map<String, TranslationRecord?>> _termCacheByLang =
+      <String, Map<String, TranslationRecord?>>{};
+  final Map<String, Map<String, SakeCardInfo?>> _sakeCacheByLang =
+      <String, Map<String, SakeCardInfo?>>{};
+  Map<String, List<AmbiguousSenseRule>>? _ambiguousSenses;
   static const int _kMaxTermCache = 10000;
 
+  Map<String, TranslationRecord?> _cacheFor(String lang) =>
+      _termCacheByLang.putIfAbsent(lang, () => <String, TranslationRecord?>{});
+
+  Map<String, SakeCardInfo?> _sakeCacheFor(String lang) =>
+      _sakeCacheByLang.putIfAbsent(lang, () => <String, SakeCardInfo?>{});
+
+  Future<Map<String, List<AmbiguousSenseRule>>> _getAmbiguousSenses() async {
+    if (_ambiguousSenses != null) return _ambiguousSenses!;
+    if (store is ReadOnlyTranslationStoreV6) {
+      _ambiguousSenses =
+          await (store as ReadOnlyTranslationStoreV6).loadAmbiguousSenses();
+    } else {
+      _ambiguousSenses = const {};
+    }
+    return _ambiguousSenses!;
+  }
+
   /// Pre-fetch SQLite translations for all exact terms on a page in a single bridge call.
-  Future<void> prefetchPageTerms(Iterable<String> decodedLines) async {
+  Future<void> prefetchPageTerms(
+    Iterable<String> decodedLines, {
+    String targetLanguage = 'en',
+  }) async {
+    final cache = _cacheFor(targetLanguage);
     final missing = <String>{};
     for (final line in decodedLines) {
       if (line.trim().isEmpty) continue;
       for (final seg in segment(line)) {
-        if (seg.kind == 'exact' && !_termCache.containsKey(seg.text)) {
+        if (seg.kind == 'exact' && !cache.containsKey(seg.text)) {
           missing.add(seg.text);
         }
       }
     }
     if (missing.isEmpty) return;
-    if (_termCache.length + missing.length > _kMaxTermCache) {
-      _termCache.clear();
+    if (cache.length + missing.length > _kMaxTermCache) {
+      cache.clear();
     }
-    final fetched = await store.lookupTerms(missing);
+    final fetched = store is ReadOnlyTranslationStoreV6
+        ? await (store as ReadOnlyTranslationStoreV6)
+            .lookupTermsV6(missing, lang: targetLanguage)
+        : await store.lookupTerms(missing);
     for (final t in missing) {
-      _termCache[t] = fetched[t];
+      cache[t] = fetched[t];
     }
   }
 
-  Future<Map<String, TranslationRecord>> _lookupTermsCached(Set<String> terms) async {
+  Future<Map<String, TranslationRecord>> _lookupTermsCached(
+    Set<String> terms, {
+    String targetLanguage = 'en',
+  }) async {
     if (terms.isEmpty) return const {};
+    final cache = _cacheFor(targetLanguage);
     final missing = <String>{};
     for (final t in terms) {
-      if (!_termCache.containsKey(t)) missing.add(t);
+      if (!cache.containsKey(t)) missing.add(t);
     }
     if (missing.isNotEmpty) {
-      if (_termCache.length + missing.length > _kMaxTermCache) {
-        _termCache.clear();
+      if (cache.length + missing.length > _kMaxTermCache) {
+        cache.clear();
       }
-      final fetched = await store.lookupTerms(missing);
+      final fetched = store is ReadOnlyTranslationStoreV6
+          ? await (store as ReadOnlyTranslationStoreV6)
+              .lookupTermsV6(missing, lang: targetLanguage)
+          : await store.lookupTerms(missing);
       for (final t in missing) {
-        _termCache[t] = fetched[t];
+        cache[t] = fetched[t];
       }
     }
     final out = <String, TranslationRecord>{};
     for (final t in terms) {
-      final hit = _termCache[t];
+      final hit = cache[t];
       if (hit != null) out[t] = hit;
     }
     return out;
+  }
+
+  Future<SakeCardInfo?> _lookupSakeCard(
+    Set<String> candidateNames, {
+    required String targetLanguage,
+  }) async {
+    if (candidateNames.isEmpty || store is! ReadOnlyTranslationStoreV6) {
+      return null;
+    }
+    final cache = _sakeCacheFor(targetLanguage);
+    final missing = <String>{};
+    for (final name in candidateNames) {
+      if (!cache.containsKey(name)) missing.add(name);
+    }
+    if (missing.isNotEmpty) {
+      if (cache.length + missing.length > 2000) cache.clear();
+      final fetched = await (store as ReadOnlyTranslationStoreV6)
+          .lookupSakeBrands(missing, lang: targetLanguage);
+      for (final name in missing) {
+        cache[name] = fetched[name];
+      }
+    }
+    for (final name in candidateNames) {
+      final card = cache[name];
+      if (card != null) return card;
+    }
+    return null;
   }
 
   /// Segment `decodedOcr` using bounded DP prioritizing longest exact lexicon matches,
@@ -698,6 +817,234 @@ class LexiconV3Pipeline {
     return merged;
   }
 
+  static const Map<String, int> _kKanjiDigit = {
+    '〇': 0, '零': 0, '一': 1, '二': 2, '三': 3, '四': 4,
+    '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+  };
+
+  static const Map<String, Map<String, String>> _kWeekdayLoc = {
+    '月': {'en': 'Mon', 'zh-Hans': '周一', 'zh-Hant': '週一', 'ko': '월', 'de': 'Mo'},
+    '火': {'en': 'Tue', 'zh-Hans': '周二', 'zh-Hant': '週二', 'ko': '화', 'de': 'Di'},
+    '水': {'en': 'Wed', 'zh-Hans': '周三', 'zh-Hant': '週三', 'ko': '수', 'de': 'Mi'},
+    '木': {'en': 'Thu', 'zh-Hans': '周四', 'zh-Hant': '週四', 'ko': '목', 'de': 'Do'},
+    '金': {'en': 'Fri', 'zh-Hans': '周五', 'zh-Hant': '週五', 'ko': '금', 'de': 'Fr'},
+    '土': {'en': 'Sat', 'zh-Hans': '周六', 'zh-Hant': '週六', 'ko': '토', 'de': 'Sa'},
+    '日': {'en': 'Sun', 'zh-Hans': '周日', 'zh-Hant': '週日', 'ko': '일', 'de': 'So'},
+    '祝': {'en': 'Holidays', 'zh-Hans': '节假日', 'zh-Hant': '國定假日', 'ko': '공휴일', 'de': 'Feiertage'},
+  };
+
+  static const List<String> _kMonthsEn = [
+    '', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  static const List<String> _kMonthsDe = [
+    '', 'Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez',
+  ];
+
+  static const Map<String, Map<String, String>> _kSenseLoc = {
+    'Round Cut': {
+      'en': 'Round Cut', 'zh-Hans': '牛腿肉', 'zh-Hant': '牛腿肉', 'ko': '우둔살', 'de': 'Rinderkeule',
+    },
+    'Thigh': {
+      'en': 'Thigh', 'zh-Hans': '鸡腿肉', 'zh-Hant': '雞腿肉', 'ko': '닭다리살', 'de': 'Hähnchenschenkel',
+    },
+    'Leg Cut': {
+      'en': 'Leg Cut', 'zh-Hans': '猪腿肉', 'zh-Hant': '豬腿肉', 'ko': '돼지 뒷다리살', 'de': 'Schweinekeule',
+    },
+    'Thigh / Round Cut': {
+      'en': 'Thigh / Round Cut', 'zh-Hans': '腿肉', 'zh-Hant': '腿肉', 'ko': '다리살', 'de': 'Keule / Schenkel',
+    },
+    'Peach': {
+      'en': 'Peach', 'zh-Hans': '桃子', 'zh-Hant': '水蜜桃', 'ko': '복숭아', 'de': 'Pfirsich',
+    },
+    'Belly Cut': {
+      'en': 'Belly Cut', 'zh-Hans': '五花肉', 'zh-Hant': '五花肉', 'ko': '삼겹살/갈비살', 'de': 'Bauchfleisch',
+    },
+    'Rose': {
+      'en': 'Rose', 'zh-Hans': '玫瑰', 'zh-Hant': '玫瑰', 'ko': '장미', 'de': 'Rose',
+    },
+    'Draft': {
+      'en': 'Draft', 'zh-Hans': '生啤', 'zh-Hant': '生啤', 'ko': '생맥주', 'de': 'Vom Fass',
+    },
+    'Unpasteurized': {
+      'en': 'Unpasteurized', 'zh-Hans': '生酒', 'zh-Hant': '生酒', 'ko': '나마자케(생주)', 'de': 'Unpasteurisiert',
+    },
+    'Fresh / Raw': {
+      'en': 'Fresh / Raw', 'zh-Hans': '生鲜', 'zh-Hant': '生鮮', 'ko': '신선/생', 'de': 'Frisch / Roh',
+    },
+    'Deep-fried (Karaage)': {
+      'en': 'Deep-fried (Karaage)', 'zh-Hans': '唐扬炸', 'zh-Hant': '唐揚炸', 'ko': '가라아게(튀김)', 'de': 'Frittiert (Karaage)',
+    },
+  };
+
+  static int? _parseKanjiNumber(String s) {
+    if (s.isEmpty) return null;
+    // Positional digit form (e.g. 五八〇 -> 580, 三五二〇 -> 3520)
+    var allPositional = true;
+    for (final r in s.runes) {
+      if (!_kKanjiDigit.containsKey(String.fromCharCode(r))) {
+        allPositional = false;
+        break;
+      }
+    }
+    if (allPositional) {
+      var val = 0;
+      for (final r in s.runes) {
+        val = val * 10 + _kKanjiDigit[String.fromCharCode(r)]!;
+      }
+      return val;
+    }
+    // Place-value form (e.g. 十八 -> 18, 百 -> 100, 三千五百 -> 3500)
+    var total = 0;
+    var cur = 0;
+    for (final r in s.runes) {
+      final ch = String.fromCharCode(r);
+      if (_kKanjiDigit.containsKey(ch)) {
+        cur = _kKanjiDigit[ch]!;
+      } else if (ch == '十') {
+        total += (cur == 0 ? 1 : cur) * 10;
+        cur = 0;
+      } else if (ch == '百') {
+        total += (cur == 0 ? 1 : cur) * 100;
+        cur = 0;
+      } else if (ch == '千') {
+        total += (cur == 0 ? 1 : cur) * 1000;
+        cur = 0;
+      } else if (ch == '万') {
+        total = (total + (cur == 0 ? 1 : cur)) * 10000;
+        cur = 0;
+      } else {
+        return null;
+      }
+    }
+    return total + cur;
+  }
+
+  static String _formatProtectedSpan(String raw, String lang) {
+    final s = raw.trim();
+    if (s.isEmpty) return s;
+
+    // 1. Weekday list: 土・日・祝 / 月〜金
+    final wkListRe = RegExp(r'^([月火水木金土日祝])((?:[・、,\/〜~～\-][月火水木金土日祝])+)$');
+    if (wkListRe.hasMatch(s)) {
+      final buf = StringBuffer();
+      for (final r in s.runes) {
+        final ch = String.fromCharCode(r);
+        if (_kWeekdayLoc.containsKey(ch)) {
+          buf.write(_kWeekdayLoc[ch]![lang] ?? _kWeekdayLoc[ch]!['en']!);
+        } else if (ch == '〜' || ch == '~' || ch == '～' || ch == '-') {
+          buf.write('–');
+        } else {
+          buf.write('/');
+        }
+      }
+      return buf.toString();
+    }
+
+    // 2. Kanji month range: 五月〜九月
+    final kMonthRange = RegExp(r'^([一二三四五六七八九十]+)月(?:\s*[〜~～\-]\s*([一二三四五六七八九十]+)月)?$').firstMatch(s);
+    if (kMonthRange != null) {
+      final m1 = _parseKanjiNumber(kMonthRange.group(1)!);
+      final m2 = kMonthRange.group(2) != null ? _parseKanjiNumber(kMonthRange.group(2)!) : null;
+      if (m1 != null && m1 >= 1 && m1 <= 12) {
+        String fmtM(int m) {
+          if (lang == 'en') return _kMonthsEn[m];
+          if (lang == 'de') return _kMonthsDe[m];
+          if (lang == 'ko') return '$m월';
+          return '$m月';
+        }
+        return m2 != null && m2 >= 1 && m2 <= 12
+            ? '${fmtM(m1)}–${fmtM(m2)}'
+            : fmtM(m1);
+      }
+    }
+
+    // 3. Kanji clock time: 十八時, 十八時半
+    final kTime = RegExp(r'^([一二三四五六七八九十〇零]+)時(?:([一二三四五六七八九十〇零]+)分|(半))?$').firstMatch(s);
+    if (kTime != null) {
+      final h = _parseKanjiNumber(kTime.group(1)!);
+      if (h != null && h >= 0 && h <= 29) {
+        final min = kTime.group(3) != null
+            ? 30
+            : (kTime.group(2) != null ? (_parseKanjiNumber(kTime.group(2)!) ?? 0) : 0);
+        return '${h.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')}';
+      }
+    }
+
+    // 4. Kanji price / year: 税込三五二〇, 五八〇, 百円, 百年
+    final kPrice = RegExp(r'^(税込|税抜)?([一二三四五六七八九十百千万〇零]{2,})(円|年)?$').firstMatch(s);
+    if (kPrice != null) {
+      final prefix = kPrice.group(1) ?? '';
+      final numVal = _parseKanjiNumber(kPrice.group(2)!);
+      final suffix = kPrice.group(3) ?? '';
+      if (numVal != null) {
+        if (suffix == '年') {
+          if (lang == 'en') return '$numVal Years';
+          if (lang == 'de') return '$numVal Jahre';
+          if (lang == 'ko') return '$numVal년';
+          return '$numVal年';
+        }
+        final taxNote = prefix == '税込'
+            ? (lang == 'en' ? ' (tax incl.)' : lang == 'de' ? ' (inkl. MwSt.)' : lang == 'ko' ? ' (세금 포함)' : lang == 'zh-Hant' ? '（含稅）' : '（含税）')
+            : prefix == '税抜'
+                ? (lang == 'en' ? ' (tax excl.)' : lang == 'de' ? ' (zzgl. MwSt.)' : lang == 'ko' ? ' (세금 별도)' : lang == 'zh-Hant' ? '（未稅）' : '（不含税）')
+                : '';
+        return '¥$numVal$taxNote';
+      }
+    }
+
+    // 5. Arabic per-person / price delta: 1000円/人, 100円増し
+    final perPerson = RegExp(r'^([¥￥]?\d+(?:,\d{3})*)円\s*[/／]\s*[人名]$').firstMatch(s);
+    if (perPerson != null) {
+      final amt = perPerson.group(1)!.replaceAll('￥', '¥');
+      final p = amt.startsWith('¥') ? amt : '¥$amt';
+      final unit = lang == 'en'
+          ? '/person'
+          : lang == 'de'
+              ? '/Person'
+              : lang == 'ko'
+                  ? '/인'
+                  : '/人';
+      return '$p$unit';
+    }
+    final priceDelta = RegExp(r'^[+＋]?(\d+(?:,\d{3})*)円(増し|引き|割引)$').firstMatch(s);
+    if (priceDelta != null) {
+      final amt = priceDelta.group(1)!;
+      final dir = priceDelta.group(2)!;
+      final sign = dir == '増し' ? '+' : '-';
+      return '$sign¥$amt';
+    }
+
+    return s;
+  }
+
+  static String? _resolveAmbiguousSense({
+    required String term,
+    required String fullLine,
+    required String targetLanguage,
+    required String? sectionCategory,
+    required Map<String, List<AmbiguousSenseRule>> rulesMap,
+  }) {
+    final rules = rulesMap[term];
+    if (rules == null || rules.isEmpty) return null;
+    for (final rule in rules) {
+      for (final kw in rule.whenKeywords) {
+        if (kw.isNotEmpty && fullLine.contains(kw)) {
+          return _kSenseLoc[rule.en]?[targetLanguage] ?? rule.en;
+        }
+      }
+    }
+    if (sectionCategory != null && sectionCategory.isNotEmpty) {
+      for (final rule in rules) {
+        if (rule.whenCategories.contains(sectionCategory)) {
+          return _kSenseLoc[rule.en]?[targetLanguage] ?? rule.en;
+        }
+      }
+    }
+    return null;
+  }
+
   Future<CropTranslation> lookupAndFormat(
     String decodedOcr, {
     List<List<double>>? logpTC,
@@ -705,14 +1052,17 @@ class LexiconV3Pipeline {
     Map<int, String>? idToChar,
     double? minProb,
     double? minMargin,
+    String targetLanguage = 'en',
+    String? sectionCategory,
   }) async {
     if (decodedOcr.trim().isEmpty) {
-      return const CropTranslation(
+      return CropTranslation(
         primaryEnglish: 'No readable text',
         reviewedWholePhraseEn: null,
         translationStatus: 'no_readable_text',
-        components: [],
-        suggestions: [],
+        components: const [],
+        suggestions: const [],
+        targetLanguage: targetLanguage,
       );
     }
 
@@ -721,38 +1071,92 @@ class LexiconV3Pipeline {
       for (final s in segs)
         if (s.kind == 'exact') s.text,
     };
-    final trMap = await _lookupTermsCached(exactTerms);
-    final phrasePlan = await store.lookupPhrasePlan(decodedOcr);
+    final trMap = await _lookupTermsCached(
+      exactTerms,
+      targetLanguage: targetLanguage,
+    );
+    final phrasePlan = targetLanguage == 'en'
+        ? await store.lookupPhrasePlan(decodedOcr)
+        : null;
+    final ambigRules = await _getAmbiguousSenses();
 
     final components = <TranslationComponent>[];
-    final compEnParts = <String>[];
+    final compDisplayParts = <String>[];
     var hasExactEn = false;
     var hasExactAwait = false;
     var hasUnmatched = false;
     var hasProtected = false;
     final unmatchedSpans = <String>[];
+    final sakeCandidates = <String>{};
+    final badges = <String>{};
+    final ingredientCues = <String>{};
+    String? firstDescription;
 
     for (final seg in segs) {
       if (seg.kind == 'whitespace') continue;
       if (seg.kind == 'protected') {
         hasProtected = true;
+        final fmt = _formatProtectedSpan(seg.text, targetLanguage);
         components.add(TranslationComponent(
-            text: seg.text, kind: 'number_or_price', english: seg.text));
-        compEnParts.add(seg.text);
+            text: seg.text, kind: 'number_or_price', english: fmt));
+        compDisplayParts.add(fmt);
         continue;
       }
       if (seg.kind == 'exact') {
         final tr = trMap[seg.text];
-        final en = (tr?.nameEn ?? '').trim();
-        if (en.isNotEmpty) {
+        var translated = (tr?.nameEn ?? '').trim();
+        final disambig = _resolveAmbiguousSense(
+          term: seg.text,
+          fullLine: decodedOcr,
+          targetLanguage: targetLanguage,
+          sectionCategory: sectionCategory,
+          rulesMap: ambigRules,
+        );
+        if (disambig != null && disambig.isNotEmpty) {
+          translated = disambig;
+        }
+        if (tr != null) {
+          if (tr.semanticRole == 'proper_brand') {
+            sakeCandidates.add(tr.canonicalJp);
+            sakeCandidates.add(seg.text);
+          }
+          if (tr.isProperNoun) badges.add('Proper Noun');
+          if (tr.isNotableSpecialty) {
+            if (tr.region.isNotEmpty) {
+              badges.add('${tr.region} Specialty');
+            } else if (tr.season.isNotEmpty) {
+              badges.add('${tr.season} Specialty');
+            } else {
+              badges.add('Specialty');
+            }
+          } else {
+            if (tr.region.isNotEmpty) badges.add(tr.region);
+            if (tr.season.isNotEmpty) badges.add(tr.season);
+          }
+          for (final cue in tr.ingredientCues) {
+            if (cue.isNotEmpty) ingredientCues.add(cue);
+          }
+          if (firstDescription == null && tr.description.isNotEmpty) {
+            firstDescription = tr.description;
+          }
+        }
+
+        if (translated.isNotEmpty) {
           hasExactEn = true;
           components.add(TranslationComponent(
             text: seg.text,
             kind: 'exact',
-            english: en,
+            english: translated,
             reading: tr?.readingHiragana ?? '',
+            semanticRole: tr?.semanticRole ?? '',
+            isProperNoun: tr?.isProperNoun ?? false,
+            isNotableSpecialty: tr?.isNotableSpecialty ?? false,
+            region: tr?.region ?? '',
+            season: tr?.season ?? '',
+            description: tr?.description ?? '',
+            ingredientCues: tr?.ingredientCues ?? const [],
           ));
-          compEnParts.add(en);
+          compDisplayParts.add(translated);
         } else {
           hasExactAwait = true;
           components.add(TranslationComponent(
@@ -761,25 +1165,41 @@ class LexiconV3Pipeline {
             english: 'Await for translation',
             reading: tr?.readingHiragana ?? '',
           ));
-          compEnParts.add('Await for translation');
+          compDisplayParts.add('Await for translation');
         }
         continue;
       }
       if (seg.kind == 'particle') {
         components.add(TranslationComponent(text: seg.text, kind: 'particle', english: ''));
+        if (seg.text == '・' || seg.text == '、') {
+          if (compDisplayParts.isNotEmpty && compDisplayParts.last != '·') {
+            compDisplayParts.add('·');
+          }
+        }
         continue;
       }
       if (seg.kind == 'symbol') {
         components.add(TranslationComponent(text: seg.text, kind: 'symbol', english: seg.text));
-        compEnParts.add(seg.text);
+        if (seg.text == '(' || seg.text == '（') {
+          compDisplayParts.add('(');
+        } else if (seg.text == ')' || seg.text == '）') {
+          compDisplayParts.add(')');
+        } else if (seg.text == '/' || seg.text == '／') {
+          compDisplayParts.add('/');
+        }
         continue;
       }
       hasUnmatched = true;
       unmatchedSpans.add(seg.text);
       components.add(TranslationComponent(
           text: seg.text, kind: 'unmatched', english: 'No lexicon match'));
-      compEnParts.add('[${seg.text}]');
     }
+
+    // Attach Sakenowa sake tasting card if any proper brand matched
+    final sakeCard = await _lookupSakeCard(
+      sakeCandidates,
+      targetLanguage: targetLanguage,
+    );
 
     // 3-Stage Fuzzy Cascade (never overwrites decodedOcr; suggestion-only):
     // Skip fuzzy completely on Tier-0 high-confidence OCR (minProb >= 0.92 & minMargin >= 4.0).
@@ -875,7 +1295,10 @@ class LexiconV3Pipeline {
         final topScored = scored.take(3).toList();
         if (topScored.isNotEmpty) {
           final fuzzTerms = topScored.map((e) => e.hit.term).toSet();
-          final fuzzTrMap = await _lookupTermsCached(fuzzTerms);
+          final fuzzTrMap = await _lookupTermsCached(
+            fuzzTerms,
+            targetLanguage: targetLanguage,
+          );
           for (final item in topScored) {
             final en = (fuzzTrMap[item.hit.term]?.nameEn ?? '').trim();
             suggestions.add(FuzzySuggestion(
@@ -889,17 +1312,55 @@ class LexiconV3Pipeline {
       }
     }
 
+    // Clean compositional join tailored to target language
+    final isCjkCompact = targetLanguage == 'zh-Hans' || targetLanguage == 'zh-Hant';
+    String assembleClean(List<String> parts) {
+      final cleaned = <String>[];
+      for (final p in parts) {
+        if (p.isEmpty) continue;
+        if (p == '·' && (cleaned.isEmpty || cleaned.last == '·' || cleaned.last == '(')) {
+          continue;
+        }
+        cleaned.add(p);
+      }
+      while (cleaned.isNotEmpty && cleaned.last == '·') {
+        cleaned.removeLast();
+      }
+      if (cleaned.isEmpty) return '';
+      final buf = StringBuffer();
+      for (var i = 0; i < cleaned.length; i++) {
+        final cur = cleaned[i];
+        final prev = i > 0 ? cleaned[i - 1] : '';
+        if (i == 0) {
+          buf.write(cur);
+          continue;
+        }
+        if (cur == ')' || prev == '(') {
+          buf.write(cur);
+        } else if (cur == '·' || cur == '/') {
+          buf.write(' $cur ');
+        } else if (prev == '·' || prev == '/') {
+          buf.write(cur);
+        } else if (isCjkCompact) {
+          buf.write(cur);
+        } else {
+          buf.write(' $cur');
+        }
+      }
+      return buf.toString().replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    }
+
     String status;
     String fallbackEn;
     if (hasExactEn && !hasExactAwait && !hasUnmatched) {
       status = 'exact_db_english';
-      fallbackEn = compEnParts.join(' / ');
+      fallbackEn = assembleClean(compDisplayParts);
     } else if (hasExactAwait && !hasExactEn && !hasUnmatched) {
       status = 'await_for_translation';
       fallbackEn = 'Await for translation';
     } else if (hasExactEn || hasExactAwait) {
       status = 'partial_segment_english';
-      fallbackEn = compEnParts.join(' · ');
+      fallbackEn = assembleClean(compDisplayParts);
     } else if (hasUnmatched &&
         suggestions.isNotEmpty &&
         suggestions.first.suggestedEnglish != 'Await for translation') {
@@ -911,7 +1372,7 @@ class LexiconV3Pipeline {
       fallbackEn = 'No lexicon match';
     } else if (hasProtected) {
       status = 'numeric_or_symbol_only';
-      fallbackEn = compEnParts.join(' ');
+      fallbackEn = assembleClean(compDisplayParts);
     } else {
       status = 'no_lexicon_match';
       fallbackEn = 'No lexicon match';
@@ -924,6 +1385,12 @@ class LexiconV3Pipeline {
       translationStatus: status,
       components: components,
       suggestions: suggestions,
+      targetLanguage: targetLanguage,
+      unknownJpSpans: unmatchedSpans,
+      ingredientCues: ingredientCues.toList(growable: false),
+      badges: badges.toList(growable: false),
+      description: firstDescription,
+      sakeCard: sakeCard,
     );
   }
 }

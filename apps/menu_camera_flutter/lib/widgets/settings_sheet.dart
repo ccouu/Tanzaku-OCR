@@ -29,6 +29,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late bool _enableCategoryBias;
   late String _spotlightBatchMode;
   late double _spotlightStillThreshold;
+  late String _targetLanguage;
 
   @override
   void initState() {
@@ -40,6 +41,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _enableCategoryBias = widget.initial.enableCategoryBiasDecoding;
     _spotlightBatchMode = widget.initial.spotlightBatchMode;
     _spotlightStillThreshold = widget.initial.spotlightStillThreshold;
+    _targetLanguage = widget.initial.targetLanguage;
   }
 
   @override
@@ -80,6 +82,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           AppSettings.defaults.spotlightBatchMode;
                       _spotlightStillThreshold =
                           AppSettings.defaults.spotlightStillThreshold;
+                      _targetLanguage = AppSettings.defaults.targetLanguage;
                     });
                     widget.onReset();
                   },
@@ -88,6 +91,30 @@ class _SettingsSheetState extends State<SettingsSheet> {
               ],
             ),
             const SizedBox(height: 12),
+            const Text(
+              'Translation Language (Offline v6 Dictionary)',
+              style: TextStyle(fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              key: const Key('settings_target_language_wrap'),
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final code in kSupportedTargetLanguages)
+                  ChoiceChip(
+                    key: Key('settings_lang_$code'),
+                    label: Text(targetLanguageDisplayName(code)),
+                    selected: _targetLanguage == code,
+                    onSelected: (sel) {
+                      if (sel) setState(() => _targetLanguage = code);
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            const Divider(),
+            const SizedBox(height: 8),
             Text(
               'YOLO Detection Confidence: ${_conf.toStringAsFixed(2)}',
               style: const TextStyle(fontWeight: FontWeight.w600),
@@ -220,6 +247,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 () => _spotlightStillThreshold = (v * 100).round() / 100.0,
               ),
             ),
+            const SizedBox(height: 8),
+            const Divider(),
+            const SizedBox(height: 4),
+            const Text(
+              'Sake tasting data: さけのわデータ (https://sakenowa.com) のデータを加工して利用しています',
+              style: TextStyle(fontSize: 11, color: Colors.black45),
+            ),
                   ],
                 ),
               ),
@@ -238,6 +272,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     enableCategoryBiasDecoding: _enableCategoryBias,
                     spotlightBatchMode: _spotlightBatchMode,
                     spotlightStillThreshold: _spotlightStillThreshold,
+                    targetLanguage: _targetLanguage,
                   ));
                   Navigator.of(context).pop();
                 },

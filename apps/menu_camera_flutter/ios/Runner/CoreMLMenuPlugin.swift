@@ -701,6 +701,48 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 DispatchQueue.main.async { result(rows) }
             }
 
+        case "lookupSqlTermsV6":
+            guard let args = call.arguments as? [String: Any],
+                  let terms = args["terms"] as? [String] else {
+                result(Stage4PluginError.invalidArguments("Expected 'terms' list for lookupSqlTermsV6.").flutterError)
+                return
+            }
+            let lang = (args["lang"] as? String) ?? "en"
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                if let dbURL = self.inference.bundledResourceURL("culinary_menu.db") {
+                    try? self.sqliteStore.open(path: dbURL.path)
+                }
+                let rows = self.sqliteStore.lookupTermsV6(terms, lang: lang)
+                DispatchQueue.main.async { result(rows) }
+            }
+
+        case "lookupSakeBrands":
+            guard let args = call.arguments as? [String: Any],
+                  let names = args["names"] as? [String] else {
+                result(Stage4PluginError.invalidArguments("Expected 'names' list for lookupSakeBrands.").flutterError)
+                return
+            }
+            let lang = (args["lang"] as? String) ?? "en"
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                if let dbURL = self.inference.bundledResourceURL("culinary_menu.db") {
+                    try? self.sqliteStore.open(path: dbURL.path)
+                }
+                let rows = self.sqliteStore.lookupSakeBrands(names, lang: lang)
+                DispatchQueue.main.async { result(rows) }
+            }
+
+        case "loadAmbiguousSenses":
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                if let dbURL = self.inference.bundledResourceURL("culinary_menu.db") {
+                    try? self.sqliteStore.open(path: dbURL.path)
+                }
+                let rows = self.sqliteStore.loadAmbiguousSenses()
+                DispatchQueue.main.async { result(rows) }
+            }
+
         case "lookupPhrasePlan":
             guard let args = call.arguments as? [String: Any],
                   let phrase = args["phrase"] as? String else {

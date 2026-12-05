@@ -12,6 +12,7 @@ class SettingsStore {
   static const _kCatBias = 'stage4_enable_category_bias_decoding';
   static const _kSpotlightBatchMode = 'stage4_spotlight_batch_mode';
   static const _kSpotlightStillThreshold = 'stage4_spotlight_still_threshold';
+  static const _kTargetLanguage = 'stage4_target_language';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -26,6 +27,8 @@ class SettingsStore {
         AppSettings.defaults.spotlightBatchMode;
     final spotStill = prefs.getDouble(_kSpotlightStillThreshold) ??
         AppSettings.defaults.spotlightStillThreshold;
+    final targetLang = prefs.getString(_kTargetLanguage) ??
+        AppSettings.defaults.targetLanguage;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.90),
       charLmAlpha: alpha.clamp(0.00, 0.60),
@@ -37,6 +40,9 @@ class SettingsStore {
               ? spotBatch
               : 'progressive',
       spotlightStillThreshold: spotStill.clamp(0.02, 0.15),
+      targetLanguage: kSupportedTargetLanguages.contains(targetLang)
+          ? targetLang
+          : 'en',
     );
   }
 
@@ -50,6 +56,7 @@ class SettingsStore {
     await prefs.setString(_kSpotlightBatchMode, settings.spotlightBatchMode);
     await prefs.setDouble(
         _kSpotlightStillThreshold, settings.spotlightStillThreshold);
+    await prefs.setString(_kTargetLanguage, settings.targetLanguage);
   }
 
   Future<AppSettings> reset() async {

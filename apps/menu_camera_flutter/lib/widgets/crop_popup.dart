@@ -156,8 +156,12 @@ class CropDetailPopup extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 12),
-              const Text('English Translation',
-                  style: TextStyle(fontSize: 12, color: Colors.black54)),
+              Text(
+                (tr == null || tr.targetLanguage == 'en')
+                    ? 'English Translation'
+                    : 'Translation (${targetLanguageDisplayName(tr.targetLanguage)})',
+                style: const TextStyle(fontSize: 12, color: Colors.black54),
+              ),
               const SizedBox(height: 2),
               SelectableText(
                 tr?.primaryEnglish ?? 'No readable text',
@@ -167,6 +171,97 @@ class CropDetailPopup extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                     color: Color(0xFF0F4C81)),
               ),
+              if (tr != null &&
+                  tr.unknownJpSpans.isNotEmpty &&
+                  tr.translationStatus == 'partial_segment_english') ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    const Text(
+                      'Unmatched:',
+                      style: TextStyle(fontSize: 11, color: Colors.black45),
+                    ),
+                    for (final span in tr.unknownJpSpans)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.grey.shade100,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.grey.shade300),
+                        ),
+                        child: Text(
+                          span,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey.shade700,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              if (tr != null &&
+                  (tr.badges.isNotEmpty || tr.ingredientCues.isNotEmpty)) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final b in tr.badges)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.indigo.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          b,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.indigo.shade800,
+                          ),
+                        ),
+                      ),
+                    for (final cue in tr.ingredientCues)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.amber.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.amber.shade200),
+                        ),
+                        child: Text(
+                          cue,
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: Colors.amber.shade900,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              if (tr != null &&
+                  tr.description != null &&
+                  tr.description!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  tr.description!,
+                  style: const TextStyle(
+                      fontSize: 13, color: Colors.black87, height: 1.35),
+                ),
+              ],
+              if (tr != null && tr.sakeCard != null) ...[
+                const SizedBox(height: 12),
+                _SakeTastingCard(card: tr.sakeCard!),
+              ],
               if (tr != null && tr.components.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 const Text('Components & Grammar Breakdown',
@@ -243,6 +338,146 @@ class CropDetailPopup extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _SakeTastingCard extends StatelessWidget {
+  const _SakeTastingCard({required this.card});
+
+  final SakeCardInfo card;
+
+  @override
+  Widget build(BuildContext context) {
+    final subtitleParts = <String>[
+      if (card.breweryJp.isNotEmpty) card.breweryJp,
+      if (card.areaLabel.isNotEmpty) card.areaLabel,
+      if (card.overallRank != null) 'Rank #${card.overallRank}',
+    ];
+
+    final axes = card.hasFlavorChart
+        ? <(String, double)>[
+            ('Floral', card.f1Floral!),
+            ('Mellow', card.f2Mellow!),
+            ('Heavy', card.f3Heavy!),
+            ('Mild', card.f4Mild!),
+            ('Dry', card.f5Dry!),
+            ('Light', card.f6Light!),
+          ]
+        : const <(String, double)>[];
+
+    return Container(
+      key: const Key('popup_sake_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF6F8FC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.indigo.shade100),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Sake Tasting Profile',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF1A365D),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                card.brandJp,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.black87,
+                ),
+              ),
+            ],
+          ),
+          if (subtitleParts.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              subtitleParts.join(' · '),
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
+            ),
+          ],
+          if (axes.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final axis in axes)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    SizedBox(
+                      width: 54,
+                      child: Text(
+                        axis.$1,
+                        style: const TextStyle(
+                            fontSize: 11, color: Colors.black54),
+                      ),
+                    ),
+                    Expanded(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: axis.$2.clamp(0.0, 1.0),
+                          minHeight: 6,
+                          backgroundColor: Colors.indigo.shade50,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                              Colors.indigo.shade400),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 28,
+                      child: Text(
+                        '${(axis.$2 * 100).round()}%',
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                            fontSize: 10, color: Colors.black45),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (card.flavorTags.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final tag in card.flavorTags)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: Colors.indigo.shade100),
+                    ),
+                    child: Text(
+                      tag,
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFF1A365D)),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 6),
+          const Text(
+            'さけのわデータ (https://sakenowa.com) のデータを加工して利用しています',
+            style: TextStyle(fontSize: 10, color: Colors.black45),
+          ),
+        ],
       ),
     );
   }

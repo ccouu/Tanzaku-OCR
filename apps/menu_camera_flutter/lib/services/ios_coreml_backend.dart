@@ -76,6 +76,19 @@ abstract class NativeFrameCapableIosCoreMLBridge {
   });
 }
 
+/// Optional v6 Multi-Language + Sakenowa Sake capability implemented by [MethodChannelIosCoreMLBridge].
+abstract class MultiLangV6CapableIosCoreMLBridge {
+  Future<Map<String, TranslationRecord>> lookupSqlTermsV6(
+    Set<String> terms, {
+    required String lang,
+  });
+  Future<Map<String, SakeCardInfo>> lookupSakeBrands(
+    Set<String> names, {
+    required String lang,
+  });
+  Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses();
+}
+
 /// Optional Live Spotlight capability (zero-PNG ROI detect + batch recognition + motion tracking).
 abstract class LiveSpotlightCapableIosCoreMLBridge {
   Future<Map<String, dynamic>> runLiveSpotlightDetect({
@@ -156,7 +169,8 @@ class MethodChannelIosCoreMLBridge
         IosCoreMLNativeBridge,
         BatchCapableIosCoreMLBridge,
         NativeFrameCapableIosCoreMLBridge,
-        LiveSpotlightCapableIosCoreMLBridge {
+        LiveSpotlightCapableIosCoreMLBridge,
+        MultiLangV6CapableIosCoreMLBridge {
   MethodChannelIosCoreMLBridge({MethodChannel? channel})
     : _channel =
           channel ??
@@ -321,6 +335,105 @@ class MethodChannelIosCoreMLBridge
   }
 
   @override
+  Future<Map<String, TranslationRecord>> lookupSqlTermsV6(
+    Set<String> terms, {
+    required String lang,
+  }) async {
+    if (terms.isEmpty) return const {};
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'lookupSqlTermsV6',
+      {'terms': terms.toList(), 'lang': lang},
+    );
+    if (res == null) return const {};
+    final out = <String, TranslationRecord>{};
+    for (final e in res.entries) {
+      final m = e.value as Map?;
+      if (m == null) continue;
+      List<String> cues = const [];
+      final rawCues = m['ingredient_cues_json']?.toString() ?? '[]';
+      try {
+        final decoded = jsonDecode(rawCues);
+        if (decoded is List) {
+          cues = decoded.map((x) => x.toString()).where((x) => x.isNotEmpty).toList(growable: false);
+        }
+      } catch (_) {}
+      out[e.key] = TranslationRecord(
+        canonicalJp: (m['canonical_jp'] ?? e.key).toString(),
+        nameEn: (m['name_en'] ?? '').toString(),
+        readingHiragana: (m['reading_hiragana'] ?? '').toString(),
+        dbId: (m['db_id'] as num?)?.toInt(),
+        description: (m['description'] ?? '').toString(),
+        semanticRole: (m['semantic_role'] ?? '').toString(),
+        isProperNoun: m['is_proper_noun'] == true,
+        isExactDish: m['is_exact_dish'] == true,
+        isNotableSpecialty: m['is_notable_specialty'] == true,
+        region: (m['region'] ?? '').toString(),
+        season: (m['season'] ?? '').toString(),
+        ingredientCues: cues,
+      );
+    }
+    return out;
+  }
+
+  @override
+  Future<Map<String, SakeCardInfo>> lookupSakeBrands(
+    Set<String> names, {
+    required String lang,
+  }) async {
+    if (names.isEmpty) return const {};
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'lookupSakeBrands',
+      {'names': names.toList(), 'lang': lang},
+    );
+    if (res == null) return const {};
+    final out = <String, SakeCardInfo>{};
+    for (final e in res.entries) {
+      final m = e.value as Map?;
+      if (m == null) continue;
+      out[e.key] = SakeCardInfo.fromJson(Map<String, dynamic>.from(m));
+    }
+    return out;
+  }
+
+  @override
+  Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses() async {
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'loadAmbiguousSenses',
+    );
+    if (res == null) return const {};
+    final out = <String, List<AmbiguousSenseRule>>{};
+    for (final e in res.entries) {
+      final m = e.value as Map?;
+      if (m == null) continue;
+      final rawJson = m['senses_json']?.toString() ?? '[]';
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is List) {
+          final rules = <AmbiguousSenseRule>[];
+          for (final item in decoded) {
+            if (item is! Map) continue;
+            final en = (item['en'] ?? '').toString().trim();
+            if (en.isEmpty) continue;
+            final kws = ((item['when_keywords'] as List?) ?? const [])
+                .map((x) => x.toString())
+                .toList(growable: false);
+            final cats = ((item['when_categories'] as List?) ?? const [])
+                .map((x) => x.toString())
+                .toList(growable: false);
+            rules.add(AmbiguousSenseRule(
+              whenKeywords: kws,
+              whenCategories: cats,
+              en: en,
+            ));
+          }
+          if (rules.isNotEmpty) out[e.key] = rules;
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  @override
   Future<PhrasePlanRecord?> lookupPhrasePlan(String canonicalPhrase) async {
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'lookupPhrasePlan',
@@ -345,13 +458,45 @@ class MethodChannelIosCoreMLBridge
   }
 }
 
-class _BridgeTranslationStore implements ReadOnlyTranslationStore {
+class _BridgeTranslationStore implements ReadOnlyTranslationStoreV6 {
   _BridgeTranslationStore(this._bridge);
   final IosCoreMLNativeBridge _bridge;
 
   @override
   Future<Map<String, TranslationRecord>> lookupTerms(Set<String> terms) =>
       _bridge.lookupSqlTerms(terms);
+
+  @override
+  Future<Map<String, TranslationRecord>> lookupTermsV6(
+    Set<String> terms, {
+    required String lang,
+  }) {
+    if (_bridge is MultiLangV6CapableIosCoreMLBridge) {
+      return (_bridge as MultiLangV6CapableIosCoreMLBridge)
+          .lookupSqlTermsV6(terms, lang: lang);
+    }
+    return _bridge.lookupSqlTerms(terms);
+  }
+
+  @override
+  Future<Map<String, SakeCardInfo>> lookupSakeBrands(
+    Set<String> names, {
+    required String lang,
+  }) {
+    if (_bridge is MultiLangV6CapableIosCoreMLBridge) {
+      return (_bridge as MultiLangV6CapableIosCoreMLBridge)
+          .lookupSakeBrands(names, lang: lang);
+    }
+    return Future<Map<String, SakeCardInfo>>.value(const {});
+  }
+
+  @override
+  Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses() {
+    if (_bridge is MultiLangV6CapableIosCoreMLBridge) {
+      return (_bridge as MultiLangV6CapableIosCoreMLBridge).loadAmbiguousSenses();
+    }
+    return Future<Map<String, List<AmbiguousSenseRule>>>.value(const {});
+  }
 
   @override
   Future<PhrasePlanRecord?> lookupPhrasePlan(String canonicalPhrase) =>
@@ -473,7 +618,7 @@ class IosCoreMLBackend implements MenuBackend {
 
   String _confKey(double conf) => conf.toStringAsFixed(2);
   String _configId(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}';
 
   @override
   Future<Map<String, dynamic>> initialize() async {
@@ -1087,7 +1232,10 @@ class IosCoreMLBackend implements MenuBackend {
       // Pre-fetch all exact SQLite terms across the page in a single bridge call
       if (cropOcrList.isNotEmpty) {
         final preSw = Stopwatch()..start();
-        await lexPipe.prefetchPageTerms(pass1Decoded.whereType<String>());
+        await lexPipe.prefetchPageTerms(
+          pass1Decoded.whereType<String>(),
+          targetLanguage: settings.targetLanguage,
+        );
         lookMs += preSw.elapsedMicroseconds / 1000.0;
       }
 
@@ -1199,6 +1347,8 @@ class IosCoreMLBackend implements MenuBackend {
             idToChar: idToChar,
             minProb: pass1MinProb[i],
             minMargin: pass1MinMargin[i],
+            targetLanguage: settings.targetLanguage,
+            sectionCategory: ann?.sectionCategory,
           );
           lookMs += lkSw.elapsedMicroseconds / 1000.0;
 
@@ -1597,7 +1747,10 @@ class IosCoreMLBackend implements MenuBackend {
       }
     }
 
-    await lexPipe.prefetchPageTerms(decodedTexts);
+    await lexPipe.prefetchPageTerms(
+      decodedTexts,
+      targetLanguage: settings.targetLanguage,
+    );
     if (startEpoch != _spotlightSessionEpoch) {
       return (
         recMs: recMs,
@@ -1619,6 +1772,7 @@ class IosCoreMLBackend implements MenuBackend {
         idToChar: idToChar,
         minProb: decodedMinProbs[k],
         minMargin: decodedMinMargins[k],
+        targetLanguage: settings.targetLanguage,
       );
       if (startEpoch != _spotlightSessionEpoch) {
         return (

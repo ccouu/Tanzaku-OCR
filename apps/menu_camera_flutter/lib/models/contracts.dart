@@ -1,6 +1,30 @@
 /// Shared Stage 4 data contracts used by both DesktopReferenceBackend and future IosCoreMLBackend.
 library;
 
+const List<String> kSupportedTargetLanguages = [
+  'en',
+  'zh-Hans',
+  'zh-Hant',
+  'ko',
+  'de',
+];
+
+String targetLanguageDisplayName(String code) {
+  switch (code) {
+    case 'zh-Hans':
+      return '简体中文';
+    case 'zh-Hant':
+      return '繁體中文';
+    case 'ko':
+      return '한국어';
+    case 'de':
+      return 'Deutsch';
+    case 'en':
+    default:
+      return 'English';
+  }
+}
+
 class AppSettings {
   const AppSettings({
     this.yoloConfidence = 0.35,
@@ -10,6 +34,7 @@ class AppSettings {
     this.enableCategoryBiasDecoding = false,
     this.spotlightBatchMode = 'progressive',
     this.spotlightStillThreshold = 0.06,
+    this.targetLanguage = 'en',
   });
 
   static const AppSettings defaults = AppSettings();
@@ -21,6 +46,7 @@ class AppSettings {
   final bool enableCategoryBiasDecoding;
   final String spotlightBatchMode; // 'progressive' (3->4->...) | 'all_at_once'
   final double spotlightStillThreshold; // max ROI drift fraction (0.02..0.15) considered "still"
+  final String targetLanguage; // 'en' | 'zh-Hans' | 'zh-Hant' | 'ko' | 'de'
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -30,6 +56,7 @@ class AppSettings {
     bool? enableCategoryBiasDecoding,
     String? spotlightBatchMode,
     double? spotlightStillThreshold,
+    String? targetLanguage,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -42,6 +69,7 @@ class AppSettings {
       spotlightBatchMode: spotlightBatchMode ?? this.spotlightBatchMode,
       spotlightStillThreshold:
           spotlightStillThreshold ?? this.spotlightStillThreshold,
+      targetLanguage: targetLanguage ?? this.targetLanguage,
     );
   }
 
@@ -54,7 +82,8 @@ class AppSettings {
       other.enableLayoutGroupingAndPriceBias == enableLayoutGroupingAndPriceBias &&
       other.enableCategoryBiasDecoding == enableCategoryBiasDecoding &&
       other.spotlightBatchMode == spotlightBatchMode &&
-      (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6;
+      (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6 &&
+      other.targetLanguage == targetLanguage;
 
   @override
   int get hashCode => Object.hash(
@@ -65,6 +94,7 @@ class AppSettings {
         enableCategoryBiasDecoding,
         spotlightBatchMode,
         (spotlightStillThreshold * 1000).round(),
+        targetLanguage,
       );
 }
 
@@ -201,18 +231,88 @@ class CropCounts {
       );
 }
 
+class SakeCardInfo {
+  const SakeCardInfo({
+    required this.brandJp,
+    this.breweryJp = '',
+    this.areaJp = '',
+    this.areaLabel = '',
+    this.overallRank,
+    this.f1Floral,
+    this.f2Mellow,
+    this.f3Heavy,
+    this.f4Mild,
+    this.f5Dry,
+    this.f6Light,
+    this.flavorTags = const [],
+  });
+
+  final String brandJp;
+  final String breweryJp;
+  final String areaJp;
+  final String areaLabel;
+  final int? overallRank;
+  final double? f1Floral;
+  final double? f2Mellow;
+  final double? f3Heavy;
+  final double? f4Mild;
+  final double? f5Dry;
+  final double? f6Light;
+  final List<String> flavorTags;
+
+  bool get hasFlavorChart =>
+      f1Floral != null &&
+      f2Mellow != null &&
+      f3Heavy != null &&
+      f4Mild != null &&
+      f5Dry != null &&
+      f6Light != null;
+
+  factory SakeCardInfo.fromJson(Map<String, dynamic> j) => SakeCardInfo(
+        brandJp: j['brand_jp'] as String? ?? '',
+        breweryJp: j['brewery_jp'] as String? ?? '',
+        areaJp: j['area_jp'] as String? ?? '',
+        areaLabel: j['area_label'] as String? ?? (j['area_jp'] as String? ?? ''),
+        overallRank: (j['overall_rank'] as num?)?.toInt(),
+        f1Floral: (j['f1_floral'] as num?)?.toDouble(),
+        f2Mellow: (j['f2_mellow'] as num?)?.toDouble(),
+        f3Heavy: (j['f3_heavy'] as num?)?.toDouble(),
+        f4Mild: (j['f4_mild'] as num?)?.toDouble(),
+        f5Dry: (j['f5_dry'] as num?)?.toDouble(),
+        f6Light: (j['f6_light'] as num?)?.toDouble(),
+        flavorTags: ((j['flavor_tags'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(growable: false),
+      );
+}
+
 class TranslationComponent {
   const TranslationComponent({
     required this.text,
     required this.kind,
     required this.english,
     this.reading = '',
+    this.semanticRole = '',
+    this.isProperNoun = false,
+    this.isNotableSpecialty = false,
+    this.region = '',
+    this.season = '',
+    this.description = '',
+    this.ingredientCues = const [],
   });
 
   final String text;
   final String kind;
   final String english;
   final String reading;
+  final String semanticRole;
+  final bool isProperNoun;
+  final bool isNotableSpecialty;
+  final String region;
+  final String season;
+  final String description;
+  final List<String> ingredientCues;
 
   factory TranslationComponent.fromJson(Map<String, dynamic> j) =>
       TranslationComponent(
@@ -220,6 +320,15 @@ class TranslationComponent {
         kind: j['kind'] as String? ?? 'unknown',
         english: j['english'] as String? ?? '',
         reading: j['reading'] as String? ?? '',
+        semanticRole: j['semantic_role'] as String? ?? '',
+        isProperNoun: j['is_proper_noun'] as bool? ?? false,
+        isNotableSpecialty: j['is_notable_specialty'] as bool? ?? false,
+        region: j['region'] as String? ?? '',
+        season: j['season'] as String? ?? '',
+        description: j['description'] as String? ?? '',
+        ingredientCues: ((j['ingredient_cues'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
       );
 }
 
@@ -251,6 +360,12 @@ class CropTranslation {
     required this.translationStatus,
     required this.components,
     required this.suggestions,
+    this.targetLanguage = 'en',
+    this.unknownJpSpans = const [],
+    this.ingredientCues = const [],
+    this.badges = const [],
+    this.description,
+    this.sakeCard,
   });
 
   final String primaryEnglish;
@@ -258,6 +373,12 @@ class CropTranslation {
   final String translationStatus;
   final List<TranslationComponent> components;
   final List<FuzzySuggestion> suggestions;
+  final String targetLanguage;
+  final List<String> unknownJpSpans;
+  final List<String> ingredientCues;
+  final List<String> badges;
+  final String? description;
+  final SakeCardInfo? sakeCard;
 
   factory CropTranslation.fromJson(Map<String, dynamic> j) => CropTranslation(
         primaryEnglish: j['primary_english'] as String? ?? '',
@@ -269,6 +390,20 @@ class CropTranslation {
         suggestions: ((j['suggestions'] as List?) ?? const [])
             .map((e) => FuzzySuggestion.fromJson(e as Map<String, dynamic>))
             .toList(),
+        targetLanguage: j['target_language'] as String? ?? 'en',
+        unknownJpSpans: ((j['unknown_jp_spans'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
+        ingredientCues: ((j['ingredient_cues'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
+        badges: ((j['badges'] as List?) ?? const [])
+            .map((e) => e.toString())
+            .toList(growable: false),
+        description: j['description'] as String?,
+        sakeCard: j['sake_card'] is Map<String, dynamic>
+            ? SakeCardInfo.fromJson(j['sake_card'] as Map<String, dynamic>)
+            : null,
       );
 }
 
