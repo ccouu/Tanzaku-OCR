@@ -13,6 +13,7 @@
 
 import Flutter
 import Foundation
+import PhotosUI
 import UIKit
 import Vision
 
@@ -58,6 +59,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
     private var lastSpotlightStabilityDrift: Double = 0.0
     private var nativeFrameCache: [String: UIImage] = [:]
     private var nativeFrameOrder: [String] = []
+    private var pendingPhotoPickerResult: FlutterResult?
     private var nativeFrameCounter: Int = 0
 
     private static let spotlightRegGrid = 128
@@ -778,8 +780,120 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 }
             }
 
+        case "pickPhotoFromLibrary":
+            DispatchQueue.main.async { [weak self] in
+                self?.presentPhotoLibraryPicker(result: result)
+            }
+
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    private func topMostViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+        let root = scenes.first?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .flatMap { $0.windows }
+                .first?.rootViewController
+        var top = root
+        while let presented = top?.presentedViewController {
+            top = presented
+        }
+        return top
+    }
+
+    private func normalizeUprightImage(_ image: UIImage) -> UIImage {
+        if image.imageOrientation == .up { return image }
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+    }
+
+    private func presentPhotoLibraryPicker(result: @escaping FlutterResult) {
+        if let prev = pendingPhotoPickerResult {
+            prev(nil)
+            pendingPhotoPickerResult = nil
+        }
+        guard let presenter = topMostViewController() else {
+            result(FlutterError(code: "NO_VIEW_CONTROLLER", message: "No active view controller to present photo library.", details: nil))
+            return
+        }
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        picker.presentationController?.delegate = self
+        pendingPhotoPickerResult = result
+        presenter.present(picker, animated: true)
+    }
+}
+
+extension CoreMLMenuPlugin: PHPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate {
+    public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        if let cb = pendingPhotoPickerResult {
+            pendingPhotoPickerResult = nil
+            cb(nil)
+        }
+    }
+
+    public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let cb = pendingPhotoPickerResult else { return }
+        pendingPhotoPickerResult = nil
+        guard let first = results.first else {
+            cb(nil)
+            return
+        }
+        let provider = first.itemProvider
+        let suggestedName = provider.suggestedName ?? "photo_library"
+        guard provider.canLoadObject(ofClass: UIImage.self) else {
+            cb(FlutterError(code: "PHOTO_LOAD_FAILED", message: "Selected item is not a readable image.", details: nil))
+            return
+        }
+        provider.loadObject(ofClass: UIImage.self) { [weak self] object, error in
+            guard let self = self else { return }
+            if let error = error {
+                DispatchQueue.main.async {
+                    cb(FlutterError(code: "PHOTO_LOAD_FAILED", message: error.localizedDescription, details: nil))
+                }
+                return
+            }
+            guard let rawImg = object as? UIImage else {
+                DispatchQueue.main.async {
+                    cb(FlutterError(code: "PHOTO_LOAD_FAILED", message: "Could not decode selected photo.", details: nil))
+                }
+                return
+            }
+            self.inferenceQueue.async {
+                let upright = self.normalizeUprightImage(rawImg)
+                let frameId = self.storeNativeFrame(upright)
+                let width = Int(upright.cgImage?.width ?? Int(upright.size.width))
+                let height = Int(upright.cgImage?.height ?? Int(upright.size.height))
+                guard let jpegData = upright.jpegData(compressionQuality: 0.94) ?? upright.pngData() else {
+                    DispatchQueue.main.async {
+                        cb(FlutterError(code: "PHOTO_ENCODE_FAILED", message: "Failed to encode selected photo.", details: nil))
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    cb([
+                        "bytes": FlutterStandardTypedData(bytes: jpegData),
+                        "filename": "\(suggestedName).jpg",
+                        "width": width,
+                        "height": height,
+                        "native_frame_id": frameId,
+                    ])
+                }
+            }
         }
     }
 }

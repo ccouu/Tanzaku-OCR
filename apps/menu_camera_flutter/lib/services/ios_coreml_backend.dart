@@ -633,6 +633,24 @@ class IosCoreMLBackend implements MenuBackend {
     return info;
   }
 
+  /// Opens the native iOS Photo Library (PHPickerViewController) to select a menu photo.
+  /// Returns null if the user cancels.
+  Future<({Uint8List bytes, String filename, int width, int height, String? nativeFrameId})?>
+      pickPhotoFromLibrary() async {
+    final raw = await const MethodChannel('com.menucamera.stage4/coreml_backend')
+        .invokeMapMethod<String, dynamic>('pickPhotoFromLibrary');
+    if (raw == null) return null;
+    final bytes = raw['bytes'] as Uint8List?;
+    if (bytes == null || bytes.isEmpty) return null;
+    return (
+      bytes: bytes,
+      filename: (raw['filename'] as String?) ?? 'photo_library.jpg',
+      width: (raw['width'] as num?)?.toInt() ?? 0,
+      height: (raw['height'] as num?)?.toInt() ?? 0,
+      nativeFrameId: raw['native_frame_id'] as String?,
+    );
+  }
+
   /// Detection-only device probe. No recognizer, vocabulary, LM or DB is loaded.
   Future<Map<String, dynamic>> runDetectorDiagnostic(
     Uint8List? imageBytes, {

@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Menu Camera captures Japanese restaurant menu photos for on-device OCR and English translation.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Menu Camera imports restaurant menu photos from your Photo Library for on-device OCR and translation.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
