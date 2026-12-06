@@ -130,10 +130,12 @@
     "epoch_02.pt": [
       "66646a540aaf5ca68c3bf788c7e0b243bafa35b69aba7289dfbd4abafad34087",
       "a1993006a4ce0c2a23b44fa431ce1dea9f8607348212fa8276a3036c6f48316d",
-      "0bf9547b94c07a70a4eb187ba4bfbf8661971bd1efda4c2ec3b6bbb6bf74e8c5"
+      "0bf9547b94c07a70a4eb187ba4bfbf8661971bd1efda4c2ec3b6bbb6bf74e8c5",
+      "2decb340ee5cf1c1569fa4226f36731d6e5df4d99fa8e0a3ecceefe0c4028af9"
     ],
     "vocab.json": [
-      "1c55b87c1c4465bd09174b138a84ca064992f51aacbdf649425b5cabb2243cb6"
+      "1c55b87c1c4465bd09174b138a84ca064992f51aacbdf649425b5cabb2243cb6",
+      "3b6df695928bd3f1358d202daf1e0b2b7ba1fc4047aafd24b92403427957a1e1"
     ],
     "char_lm_4g_v3_2326.json.gz": [
       "c669e852eef54539c6a9b2f20d7760945f717edf847e3585a8b8b501f41cf7de",
