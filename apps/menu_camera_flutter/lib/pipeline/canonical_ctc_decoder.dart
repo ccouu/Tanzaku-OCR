@@ -453,15 +453,15 @@ String ctcPrefixBeamDecode(
   List<List<double>> logpTC,
   Map<int, String> idToChar, {
   CharNGramLMV2? lm,
-  double alphaLm = 0.30,
+  double alphaLm = 0.33,
   int beamWidth = 5,
   int topkT = 6,
   bool digitNeutral = true,
   double Function(String prefix)? prefixBonusFn,
   bool adaptiveFrames = false,
   double blankSkipLogp = -0.005,
-  double blankRescueMargin = 2.5,
-  double confidentFrameMargin = 4.0,
+  double blankRescueMargin = 1.0,
+  double confidentFrameMargin = 4.73,
 }) {
   final useLm = lm != null && alphaLm > 0.0;
   var beams = <String, _BeamState>{
@@ -607,12 +607,12 @@ DecodedLineResult decodeWithR1Routing({
   CharNGramLMV2? lm,
   int beamWidth = 5,
   int topkT = 6,
-  int shortGreedyMaxChars = 2,
+  int shortGreedyMaxChars = 1,
   bool adaptiveConfidence = false,
-  double tier0MinProb = 0.92,
-  double tier0MinMargin = 4.0,
-  double tier2MinProb = 0.60,
-  double tier2MinMargin = 1.5,
+  double tier0MinProb = 0.75,
+  double tier0MinMargin = 1.68,
+  double tier2MinProb = 0.36,
+  double tier2MinMargin = 1.43,
   int tier2BeamWidth = 8,
   int tier2TopkT = 10,
 }) {

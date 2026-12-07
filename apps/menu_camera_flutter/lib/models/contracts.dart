@@ -29,7 +29,7 @@ class AppSettings {
   const AppSettings({
     this.yoloConfidence = 0.35,
     this.detPixelThresh = 0.20,
-    this.charLmAlpha = 0.30,
+    this.charLmAlpha = 0.33,
     this.decodeMode = 'charlm_r1',
     this.enableLayoutGroupingAndPriceBias = false,
     this.enableCategoryBiasDecoding = false,

@@ -240,11 +240,11 @@ List<List<_Pt>> _splitPackedMultiline(
   List<_Pt> boxMap,
   Float32List probMap,
   PPv6DetMeta meta, {
-  double crossThresh = 0.48,
-  double valleyThresh = 0.45,
-  double minValleyDrop = 0.15,
-  double minSublinePx = 10.0,
-  double minSublineFrac = 0.20,
+  double crossThresh = 0.70,
+  double valleyThresh = 0.65,
+  double minValleyDrop = 0.10,
+  double minSublinePx = 4.0,
+  double minSublineFrac = 0.10,
   double profilePercentile = 75.0,
 }) {
   final ord = _orderObbCorners(boxMap);
