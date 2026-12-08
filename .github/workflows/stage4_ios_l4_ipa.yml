@@ -153,7 +153,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/coreml_venv/bin/activate"
-          python3 scripts/deployment/export_and_verify_l4_coreml.py \
+          python3 -X faulthandler -u scripts/deployment/export_and_verify_l4_coreml.py \
             --checkpoint "$RUNNER_TEMP/l4_assets/epoch_02.pt" \
             --vocab "$RUNNER_TEMP/l4_assets/vocab.json" \
             --arch "$REC_ARCH" \
@@ -169,7 +169,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/coreml_venv/bin/activate"
-          python3 scripts/deployment/export_mnv4_dbnet_coreml.py \
+          python3 -X faulthandler -u scripts/deployment/export_mnv4_dbnet_coreml.py \
             --checkpoint "$RUNNER_TEMP/l4_assets/det_mnv4_med.pt" \
             --expected-sha256 "$DET_SHA" \
             --precision fp16 \

@@ -208,8 +208,8 @@ def verify_coreml_predict_parity(
 ) -> dict[str, Any]:
     import coremltools as ct  # type: ignore
 
-    feat_ml = ct.models.MLModel(str(feat_path))
-    head_ml = ct.models.MLModel(str(head_path))
+    feat_ml = ct.models.MLModel(str(feat_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+    head_ml = ct.models.MLModel(str(head_path), compute_units=ct.ComputeUnit.CPU_ONLY)
 
     gen = torch.Generator(device="cpu").manual_seed(20261201)
     worst_abs = 0.0

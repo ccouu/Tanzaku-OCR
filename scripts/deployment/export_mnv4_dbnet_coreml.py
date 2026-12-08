@@ -102,8 +102,9 @@ def main() -> int:
     mlmodel.save(str(out_pkg))
     print(f"[EXPORT] Saved {out_pkg} ({args.precision})", flush=True)
 
-    # Mandatory macOS Core ML .predict() parity check
-    pred = mlmodel.predict({"image_norm": sample.numpy()})["prob_map"]
+    # Mandatory macOS Core ML .predict() parity check (CPU_ONLY avoids virtualized macos-15 Metal/MPSGraph crashes)
+    ml_eval = ct.models.MLModel(str(out_pkg), compute_units=ct.ComputeUnit.CPU_ONLY)
+    pred = ml_eval.predict({"image_norm": sample.numpy()})["prob_map"]
     cm_diff = float(np.max(np.abs(ref - pred)))
     cm_mean = float(np.mean(np.abs(ref - pred)))
     atol = 0.03 if args.precision == "fp16" else 1e-3
