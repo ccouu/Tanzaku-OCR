@@ -40,13 +40,42 @@ on:
         default: "L4v15-PPv6-1.6.0-fp16"
         type: string
       recognizer_precision:
-        description: "Core ML compute precision for L4 recognizer (fp16 or fp32)"
+        description: "Core ML compute precision for recognizer (fp16 or fp32)"
         required: true
         default: "fp16"
         type: choice
         options:
           - fp16
           - fp32
+      assets_profile:
+        description: "Release asset manifest profile (l4 or l5_mnv4)"
+        required: false
+        default: "l4"
+        type: choice
+        options:
+          - l4
+          - l5_mnv4
+      recognizer_arch:
+        description: "Recognizer architecture key"
+        required: false
+        default: "l4_h4_conformer2"
+        type: choice
+        options:
+          - l4_h4_conformer2
+          - l5_mnv4m_h4_conformer2
+      detector_backend:
+        description: "Detector backend (ppocrv6 prebuilt mlpackage or mnv4_med_dbnet exported on macos)"
+        required: false
+        default: "ppocrv6"
+        type: choice
+        options:
+          - ppocrv6
+          - mnv4_med_dbnet
+      detector_checkpoint_sha256:
+        description: "Expected SHA-256 of det_mnv4_med.pt when detector_backend == mnv4_med_dbnet"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -109,34 +138,58 @@ jobs:
           name: verified-release-downloads
           path: ${{ runner.temp }}/release-downloads
       - name: Stage manifest-pinned data files
+        env:
+          ASSETS_PROFILE: ${{ inputs.assets_profile || 'l4' }}
         run: |
           set -euo pipefail
-          python3 -m src.deployment.release_assets l4 "$RUNNER_TEMP/release-downloads/first.tar.gz" "$RUNNER_TEMP/l4_assets"
+          python3 -m src.deployment.release_assets "$ASSETS_PROFILE" "$RUNNER_TEMP/release-downloads/first.tar.gz" "$RUNNER_TEMP/l4_assets"
           python3 -m src.deployment.release_assets mlpackages "$RUNNER_TEMP/release-downloads/second.tar.gz" "$RUNNER_TEMP/ppv6_pkgs"
 
-      - name: Export L4 Core ML & run mandatory Mac .predict() parity gate
+      - name: Export Recognizer Core ML & run mandatory Mac .predict() parity gate
         env:
           CKPT_SHA: ${{ inputs.checkpoint_sha256 }}
           REC_PREC: ${{ inputs.recognizer_precision }}
+          REC_ARCH: ${{ inputs.recognizer_arch || 'l4_h4_conformer2' }}
         run: |
           set -euo pipefail
           source "$RUNNER_TEMP/coreml_venv/bin/activate"
           python3 scripts/deployment/export_and_verify_l4_coreml.py \
             --checkpoint "$RUNNER_TEMP/l4_assets/epoch_02.pt" \
             --vocab "$RUNNER_TEMP/l4_assets/vocab.json" \
-            --arch l4_h4_conformer2 \
+            --arch "$REC_ARCH" \
             --arm ema \
             --precision "$REC_PREC" \
             --expected-sha256 "$CKPT_SHA" \
             --out-dir "$RUNNER_TEMP/l4_coreml_out"
 
-      - name: Compile all 3 FP32 .mlpackage -> .mlmodelc & stage Stage4Bundle
+      - name: Export MNv4-Med DBNet Core ML & run Mac parity gate (when detector_backend == mnv4_med_dbnet)
+        if: ${{ inputs.detector_backend == 'mnv4_med_dbnet' }}
+        env:
+          DET_SHA: ${{ inputs.detector_checkpoint_sha256 }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/coreml_venv/bin/activate"
+          python3 scripts/deployment/export_mnv4_dbnet_coreml.py \
+            --checkpoint "$RUNNER_TEMP/l4_assets/det_mnv4_med.pt" \
+            --expected-sha256 "$DET_SHA" \
+            --precision fp16 \
+            --output-name PPOCRv6SmallDet960_fp32.mlpackage \
+            --out-dir "$RUNNER_TEMP/det_coreml_out"
+
+      - name: Compile all 3 .mlpackage -> .mlmodelc & stage Stage4Bundle
+        env:
+          DET_BACKEND: ${{ inputs.detector_backend || 'ppocrv6' }}
         run: |
           set -euo pipefail
           STAGE_RES="$RUNNER_TEMP/Stage4Bundle"
           rm -rf "$STAGE_RES" && mkdir -p "$STAGE_RES"
 
-          xcrun coremlcompiler compile "$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage" "$STAGE_RES"
+          if [ "$DET_BACKEND" = "mnv4_med_dbnet" ]; then
+            DET_PKG="$RUNNER_TEMP/det_coreml_out/PPOCRv6SmallDet960_fp32.mlpackage"
+          else
+            DET_PKG="$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage"
+          fi
+          xcrun coremlcompiler compile "$DET_PKG" "$STAGE_RES"
           xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerFeatureExtractor_fp32.mlpackage" "$STAGE_RES"
           xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerRecurrentHead_fp32.mlpackage" "$STAGE_RES"
 
@@ -195,3 +248,4 @@ jobs:
             ${{ runner.temp }}/unsigned_l4_out/*.ipa
             ${{ runner.temp }}/unsigned_l4_out/SHA256SUMS.txt
             ${{ runner.temp }}/l4_coreml_out/l4_v8_coreml_parity_fp32.json
+            ${{ runner.temp }}/det_coreml_out/mnv4_dbnet_coreml_parity.json

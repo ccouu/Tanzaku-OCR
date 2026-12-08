@@ -79,6 +79,39 @@ def _resolve_record_image(base_dir: Path, images_dir: Path, image_rel: str) -> P
 
 
 
+def _apply_online_aug(raw_chw: torch.Tensor, aug_mode: str) -> torch.Tensor:
+    """Fast, geometry-preserving online photometric augmentation for real menu crops."""
+    if aug_mode not in ("mild", "very_mild"):
+        return raw_chw
+    x = raw_chw.clone()
+    if aug_mode == "mild":
+        # Brightness / contrast / gamma / mild Gaussian noise / mild channel tint
+        c_scale = random.uniform(0.82, 1.18)
+        b_shift = random.uniform(-0.08, 0.08)
+        x = (x - 0.5) * c_scale + 0.5 + b_shift
+        if random.random() < 0.4:
+            gamma = random.uniform(0.85, 1.18)
+            x = x.clamp(1e-4, 1.0).pow(gamma)
+        if random.random() < 0.35:
+            sigma = random.uniform(0.005, 0.025)
+            x = x + torch.randn_like(x) * sigma
+        if random.random() < 0.3:
+            tint = torch.tensor(
+                [random.uniform(0.94, 1.06) for _ in range(3)],
+                dtype=torch.float32,
+            ).view(3, 1, 1)
+            x = x * tint
+    else:
+        # very_mild (for handwritten crops): preserve delicate ink strokes
+        c_scale = random.uniform(0.92, 1.08)
+        b_shift = random.uniform(-0.04, 0.04)
+        x = (x - 0.5) * c_scale + 0.5 + b_shift
+        if random.random() < 0.25:
+            sigma = random.uniform(0.003, 0.012)
+            x = x + torch.randn_like(x) * sigma
+    return x.clamp(0.0, 1.0)
+
+
 class RenderedLineDataset(Dataset):
     """Dataset reading schema-v1 or adapted legacy manifests (positives + verified blank negatives)."""
 
@@ -116,6 +149,10 @@ class RenderedLineDataset(Dataset):
         with Image.open(img_path) as im:
             arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
         raw_chw = torch.from_numpy(arr).permute(2, 0, 1)
+        is_neg = bool(r.get("is_negative", False))
+        aug_mode = str(r.get("aug_mode") or "none")
+        if not is_neg and aug_mode in ("mild", "very_mild"):
+            raw_chw = _apply_online_aug(raw_chw, aug_mode)
         valid_width = int(r["valid_width"])
         img = normalize_crop_tensor(
             raw_chw,
@@ -125,7 +162,6 @@ class RenderedLineDataset(Dataset):
             std_floor=self.input_norm_std_floor,
             valid_width=valid_width if self.input_norm_valid_only else None,
         )
-        is_neg = bool(r.get("is_negative", False))
         text = "" if is_neg else str(r["canonical_text"])
         target_ids = [] if is_neg else [int(self.char_to_id[c]) for c in text]
         out = {
@@ -338,6 +374,8 @@ def _build_recognizer(num_classes: int, config: TrainConfig) -> MenuRecognizer:
         conformer_conv_kernel=config.conformer_conv_kernel,
         conformer_dropout=config.conformer_dropout,
         column_attention=config.column_attention,
+        backbone=config.backbone,
+        drop_path_rate=config.drop_path_rate,
     )
 
 
@@ -541,6 +579,114 @@ def _apply_train_mode_policy(model: nn.Module, config: TrainConfig, epoch: int =
     return freeze_all_bn_eval(model) if _bn_frozen_for_epoch(config, epoch) else []
 
 
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _eval_val_cer(
+    model: nn.Module,
+    ema: FrozenAwareEMA,
+    val_manifest: Path,
+    id_to_char: dict[int, str],
+    config: TrainConfig,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Evaluate EMA greedy CTC CER on a validation manifest."""
+    val_records = [
+        r for r in load_manifest_records(val_manifest)
+        if not bool(r.get("is_negative", False)) and str(r.get("canonical_text", "")).strip()
+    ]
+    if not val_records:
+        return {"val_cer": 0.0, "val_exact": 0.0, "val_samples": 0, "val_edits": 0, "val_chars": 0}
+
+    ema_state = ema.export_canonical(model)
+    num_classes = int(ema_state["classifier.weight"].shape[0])
+    eval_model = _build_recognizer(num_classes, config).to(device).eval()
+    eval_model.load_state_dict(ema_state, strict=True)
+
+    mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
+    std = torch.tensor(IMAGENET_STD, dtype=torch.float32).view(3, 1, 1)
+    images_dir = config.base_dir / "images"
+    total_edits = 0
+    total_chars = 0
+    exact = 0
+    bs = max(1, int(config.batch_size))
+    with torch.inference_mode():
+        for start in range(0, len(val_records), bs):
+            batch_recs = val_records[start : start + bs]
+            imgs = []
+            max_w = 0
+            valid_ws = []
+            orients = []
+            for rec in batch_recs:
+                img_path = _resolve_record_image(config.base_dir, images_dir, str(rec["image_rel"]))
+                with Image.open(img_path) as im:
+                    arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+                raw_chw = torch.from_numpy(arr).permute(2, 0, 1)
+                vw = int(rec.get("valid_width") or raw_chw.shape[-1])
+                t_img = normalize_crop_tensor(
+                    raw_chw,
+                    config.input_norm_mode,
+                    mean=mean,
+                    std=std,
+                    std_floor=config.input_norm_std_floor,
+                    valid_width=vw if config.input_norm_valid_only else None,
+                )
+                imgs.append(t_img)
+                max_w = max(max_w, int(t_img.shape[-1]))
+                valid_ws.append(vw)
+                orients.append(float(rec.get("orientation_flag", 0)))
+            x = torch.zeros((len(imgs), 3, 64, max_w), dtype=torch.float32, device=device)
+            for bi, t_img in enumerate(imgs):
+                x[bi, :, :, : t_img.shape[-1]] = t_img.to(device)
+            orient_t = torch.tensor(orients, dtype=torch.float32, device=device)
+            logits = eval_model(x, orient_t)
+            # MenuRecognizer returns [T, B, C]; normalize to [B, T, C]
+            if logits.ndim == 3 and logits.shape[1] == len(batch_recs) and logits.shape[0] != len(batch_recs):
+                logits = logits.transpose(0, 1)
+            elif logits.ndim == 3 and logits.shape[0] == len(batch_recs) and logits.shape[1] == len(batch_recs):
+                # Square [T==B] case: MenuRecognizer always returns [T, B, C]
+                logits = logits.transpose(0, 1)
+            pred_ids = logits.argmax(dim=-1).cpu().tolist()
+            stride = int(getattr(eval_model, "width_stride", 4))
+            for bi, rec in enumerate(batch_recs):
+                t_len = max(1, min(len(pred_ids[bi]), (valid_ws[bi] + stride - 1) // stride))
+                prev = 0
+                chars = []
+                for cid in pred_ids[bi][:t_len]:
+                    if cid != 0 and cid != prev:
+                        chars.append(id_to_char.get(int(cid), ""))
+                    prev = cid
+                pred = "".join(chars)
+                gt = str(rec.get("canonical_text", "")).strip()
+                ed = _levenshtein(pred, gt)
+                total_edits += ed
+                total_chars += len(gt)
+                if pred == gt:
+                    exact += 1
+    del eval_model
+    cer = float(total_edits) / max(1, total_chars)
+    return {
+        "val_cer": round(cer, 6),
+        "val_exact": round(exact / max(1, len(val_records)), 6),
+        "val_samples": len(val_records),
+        "val_edits": total_edits,
+        "val_chars": total_chars,
+    }
+
+
 def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | None = None) -> dict[str, Any]:
     """Execute parameter-controlled training with preflight, mixed CTC+blank+KL loss, frozen-exact EMA & full resume."""
     t0 = time.time()
@@ -556,6 +702,7 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
     vocab_path = config.vocab_path or (config.base_dir / "payload" / "vocab.json")
     vocab = json.loads(vocab_path.read_text(encoding="utf-8"))
     char_to_id: dict[str, int] = vocab["char_to_id"]
+    id_to_char: dict[int, str] = {int(v): str(k) for k, v in char_to_id.items()}
     vocab_sha256 = _sha256_json(char_to_id)
     num_classes = len(char_to_id) + 1
 
@@ -708,6 +855,11 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
     total_steps = 2 if config.smoke_only else batch_strategy.total_steps(sampler, config)
     save_steps = set(config.save_every_steps) if not config.smoke_only else set()
     planned_epochs = 1 if config.smoke_only else config.epochs
+    best_val_cer = float("inf")
+    best_epoch: int | None = None
+    no_improve_epochs = 0
+    early_stopped = False
+    last_completed_epoch = 0
     sampler_plan_hash = _hash_sampler_schedule(sampler, batch_strategy, planned_epochs)
 
     # Audit ACTUAL planned presentations per epoch from sampler BEFORE any weight updates!
@@ -1083,6 +1235,25 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
                     f"!= planned sampler counts (total={planned_ep['total_records']}, neg={planned_ep['negative_count']})"
                 )
 
+        last_completed_epoch = epoch
+
+        if config.val_manifest is not None and not config.smoke_only:
+            val_metrics = _eval_val_cer(model, ema, config.val_manifest, id_to_char, config, device)
+            ep_summary.update(val_metrics)
+            cur_cer = float(val_metrics["val_cer"])
+            if cur_cer < best_val_cer - float(config.early_stop_min_delta):
+                best_val_cer = cur_cer
+                best_epoch = epoch
+                no_improve_epochs = 0
+            else:
+                no_improve_epochs += 1
+            print(
+                f"[{config.stage_name}] epoch={epoch} val_cer={cur_cer:.4f} "
+                f"val_exact={val_metrics['val_exact']:.4f} best_cer={best_val_cer:.4f} "
+                f"(ep={best_epoch}) no_improve={no_improve_epochs}/{config.early_stop_patience}",
+                flush=True,
+            )
+
         if config.save_each_epoch and not config.smoke_only:
             _save_ckpt(
                 f"epoch_{epoch:02d}.pt",
@@ -1094,8 +1265,20 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
 
         if config.smoke_only:
             break
+        if (
+            config.val_manifest is not None
+            and config.early_stop_patience > 0
+            and no_improve_epochs >= config.early_stop_patience
+        ):
+            early_stopped = True
+            print(
+                f"[{config.stage_name}] EARLY STOP at epoch={epoch} "
+                f"(no val_cer improvement for {no_improve_epochs} successive epochs; best_epoch={best_epoch}, best_cer={best_val_cer:.4f})",
+                flush=True,
+            )
+            break
 
-    bn_frozen_end = _bn_frozen_for_epoch(config, planned_epochs)
+    bn_frozen_end = _bn_frozen_for_epoch(config, last_completed_epoch or planned_epochs)
     inv_end = ema.verify_invariants(
         model,
         bn_baseline=bn_baseline if bn_frozen_end else None,
@@ -1146,13 +1329,18 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
         "optimizer_summary": opt_summary,
         "elapsed_seconds": round(time.time() - t0, 2),
         "checksums": checksums,
+        "last_completed_epoch": last_completed_epoch,
+        "final_ckpt_name": f"epoch_{last_completed_epoch:02d}.pt" if last_completed_epoch > 0 else f"epoch_{config.epochs:02d}.pt",
+        "early_stopped": early_stopped,
+        "best_val_cer": best_val_cer if best_epoch is not None else None,
+        "best_epoch": best_epoch,
         "epoch_history": epoch_history,
         "step_logs": step_logs,
     }
     stage_a_receipt_out: dict[str, Any] | None = None
     stage_b_receipt_out: dict[str, Any] | None = None
     if active_ledger is not None and not config.smoke_only:
-        final_ckpt_name = f"epoch_{config.epochs:02d}.pt"
+        final_ckpt_name = str(audit["final_ckpt_name"])
         final_ckpt_path = config.out_dir / final_ckpt_name
         final_ckpt_sha = checksums.get(final_ckpt_name) or (sha256_file(final_ckpt_path) if final_ckpt_path.is_file() else "")
         canonical_end = export_canonical_model_state(model)

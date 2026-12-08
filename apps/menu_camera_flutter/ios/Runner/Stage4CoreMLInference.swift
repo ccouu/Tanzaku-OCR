@@ -222,8 +222,8 @@ final class Stage4CoreMLInference {
         lastDetectorDiagnostics["output_strides"] = probArr.strides.map { $0.intValue }
         lastDetectorDiagnostics["output_dtype"] = String(describing: probArr.dataType)
         let count = shape.reduce(1, *)
-        guard count == sz * sz else {
-            throw Stage4PluginError.inferenceFailure("Unexpected PP-OCRv6 prob_map shape: \(shape)")
+        guard count == sz * sz || count == 2 * sz * sz else {
+            throw Stage4PluginError.inferenceFailure("Unexpected detector prob_map shape: \(shape)")
         }
         let floatData = multiArrayToContiguousFloat32Data(probArr, count: count)
         floatData.withUnsafeBytes { bytes in

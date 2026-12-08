@@ -159,5 +159,28 @@
     "menu-101.jpg": [
       "e4e96d924bb3f47bfb8cad24fd8941617b23181b6f88933a3fa0d500ec6e46ff"
     ]
+  },
+  "l5_mnv4": {
+    "epoch_02.pt": [
+      "90b9c9af6332c6d4852a53df0590553de742b1dcb8eef297412c5e63f1254838"
+    ],
+    "det_mnv4_med.pt": [
+      "7850cf5734150861c27430fdfc3b05f5b4816aedd285c6aa5a6e06216bd1a732"
+    ],
+    "vocab.json": [
+      "3b6df695928bd3f1358d202daf1e0b2b7ba1fc4047aafd24b92403427957a1e1"
+    ],
+    "char_lm_4g_v3_2326.json.gz": [
+      "4da168bbe337d2d21cd3b8ed826ca548050733df18bc93d8d37797ceedd33521"
+    ],
+    "lexicon_index_v3_22112026.json.gz": [
+      "e1a9d96c8da6e126b959cba6a4551627804a94a10ca324d7371389da25bfd708"
+    ],
+    "culinary_menu.db": [
+      "392b07a218648410f26e5efa7f4fc52a84a6fea14bbdb0e63499177cdefcef2a"
+    ],
+    "menu-101.jpg": [
+      "e4e96d924bb3f47bfb8cad24fd8941617b23181b6f88933a3fa0d500ec6e46ff"
+    ]
   }
 }

@@ -334,6 +334,21 @@ ARCH_SPECS = {
         'conformer_conv_kernel': 9,
         'conformer_dropout': 0.1,
     },
+    'l5_mnv4m_h4_conformer2': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'conv2d_h4',
+        'bilstm_layers': 1,
+        'temporal': False,
+        'sequence_head': 'conformer',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 9,
+        'conformer_dropout': 0.1,
+    },
 }
 
 
@@ -357,6 +372,8 @@ class MenuRecognizer(nn.Module):
         conformer_conv_kernel=9,
         conformer_dropout=0.1,
         column_attention=False,
+        backbone=BACKBONE,
+        drop_path_rate=0.0,
     ):
         super().__init__()
         import timm
@@ -364,10 +381,17 @@ class MenuRecognizer(nn.Module):
             raise ValueError(f'Unsupported height_pool={height_pool!r}')
         if len(stage_strides) != 5:
             raise ValueError(f'Expected 5 stage_strides, got {stage_strides}')
+        self.backbone_name = str(backbone)
+        self.drop_path_rate = float(drop_path_rate)
         self.height_pool = height_pool
         self.expected_h = int(expected_h)
         self.stage_strides = tuple(tuple(s) for s in stage_strides)
-        self.encoder = timm.create_model(BACKBONE, pretrained=pretrained, num_classes=0)
+        self.encoder = timm.create_model(
+            self.backbone_name,
+            pretrained=pretrained,
+            num_classes=0,
+            drop_path_rate=self.drop_path_rate,
+        )
         # Enumerate the actual spatial downsampling convolutions, not stage aliases.
         downsamples = [(name, layer) for name, layer in self.encoder.named_modules()
                        if isinstance(layer, nn.Conv2d) and tuple(layer.stride) == (2, 2)]

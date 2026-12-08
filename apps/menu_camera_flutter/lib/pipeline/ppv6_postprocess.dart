@@ -782,96 +782,125 @@ List<ObbDetection> decodePPv6ProbMap(
   final w = meta.newWidth;
   final h = meta.newHeight;
   final stride = meta.canvasSize;
-  final visited = Uint8List(w * h);
-  final queue = Queue<int>();
+  final planeSize = stride * stride;
+  final isTwoChannel = probMap.length == 2 * planeSize;
+  final numCh = isTwoChannel ? 2 : 1;
+  final effThresh = isTwoChannel ? 0.22 : thresh;
+  final effBoxThresh = isTwoChannel ? 0.45 : boxThresh;
 
-  final rawCandidates = <({List<_Pt> polyMap, double score})>[];
+  final rawCandidates = <({List<_Pt> polyMap, double score, int? forceCls})>[];
 
-  for (var y = 0; y < h; y++) {
-    final rowOff = y * stride;
-    final visRow = y * w;
-    for (var x = 0; x < w; x++) {
-      final vIdx = visRow + x;
-      if (visited[vIdx] != 0 || probMap[rowOff + x] < thresh) continue;
+  for (var ch = 0; ch < numCh; ch++) {
+    final chMap = isTwoChannel
+        ? Float32List.sublistView(probMap, ch * planeSize, (ch + 1) * planeSize)
+        : probMap;
+    final visited = Uint8List(w * h);
+    final queue = Queue<int>();
 
-      visited[vIdx] = 1;
-      queue.add(vIdx);
+    for (var y = 0; y < h; y++) {
+      final rowOff = y * stride;
+      final visRow = y * w;
+      for (var x = 0; x < w; x++) {
+        final vIdx = visRow + x;
+        if (visited[vIdx] != 0 || chMap[rowOff + x] < effThresh) continue;
 
-      var minX = x, maxX = x, minY = y, maxY = y;
-      var pixCount = 0;
-      final boundaryPts = <_Pt>[];
+        visited[vIdx] = 1;
+        queue.add(vIdx);
 
-      while (queue.isNotEmpty) {
-        final cur = queue.removeFirst();
-        final cy = cur ~/ w;
-        final cx = cur - cy * w;
-        pixCount++;
-        if (cx < minX) minX = cx;
-        if (cx > maxX) maxX = cx;
-        if (cy < minY) minY = cy;
-        if (cy > maxY) maxY = cy;
+        var minX = x, maxX = x, minY = y, maxY = y;
+        var pixCount = 0;
+        final boundaryPts = <_Pt>[];
 
-        var isBoundary = cx == 0 || cy == 0 || cx == w - 1 || cy == h - 1;
-        // 4-connected neighbors
-        const dx4 = [-1, 1, 0, 0];
-        const dy4 = [0, 0, -1, 1];
-        for (var d = 0; d < 4; d++) {
-          final nx = cx + dx4[d];
-          final ny = cy + dy4[d];
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-          final nIdx = ny * w + nx;
-          if (probMap[ny * stride + nx] >= thresh) {
-            if (visited[nIdx] == 0) {
-              visited[nIdx] = 1;
-              queue.add(nIdx);
+        while (queue.isNotEmpty) {
+          final cur = queue.removeFirst();
+          final cy = cur ~/ w;
+          final cx = cur - cy * w;
+          pixCount++;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+
+          var isBoundary = cx == 0 || cy == 0 || cx == w - 1 || cy == h - 1;
+          // 4-connected neighbors
+          const dx4 = [-1, 1, 0, 0];
+          const dy4 = [0, 0, -1, 1];
+          for (var d = 0; d < 4; d++) {
+            final nx = cx + dx4[d];
+            final ny = cy + dy4[d];
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            final nIdx = ny * w + nx;
+            if (chMap[ny * stride + nx] >= effThresh) {
+              if (visited[nIdx] == 0) {
+                visited[nIdx] = 1;
+                queue.add(nIdx);
+              }
+            } else {
+              isBoundary = true;
             }
-          } else {
-            isBoundary = true;
+          }
+          if (isBoundary) {
+            boundaryPts.add(_Pt(cx.toDouble(), cy.toDouble()));
           }
         }
-        if (isBoundary) {
-          boundaryPts.add(_Pt(cx.toDouble(), cy.toDouble()));
+
+        if (pixCount < 8 || (maxX - minX) < 2 || (maxY - minY) < 2) continue;
+
+        // Fast box score: mean probability inside component AABB
+        var sumP = 0.0;
+        var cntP = 0;
+        for (var yy = minY; yy <= maxY; yy++) {
+          final off = yy * stride;
+          for (var xx = minX; xx <= maxX; xx++) {
+            sumP += chMap[off + xx];
+            cntP++;
+          }
         }
-      }
+        final score = cntP > 0 ? sumP / cntP : 0.0;
+        if (score < effBoxThresh) continue;
 
-      if (pixCount < 8 || (maxX - minX) < 2 || (maxY - minY) < 2) continue;
-
-      // Fast box score: mean probability inside component AABB (matching DBPostProcess score_mode="fast")
-      var sumP = 0.0;
-      var cntP = 0;
-      for (var yy = minY; yy <= maxY; yy++) {
-        final off = yy * stride;
-        for (var xx = minX; xx <= maxX; xx++) {
-          sumP += probMap[off + xx];
-          cntP++;
+        final obb = _minAreaRect(boundaryPts);
+        final List<_Pt> unclipped;
+        if (isTwoChannel) {
+          // 2-channel anisotropic unclip: cross=2.10x, along=1.10x (Ch0=H, Ch1=V)
+          final wIsHoriz = math.cos(obb.angleRad).abs() >= math.sin(obb.angleRad).abs();
+          final double uw;
+          final double uh;
+          if ((ch == 0 && wIsHoriz) || (ch == 1 && !wIsHoriz)) {
+            uw = math.max(2.0, obb.w * 1.10);
+            uh = math.max(4.0, obb.h * 2.10);
+          } else {
+            uw = math.max(4.0, obb.w * 2.10);
+            uh = math.max(2.0, obb.h * 1.10);
+          }
+          unclipped = xywhrToCorners(obb.cx, obb.cy, uw, uh, obb.angleRad)
+              .map((p) => _Pt(p[0], p[1]))
+              .toList();
+          rawCandidates.add((polyMap: unclipped, score: score, forceCls: ch));
+        } else {
+          final area = obb.w * obb.h;
+          final perim = 2.0 * (obb.w + obb.h);
+          final d = perim > 1e-6 ? (area * unclipRatio / perim) : 0.0;
+          final uw = obb.w + 2.0 * d;
+          final uh = obb.h + 2.0 * d;
+          unclipped = xywhrToCorners(obb.cx, obb.cy, uw, uh, obb.angleRad)
+              .map((p) => _Pt(p[0], p[1]))
+              .toList();
+          var subs = anisotropicSplit
+              ? _splitPackedMultiline(unclipped, chMap, meta)
+              : [unclipped];
+          if (splitFontSizeJump) {
+            final expanded = <List<_Pt>>[];
+            for (final sp in subs) {
+              expanded.addAll(_splitMixedFontSize(sp, chMap, meta));
+            }
+            subs = expanded;
+          }
+          for (final sp in subs) {
+            rawCandidates.add((polyMap: sp, score: score, forceCls: null));
+          }
         }
-      }
-      final score = cntP > 0 ? sumP / cntP : 0.0;
-      if (score < boxThresh) continue;
-
-      // Fit OBB and unclip by d = area * unclipRatio / perimeter
-      final obb = _minAreaRect(boundaryPts);
-      final area = obb.w * obb.h;
-      final perim = 2.0 * (obb.w + obb.h);
-      final d = perim > 1e-6 ? (area * unclipRatio / perim) : 0.0;
-      final uw = obb.w + 2.0 * d;
-      final uh = obb.h + 2.0 * d;
-      final unclipped = xywhrToCorners(obb.cx, obb.cy, uw, uh, obb.angleRad)
-          .map((p) => _Pt(p[0], p[1]))
-          .toList();
-
-      var subs = anisotropicSplit
-          ? _splitPackedMultiline(unclipped, probMap, meta)
-          : [unclipped];
-      if (splitFontSizeJump) {
-        final expanded = <List<_Pt>>[];
-        for (final sp in subs) {
-          expanded.addAll(_splitMixedFontSize(sp, probMap, meta));
-        }
-        subs = expanded;
-      }
-      for (final sp in subs) {
-        rawCandidates.add((polyMap: sp, score: score));
+        if (rawCandidates.length >= maxCandidates) break;
       }
       if (rawCandidates.length >= maxCandidates) break;
     }
@@ -928,9 +957,9 @@ List<ObbDetection> decodePPv6ProbMap(
     }
     keptAabbs.add(aabb);
 
-    // OBB orientation rule: w/h < 0.85 -> vertical (1), else horizontal (0)
+    // OBB orientation rule: 2-channel DBNet provides native H/V channel; 1-channel uses w/h < 0.85
     final ratio = bw / math.max(1.0, bh);
-    final clsId = ratio < 0.85 ? 1 : 0;
+    final clsId = cand.forceCls ?? (ratio < 0.85 ? 1 : 0);
     final cx = 0.25 * (ord.ordered[0].x + ord.ordered[1].x + ord.ordered[2].x + ord.ordered[3].x);
     final cy = 0.25 * (ord.ordered[0].y + ord.ordered[1].y + ord.ordered[2].y + ord.ordered[3].y);
     final ang = math.atan2(

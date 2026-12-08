@@ -32,6 +32,8 @@ class TrainConfig:
 
     # Model architecture parameters
     arch_name: str | None = None
+    backbone: str = "mobilenetv4_conv_small.e2400_r224_in1k"
+    drop_path_rate: float = 0.0
     height_pool: str = "conv2d"
     stage_strides: tuple[tuple[int, int], ...] = ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1))
     expected_h: int = 2
@@ -118,6 +120,9 @@ class TrainConfig:
     use_bf16: bool = True
     verify_nonzero_cond_grad: bool = True
     smoke_only: bool = False
+    val_manifest: Path | None = None
+    early_stop_patience: int = 0
+    early_stop_min_delta: float = 1e-4
 
     def __post_init__(self):
         self.base_dir = Path(self.base_dir)
@@ -128,6 +133,8 @@ class TrainConfig:
             self.vocab_path = Path(self.vocab_path)
         if self.source_vocab_path is not None:
             self.source_vocab_path = Path(self.source_vocab_path)
+        if self.val_manifest is not None:
+            self.val_manifest = Path(self.val_manifest)
         if self.teacher_ckpt is not None:
             self.teacher_ckpt = Path(self.teacher_ckpt)
         if self.teacher_vocab_path is not None:
@@ -164,6 +171,10 @@ class TrainConfig:
                 self.conformer_dropout = float(spec["conformer_dropout"])
             if "column_attention" in spec:
                 self.column_attention = bool(spec["column_attention"])
+            if "backbone" in spec:
+                self.backbone = str(spec["backbone"])
+            if "drop_path_rate" in spec:
+                self.drop_path_rate = float(spec["drop_path_rate"])
         if self.row_policy not in ("all", "new_rows_only", "selected_rows"):
             raise ValueError(f"Unknown row_policy={self.row_policy!r}")
         if self.row_policy in ("new_rows_only", "selected_rows"):

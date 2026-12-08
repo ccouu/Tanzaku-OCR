@@ -56,7 +56,7 @@ def stage_bundle(archive, destination, expected, *, workspace_layout=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("profile", choices=["l4", "reference", "mlpackages"])
+    parser.add_argument("profile", choices=["l4", "l5_mnv4", "reference", "mlpackages"])
     parser.add_argument("archive", type=Path)
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
