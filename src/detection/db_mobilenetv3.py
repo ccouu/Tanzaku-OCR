@@ -10,13 +10,26 @@ from __future__ import annotations
 import math
 from typing import Any
 
-import cv2
 import numpy as np
-import pyclipper
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from torchvision.models import MobileNet_V3_Large_Weights, mobilenet_v3_large
+
+try:
+    import cv2  # type: ignore
+except ImportError:
+    cv2 = None  # type: ignore
+
+try:
+    import pyclipper  # type: ignore
+except ImportError:
+    pyclipper = None  # type: ignore
+
+try:
+    from torchvision.models import MobileNet_V3_Large_Weights, mobilenet_v3_large
+except ImportError:
+    MobileNet_V3_Large_Weights = None  # type: ignore
+    mobilenet_v3_large = None  # type: ignore
 
 
 class MobileNetV3LargeBackbone(nn.Module):
