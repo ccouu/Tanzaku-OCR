@@ -258,9 +258,6 @@ def verify_coreml_predict_parity(
 ) -> dict[str, Any]:
     import coremltools as ct  # type: ignore
 
-    feat_ml = ct.models.MLModel(str(feat_path), compute_units=ct.ComputeUnit.CPU_ONLY)
-    head_ml = ct.models.MLModel(str(head_path), compute_units=ct.ComputeUnit.CPU_ONLY)
-
     gen = torch.Generator(device="cpu").manual_seed(20261201)
     worst_abs = 0.0
     mismatches = 0
@@ -272,54 +269,69 @@ def verify_coreml_predict_parity(
         valid_mask[aid] = False
     details: list[dict[str, Any]] = []
 
+    # Precompute all PyTorch inputs + reference outputs before loading Core ML
+    # so macOS CoreML/Accelerate threads never interleave with PyTorch OpenMP.
+    precomputed: list[tuple[int, np.ndarray, list[tuple[int, list[tuple[int, int, np.ndarray]]]]]] = []
     with torch.inference_mode():
         for bw, vws in BUCKET_VALID_WIDTHS.items():
             img_t = torch.randn((1, 3, 64, bw), generator=gen, dtype=torch.float32)
-            img_np = img_t.numpy()
+            img_np = np.ascontiguousarray(img_t.numpy())
+            ori_refs: list[tuple[int, list[tuple[int, int, np.ndarray]]]] = []
             for ori in (0, 1):
-                feat_np = np.asarray(
-                    feat_ml.predict(
-                        {"image": img_np, "orientation": np.array([float(ori)], dtype=np.float32)}
-                    )["temporal_features"],
-                    dtype=np.float32,
-                )
-                assert feat_np.shape == (1, 256, bw // 4), f"Unexpected CoreML feat shape {feat_np.shape}"
+                vw_refs: list[tuple[int, int, np.ndarray]] = []
                 for vw in vws:
                     vt = (vw + 3) // 4
                     ref = _ref_output(model, img_t, torch.tensor([ori], dtype=torch.int64), vt, i2c, fuse_log_softmax)
-                    got = np.asarray(
-                        head_ml.predict(
-                            {"valid_features": np.ascontiguousarray(feat_np[:, :, :vt])}
-                        )["logits"],
-                        dtype=np.float32,
-                    )
-                    assert ref.shape == got.shape == (vt, 1, num_classes), (
-                        f"Shape mismatch ref={ref.shape} got={got.shape}"
-                    )
-                    diff = float(np.max(np.abs(ref[:, :, valid_mask] - got[:, :, valid_mask])))
-                    worst_abs = max(worst_abs, diff)
-                    ref_s = _greedy_decode(ref, i2c)
-                    got_s = _greedy_decode(got, i2c)
-                    if ref_s != got_s:
-                        mismatches += 1
-                    cases += 1
-                    details.append(
-                        {
-                            "bucket_w": bw,
-                            "ori": ori,
-                            "valid_w": vw,
-                            "valid_T": vt,
-                            "max_abs_diff": round(diff, 7),
-                            "greedy_match": ref_s == got_s,
-                        }
-                    )
-        # Verify N=8 Core ML mini-batch parity (same orientation broadcast)
-        img8 = torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32).numpy()
-        ori1 = np.array([1.0], dtype=np.float32)
-        f8 = np.asarray(feat_ml.predict({"image": img8, "orientation": ori1})["temporal_features"], dtype=np.float32)
-        assert f8.shape == (8, 256, 32), f"Unexpected CoreML batch-8 shape {f8.shape}"
-        f1 = np.asarray(feat_ml.predict({"image": img8[:1], "orientation": ori1})["temporal_features"], dtype=np.float32)
-        batch8_diff = float(np.max(np.abs(f8[:1] - f1)))
+                    vw_refs.append((vw, vt, ref))
+                ori_refs.append((ori, vw_refs))
+            precomputed.append((bw, img_np, ori_refs))
+        img8 = np.ascontiguousarray(torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32).numpy())
+
+    feat_ml = ct.models.MLModel(str(feat_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+    head_ml = ct.models.MLModel(str(head_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+
+    for bw, img_np, ori_refs in precomputed:
+        for ori, vw_refs in ori_refs:
+            feat_np = np.asarray(
+                feat_ml.predict(
+                    {"image": img_np, "orientation": np.array([float(ori)], dtype=np.float32)}
+                )["temporal_features"],
+                dtype=np.float32,
+            )
+            assert feat_np.shape == (1, 256, bw // 4), f"Unexpected CoreML feat shape {feat_np.shape}"
+            for vw, vt, ref in vw_refs:
+                got = np.asarray(
+                    head_ml.predict(
+                        {"valid_features": np.ascontiguousarray(feat_np[:, :, :vt])}
+                    )["logits"],
+                    dtype=np.float32,
+                )
+                assert ref.shape == got.shape == (vt, 1, num_classes), (
+                    f"Shape mismatch ref={ref.shape} got={got.shape}"
+                )
+                diff = float(np.max(np.abs(ref[:, :, valid_mask] - got[:, :, valid_mask])))
+                worst_abs = max(worst_abs, diff)
+                ref_s = _greedy_decode(ref, i2c)
+                got_s = _greedy_decode(got, i2c)
+                if ref_s != got_s:
+                    mismatches += 1
+                cases += 1
+                details.append(
+                    {
+                        "bucket_w": bw,
+                        "ori": ori,
+                        "valid_w": vw,
+                        "valid_T": vt,
+                        "max_abs_diff": round(diff, 7),
+                        "greedy_match": ref_s == got_s,
+                    }
+                )
+    # Verify N=8 Core ML mini-batch parity (same orientation broadcast)
+    ori1 = np.array([1.0], dtype=np.float32)
+    f8 = np.asarray(feat_ml.predict({"image": img8, "orientation": ori1})["temporal_features"], dtype=np.float32)
+    assert f8.shape == (8, 256, 32), f"Unexpected CoreML batch-8 shape {f8.shape}"
+    f1 = np.asarray(feat_ml.predict({"image": img8[:1], "orientation": ori1})["temporal_features"], dtype=np.float32)
+    batch8_diff = float(np.max(np.abs(f8[:1] - f1)))
 
     passed = worst_abs <= atol and mismatches == 0 and batch8_diff <= atol
     return {

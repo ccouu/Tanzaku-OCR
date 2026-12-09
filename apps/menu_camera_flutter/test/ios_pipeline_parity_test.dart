@@ -633,11 +633,15 @@ class _FakeSpotlightAndNativeBridge
     const sz = 256;
     final floats = Float32List(sz * sz);
     for (var b = 0; b < count; b++) {
-      final y0 = 24 + b * 42;
+      final col = b % 2;
+      final row = b ~/ 2;
+      final x0 = col == 0 ? 16 : 136;
+      final x1 = x0 + 96;
+      final y0 = 16 + row * 42;
       final y1 = y0 + 16;
-      if (y1 >= sz - 16) break;
+      if (y1 >= sz - 12) break;
       for (var y = y0; y < y1; y++) {
-        for (var x = 40; x < 216; x++) {
+        for (var x = x0; x < x1; x++) {
           floats[y * sz + x] = 0.95;
         }
       }
