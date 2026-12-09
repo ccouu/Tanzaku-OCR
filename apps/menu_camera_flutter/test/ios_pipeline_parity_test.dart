@@ -272,7 +272,7 @@ void main() {
       expect(tr1.components.map((c) => c.text).toList(), ['枝豆']);
 
       final tr2 = await pipe.lookupAndFormat('獺　祭 700円');
-      expect(tr2.primaryEnglish, 'Dassai ¥700');
+      expect(tr2.primaryEnglish, 'Dassai 700円');
       expect(tr2.components.map((c) => c.text).toList(), ['獺祭', '700円']);
     });
 
