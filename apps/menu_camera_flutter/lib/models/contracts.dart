@@ -174,6 +174,7 @@ class StageTimings {
     this.queueWaitMs = 0,
     this.serverPipelineWallMs,
     this.serverRequestTotalMs,
+    this.recognizeBreakdown,
   });
 
   final double coldLoadMs;
@@ -192,6 +193,7 @@ class StageTimings {
   final double queueWaitMs;
   final double? serverPipelineWallMs;
   final double? serverRequestTotalMs;
+  final String? recognizeBreakdown;
 
   factory StageTimings.fromJson(Map<String, dynamic> j) => StageTimings(
         coldLoadMs: (j['cold_load_ms'] as num?)?.toDouble() ?? 0,
@@ -213,6 +215,7 @@ class StageTimings {
         serverRequestTotalMs:
             (j['server_request_total_ms'] as num?)?.toDouble() ??
                 (j['total_wall_ms'] as num?)?.toDouble(),
+        recognizeBreakdown: j['recognize_breakdown'] as String?,
       );
 }
 

@@ -322,7 +322,7 @@ final class Stage4CoreMLInference {
     func recognizeCropBatch(
         sourceImage: UIImage,
         crops: [(polygon: [[Double]], orientationFlag: Int)],
-        includePreviewPng: Bool = true
+        includePreviewPng: Bool = false
     ) throws -> [[String: Any]] {
         try loadModelsIfNeeded()
         guard let featModel = featExtractorModel,
@@ -332,6 +332,7 @@ final class Stage4CoreMLInference {
         }
         if crops.isEmpty { return [] }
 
+        let tRectStart = CFAbsoluteTimeGetCurrent()
         var results = Array<[String: Any]>(repeating: [:], count: crops.count)
         struct SingleWork {
             let idx: Int
@@ -409,6 +410,13 @@ final class Stage4CoreMLInference {
             }
         }
 
+        let rectMs = (CFAbsoluteTimeGetCurrent() - tRectStart) * 1000.0
+        var featMs = 0.0
+        var headMs = 0.0
+        var copyMs = 0.0
+        var b8Calls = 0
+        var b1Calls = 0
+
         if !singles.isEmpty {
             // Helper: fast stride-aware pointer slice of [B, 256, T_bucket] -> [1, 256, validT]
             func sliceTemporalFeature(_ arr: MLMultiArray, batchIdx: Int, validT: Int) throws -> MLMultiArray {
@@ -421,16 +429,25 @@ final class Stage4CoreMLInference {
                     let src = arr.dataPointer.bindMemory(to: Float.self, capacity: arr.count)
                     let baseB = batchIdx * s0
                     if s2 == 1 {
+                        let rowBytes = validT * MemoryLayout<Float>.stride
                         for c in 0..<256 {
-                            let srcOff = baseB + c * s1
-                            let dstOff = c * validT
-                            for t in 0..<validT { dst[dstOff + t] = src[srcOff + t] }
+                            memcpy(dst.advanced(by: c * validT), src.advanced(by: baseB + c * s1), rowBytes)
                         }
                     } else {
                         for c in 0..<256 {
                             let srcOff = baseB + c * s1
                             let dstOff = c * validT
                             for t in 0..<validT { dst[dstOff + t] = src[srcOff + t * s2] }
+                        }
+                    }
+                } else if arr.dataType == .float16 {
+                    let src = arr.dataPointer.bindMemory(to: UInt16.self, capacity: arr.count)
+                    let baseB = batchIdx * s0
+                    for c in 0..<256 {
+                        let srcOff = baseB + c * s1
+                        let dstOff = c * validT
+                        for t in 0..<validT {
+                            dst[dstOff + t] = Float(Float16(bitPattern: src[srcOff + t * s2]))
                         }
                     }
                 } else {
@@ -466,6 +483,7 @@ final class Stage4CoreMLInference {
             orderedWork.reserveCapacity(singles.count)
             headProviders.reserveCapacity(singles.count)
 
+            let tFeatStart = CFAbsoluteTimeGetCurrent()
             let miniBatchSize = 8
             for key in byBucketOri.keys.sorted() {
                 let bw = key.bw
@@ -477,6 +495,7 @@ final class Stage4CoreMLInference {
                     offset = end
 
                     if chunk.count >= 4 {
+                        b8Calls += 1
                         // Pack into true [8, 3, 64, bw] + static [1] orientation for single ANE dispatch
                         let imgSize = 3 * 64 * bw
                         let img8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize), 3, 64, NSNumber(value: bw)], dataType: .float32)
@@ -507,6 +526,7 @@ final class Stage4CoreMLInference {
                             ]))
                         }
                     } else {
+                        b1Calls += chunk.count
                         // Small tail (1..3 crops): dispatch N=1 directly
                         let featBatchIn = MLArrayBatchProvider(array: chunk.map { $0.featProvider })
                         let featBatchOut = try featModel.predictions(fromBatch: featBatchIn)
@@ -524,15 +544,20 @@ final class Stage4CoreMLInference {
                     }
                 }
             }
+            featMs = (CFAbsoluteTimeGetCurrent() - tFeatStart) * 1000.0
 
+            let tHeadStart = CFAbsoluteTimeGetCurrent()
             let headBatchIn = MLArrayBatchProvider(array: headProviders)
             let headBatchOut = try headModel.predictions(fromBatch: headBatchIn)
+            headMs = (CFAbsoluteTimeGetCurrent() - tHeadStart) * 1000.0
+
+            let tCopyStart = CFAbsoluteTimeGetCurrent()
             for (k, sw) in orderedWork.enumerated() {
                 let headOut = headBatchOut.features(at: k)
                 guard let logitsArr = headOut.featureValue(for: "logits")?.multiArrayValue else {
                     throw Stage4PluginError.inferenceFailure("Missing 'logits' in batch output \(k).")
                 }
-                let numClasses = logitsArr.shape.count >= 3 ? logitsArr.shape[2].intValue : 2327
+                let numClasses = logitsArr.shape.count >= 3 ? logitsArr.shape[2].intValue : 2331
                 let logitsData = multiArrayToContiguousFloat32Data(logitsArr, count: sw.validT * numClasses)
                 results[sw.idx] = [
                     "multi_window": false,
@@ -545,6 +570,17 @@ final class Stage4CoreMLInference {
                     "crop_preview_png": FlutterStandardTypedData(bytes: sw.previewPNG),
                 ]
             }
+            copyMs = (CFAbsoluteTimeGetCurrent() - tCopyStart) * 1000.0
+        }
+        if !results.isEmpty {
+            results[0]["batch_timing_ms"] = [
+                "rect_ms": rectMs,
+                "feat_ms": featMs,
+                "head_ms": headMs,
+                "copy_ms": copyMs,
+                "b8_calls": b8Calls,
+                "b1_calls": b1Calls,
+            ]
         }
         return results
     }
@@ -575,43 +611,56 @@ final class Stage4CoreMLInference {
             }
         }
 
-        let validCount = Double(h * validW)
-        var sumC = [Double](repeating: 0.0, count: 3)
-        for y in 0..<h {
-            for x in 0..<validW {
-                let base = (y * validW + x) * 4
-                sumC[0] += Double(rgba[base]) / 255.0
-                sumC[1] += Double(rgba[base + 1]) / 255.0
-                sumC[2] += Double(rgba[base + 2]) / 255.0
+        // Single-pass Float mean/std computation over [0..<64, 0..<validW]
+        let validCount = Float(h * validW)
+        let inv255: Float = 1.0 / 255.0
+        var sumR: Float = 0, sumG: Float = 0, sumB: Float = 0
+        var sqR: Float = 0, sqG: Float = 0, sqB: Float = 0
+        rgba.withUnsafeBufferPointer { rPtr in
+            let nPix = h * validW
+            for p in 0..<nPix {
+                let base = p * 4
+                let r = Float(rPtr[base]) * inv255
+                let g = Float(rPtr[base + 1]) * inv255
+                let b = Float(rPtr[base + 2]) * inv255
+                sumR += r; sumG += g; sumB += b
+                sqR += r * r; sqG += g * g; sqB += b * b
             }
         }
-        let meanC = sumC.map { $0 / validCount }
-        var varC = [Double](repeating: 0.0, count: 3)
-        for y in 0..<h {
-            for x in 0..<validW {
-                let base = (y * validW + x) * 4
-                let dr = Double(rgba[base]) / 255.0 - meanC[0]
-                let dg = Double(rgba[base + 1]) / 255.0 - meanC[1]
-                let db = Double(rgba[base + 2]) / 255.0 - meanC[2]
-                varC[0] += dr * dr
-                varC[1] += dg * dg
-                varC[2] += db * db
-            }
-        }
-        let mF = meanC.map { Float($0) }
-        let sF = varC.map { max(Float(sqrt($0 / validCount)), Self.perCropStdFloor) }
+        let mR = sumR / validCount
+        let mG = sumG / validCount
+        let mB = sumB / validCount
+        let invSR = 1.0 / max(sqrt(max(0.0, sqR / validCount - mR * mR)), Self.perCropStdFloor)
+        let invSG = 1.0 / max(sqrt(max(0.0, sqG / validCount - mG * mG)), Self.perCropStdFloor)
+        let invSB = 1.0 / max(sqrt(max(0.0, sqB / validCount - mB * mB)), Self.perCropStdFloor)
 
         let imgArr = try MLMultiArray(shape: [1, 3, 64, NSNumber(value: bucketW)], dataType: .float32)
         let dst = imgArr.dataPointer.bindMemory(to: Float.self, capacity: 3 * h * bucketW)
         let plane = h * bucketW
-        for y in 0..<h {
-            for x in 0..<bucketW {
-                let srcX = min(x, validW - 1)
-                let base = (y * validW + srcX) * 4
-                let idx = y * bucketW + x
-                dst[idx] = (Float(rgba[base]) / 255.0 - mF[0]) / sF[0]
-                dst[plane + idx] = (Float(rgba[base + 1]) / 255.0 - mF[1]) / sF[1]
-                dst[2 * plane + idx] = (Float(rgba[base + 2]) / 255.0 - mF[2]) / sF[2]
+        let plane2 = 2 * plane
+        rgba.withUnsafeBufferPointer { rPtr in
+            for y in 0..<h {
+                let dstRow = y * bucketW
+                let srcRow = y * validW
+                for x in 0..<validW {
+                    let base = (srcRow + x) * 4
+                    let idx = dstRow + x
+                    dst[idx] = (Float(rPtr[base]) * inv255 - mR) * invSR
+                    dst[plane + idx] = (Float(rPtr[base + 1]) * inv255 - mG) * invSG
+                    dst[plane2 + idx] = (Float(rPtr[base + 2]) * inv255 - mB) * invSB
+                }
+                if validW < bucketW {
+                    let lastIdx = dstRow + validW - 1
+                    let rLast = dst[lastIdx]
+                    let gLast = dst[plane + lastIdx]
+                    let bLast = dst[plane2 + lastIdx]
+                    for x in validW..<bucketW {
+                        let idx = dstRow + x
+                        dst[idx] = rLast
+                        dst[plane + idx] = gLast
+                        dst[plane2 + idx] = bLast
+                    }
+                }
             }
         }
         let oriArr = try MLMultiArray(shape: [1], dataType: .float32)
@@ -1054,20 +1103,118 @@ final class Stage4CoreMLInference {
         let shape = arr.shape.map { $0.intValue }
         let strides = arr.strides.map { $0.intValue }
         precondition(count == shape.reduce(1, *), "Unexpected Core ML logical element count")
-        var out = [Float](repeating: 0, count: count)
-        for linear in 0..<count {
-            var remaining = linear
-            var coordinates = [Int](repeating: 0, count: shape.count)
-            var offset = 0
-            for axis in stride(from: shape.count - 1, through: 0, by: -1) {
-                coordinates[axis] = remaining % shape[axis]
-                remaining /= shape[axis]
-                offset += coordinates[axis] * strides[axis]
+        if count == 0 { return Data() }
+
+        // Check if layout is strictly row-major contiguous
+        var expectedStride = 1
+        var isContiguous = true
+        for axis in stride(from: shape.count - 1, through: 0, by: -1) {
+            if shape[axis] > 1 && strides[axis] != expectedStride {
+                isContiguous = false
+                break
             }
-            if arr.dataType == .float32 {
-                out[linear] = arr.dataPointer.assumingMemoryBound(to: Float.self)[offset]
-            } else {
-                out[linear] = arr[coordinates.map { NSNumber(value: $0) }].floatValue
+            expectedStride *= shape[axis]
+        }
+
+        let byteCount = count * MemoryLayout<Float>.stride
+        if arr.dataType == .float32 {
+            if isContiguous {
+                return Data(bytes: arr.dataPointer, count: byteCount)
+            }
+            // Fast row-memcpy path for 3D [T, B, C] (most common Core ML padded-stride layout)
+            var out = Data(count: byteCount)
+            out.withUnsafeMutableBytes { outRaw in
+                let dst = outRaw.bindMemory(to: Float.self).baseAddress!
+                let src = arr.dataPointer.assumingMemoryBound(to: Float.self)
+                if shape.count == 3 {
+                    let d0 = shape[0], d1 = shape[1], d2 = shape[2]
+                    let s0 = strides[0], s1 = strides[1], s2 = strides[2]
+                    if s2 == 1 {
+                        let rowBytes = d2 * MemoryLayout<Float>.stride
+                        var dstOff = 0
+                        for i0 in 0..<d0 {
+                            let b0 = i0 * s0
+                            for i1 in 0..<d1 {
+                                memcpy(dst.advanced(by: dstOff), src.advanced(by: b0 + i1 * s1), rowBytes)
+                                dstOff += d2
+                            }
+                        }
+                    } else {
+                        var dstOff = 0
+                        for i0 in 0..<d0 {
+                            let b0 = i0 * s0
+                            for i1 in 0..<d1 {
+                                let b1 = b0 + i1 * s1
+                                for i2 in 0..<d2 {
+                                    dst[dstOff] = src[b1 + i2 * s2]
+                                    dstOff += 1
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    var coords = [Int](repeating: 0, count: shape.count)
+                    for linear in 0..<count {
+                        var offset = 0
+                        for a in 0..<shape.count { offset += coords[a] * strides[a] }
+                        dst[linear] = src[offset]
+                        for a in stride(from: shape.count - 1, through: 0, by: -1) {
+                            coords[a] += 1
+                            if coords[a] < shape[a] { break }
+                            coords[a] = 0
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        if arr.dataType == .float16 {
+            var out = Data(count: byteCount)
+            out.withUnsafeMutableBytes { outRaw in
+                let dst = outRaw.bindMemory(to: Float.self).baseAddress!
+                let src = arr.dataPointer.assumingMemoryBound(to: UInt16.self)
+                if isContiguous {
+                    for i in 0..<count { dst[i] = Float(Float16(bitPattern: src[i])) }
+                } else if shape.count == 3 {
+                    let d0 = shape[0], d1 = shape[1], d2 = shape[2]
+                    let s0 = strides[0], s1 = strides[1], s2 = strides[2]
+                    var dstOff = 0
+                    for i0 in 0..<d0 {
+                        let b0 = i0 * s0
+                        for i1 in 0..<d1 {
+                            let b1 = b0 + i1 * s1
+                            for i2 in 0..<d2 {
+                                dst[dstOff] = Float(Float16(bitPattern: src[b1 + i2 * s2]))
+                                dstOff += 1
+                            }
+                        }
+                    }
+                } else {
+                    var coords = [Int](repeating: 0, count: shape.count)
+                    for linear in 0..<count {
+                        var offset = 0
+                        for a in 0..<shape.count { offset += coords[a] * strides[a] }
+                        dst[linear] = Float(Float16(bitPattern: src[offset]))
+                        for a in stride(from: shape.count - 1, through: 0, by: -1) {
+                            coords[a] += 1
+                            if coords[a] < shape[a] { break }
+                            coords[a] = 0
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        var out = [Float](repeating: 0, count: count)
+        var coords = [Int](repeating: 0, count: shape.count)
+        for linear in 0..<count {
+            out[linear] = arr[coords.map { NSNumber(value: $0) }].floatValue
+            for a in stride(from: shape.count - 1, through: 0, by: -1) {
+                coords[a] += 1
+                if coords[a] < shape[a] { break }
+                coords[a] = 0
             }
         }
         return out.withUnsafeBufferPointer { Data(buffer: $0) }

@@ -1255,7 +1255,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     'Hardware: ${run.deviceName} (${run.precision.toUpperCase()}) • ${run.backendId}',
                     style: const TextStyle(fontSize: 12)),
                 Text(
-                    'Server Monotonic (ms): reqTotal=${srvReqMs ?? "-"} | pipelineWall=${srvPipeMs ?? "-"} | ingest=${t.requestIngestMs} (read=${t.requestReadMs}, dec=${t.decodeNormalizeMs}, persist=${t.persistMs}) | queue=${t.queueWaitMs} | cold=${t.coldLoadMs} | detect=${t.detectMs} | post=${t.postprocessMs} | rec=${t.recognizeMs} | lm=${t.decodeMs} | lookup=${t.lookupMs} | first=${t.firstResultMs ?? "-"} | sumCrop=${t.summedCropWorkMs}',
+                    'Server Monotonic (ms): reqTotal=${srvReqMs ?? "-"} | pipelineWall=${srvPipeMs ?? "-"} | ingest=${t.requestIngestMs} (read=${t.requestReadMs}, dec=${t.decodeNormalizeMs}, persist=${t.persistMs}) | queue=${t.queueWaitMs} | cold=${t.coldLoadMs} | detect=${t.detectMs} | post=${t.postprocessMs} | rec=${t.recognizeMs}${t.recognizeBreakdown != null ? ' [${t.recognizeBreakdown}]' : ''} | lm=${t.decodeMs} | lookup=${t.lookupMs} | first=${t.firstResultMs ?? "-"} | sumCrop=${t.summedCropWorkMs}',
                     style: const TextStyle(fontSize: 12)),
                 Text(
                     'Detections: raw=${c.rawDetections} → post=${c.postprocessedLines} | runId=${run.runId} | configId=${run.configId}',

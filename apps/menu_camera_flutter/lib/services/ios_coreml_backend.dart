@@ -987,6 +987,7 @@ class IosCoreMLBackend implements MenuBackend {
       var detectMs = 0.0;
       var postMs = 0.0;
       var recMs = 0.0;
+      String? recBreakdown;
       var decMs = 0.0;
       var lookMs = 0.0;
       double? firstResultMs;
@@ -1119,6 +1120,18 @@ class IosCoreMLBackend implements MenuBackend {
                           ),
                       ]);
           recMs += rSw.elapsedMicroseconds / 1000.0;
+          if (batchOut.isNotEmpty) {
+            final bt = batchOut.first['batch_timing_ms'];
+            if (bt is Map) {
+              final rMs = ((bt['rect_ms'] as num?) ?? 0).round();
+              final fMs = ((bt['feat_ms'] as num?) ?? 0).round();
+              final hMs = ((bt['head_ms'] as num?) ?? 0).round();
+              final cMs = ((bt['copy_ms'] as num?) ?? 0).round();
+              final b8 = ((bt['b8_calls'] as num?) ?? 0).toInt();
+              final b1 = ((bt['b1_calls'] as num?) ?? 0).toInt();
+              recBreakdown = 'rect=$rMs,feat=$fMs,head=$hMs,copy=$cMs,b8=$b8/b1=$b1';
+            }
+          }
 
           final unpackSw = Stopwatch()..start();
           for (var i = 0; i < dets.length; i++) {
@@ -1568,6 +1581,7 @@ class IosCoreMLBackend implements MenuBackend {
           detectMs: double.parse(detectMs.toStringAsFixed(2)),
           postprocessMs: double.parse(postMs.toStringAsFixed(2)),
           recognizeMs: double.parse(recMs.toStringAsFixed(2)),
+          recognizeBreakdown: recBreakdown,
           decodeMs: double.parse(decMs.toStringAsFixed(2)),
           lookupMs: double.parse(lookMs.toStringAsFixed(2)),
           firstResultMs: firstResultMs != null
