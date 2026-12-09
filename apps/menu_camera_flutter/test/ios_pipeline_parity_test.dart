@@ -266,14 +266,57 @@ void main() {
           '獺祭': TranslationRecord(canonicalJp: '獺祭', nameEn: 'Dassai', readingHiragana: 'だっさい', dbId: 5),
         },
       );
-      final pipe = LexiconV3Pipeline(index: idx, store: store);
-      final tr1 = await pipe.translateLine('枝 豆');
+      final pipe = LexiconV3Pipeline(idx, store);
+      final tr1 = await pipe.lookupAndFormat('枝 豆');
       expect(tr1.primaryEnglish, 'Edamame');
       expect(tr1.components.map((c) => c.text).toList(), ['枝豆']);
 
-      final tr2 = await pipe.translateLine('獺　祭 700円');
+      final tr2 = await pipe.lookupAndFormat('獺　祭 700円');
       expect(tr2.primaryEnglish, 'Dassai ¥700');
       expect(tr2.components.map((c) => c.text).toList(), ['獺祭', '700円']);
+    });
+
+    test('Reorders English dish phrases using semantic_role tags (PREP, TOPPING, MOD, COUNT)', () async {
+      final idx = LexiconV3Index.fromTerms([
+        '鶏もも', '炭火焼き', '真鯛', '刺身', 'ポン酢', '添え', 'チーズ', '入り', 'つくね',
+        '本日', '3点盛り', 'イタリアン', '風', 'サラダ', 'マグロ', 'アボカド', 'カルパッチョ',
+      ]);
+      final store = InMemoryTranslationStore(
+        terms: const {
+          '鶏もも': TranslationRecord(canonicalJp: '鶏もも', nameEn: 'Chicken Thigh', semanticRole: 'ingredient'),
+          '炭火焼き': TranslationRecord(canonicalJp: '炭火焼き', nameEn: 'Charcoal-Grilled', semanticRole: 'preparation'),
+          '真鯛': TranslationRecord(canonicalJp: '真鯛', nameEn: 'Sea Bream', semanticRole: 'ingredient'),
+          '刺身': TranslationRecord(canonicalJp: '刺身', nameEn: 'Sashimi', semanticRole: 'preparation'),
+          'ポン酢': TranslationRecord(canonicalJp: 'ポン酢', nameEn: 'Ponzu', semanticRole: 'sauce_flavor'),
+          '添え': TranslationRecord(canonicalJp: '添え', nameEn: 'Garnish', semanticRole: 'qualifier'),
+          'チーズ': TranslationRecord(canonicalJp: 'チーズ', nameEn: 'Cheese', semanticRole: 'ingredient'),
+          '入り': TranslationRecord(canonicalJp: '入り', nameEn: 'Included', semanticRole: 'qualifier'),
+          'つくね': TranslationRecord(canonicalJp: 'つくね', nameEn: 'Chicken Meatball', semanticRole: 'dish'),
+          '本日': TranslationRecord(canonicalJp: '本日', nameEn: "Today's", semanticRole: 'qualifier'),
+          '3点盛り': TranslationRecord(canonicalJp: '3点盛り', nameEn: '3-Piece Assortment', semanticRole: 'dish'),
+          'イタリアン': TranslationRecord(canonicalJp: 'イタリアン', nameEn: 'Italian', semanticRole: 'qualifier'),
+          '風': TranslationRecord(canonicalJp: '風', nameEn: 'Style', semanticRole: 'qualifier'),
+          'サラダ': TranslationRecord(canonicalJp: 'サラダ', nameEn: 'Salad', semanticRole: 'dish'),
+          'マグロ': TranslationRecord(canonicalJp: 'マグロ', nameEn: 'Tuna', semanticRole: 'ingredient'),
+          'アボカド': TranslationRecord(canonicalJp: 'アボカド', nameEn: 'Avocado', semanticRole: 'ingredient'),
+          'カルパッチョ': TranslationRecord(canonicalJp: 'カルパッチョ', nameEn: 'Carpaccio', semanticRole: 'preparation'),
+        },
+      );
+      final pipe = LexiconV3Pipeline(idx, store);
+
+      // [HEAD] + の + [PREP] -> [PREP] [HEAD]
+      expect((await pipe.lookupAndFormat('鶏ももの炭火焼き')).primaryEnglish, 'Charcoal-Grilled Chicken Thigh');
+      // Post-head noun prep (Sashimi / Carpaccio) stays AFTER fish + sauce -> `with Ponzu`
+      expect((await pipe.lookupAndFormat('真鯛の刺身ポン酢添え')).primaryEnglish, 'Sea Bream Sashimi with Ponzu');
+      expect((await pipe.lookupAndFormat('真鯛のポン酢')).primaryEnglish, 'Sea Bream with Ponzu');
+      // [TOPPING] + 入り + [HEAD] -> [HEAD] with [TOPPING]
+      expect((await pipe.lookupAndFormat('チーズ入りつくね')).primaryEnglish, 'Chicken Meatball with Cheese');
+      // [MOD] + [HEAD] + [COUNT] -> [MOD] [HEAD] ([COUNT])
+      expect((await pipe.lookupAndFormat('本日の刺身3点盛り')).primaryEnglish, "Today's Sashimi (3-Piece Assortment)");
+      // X + 風 -> X-Style
+      expect((await pipe.lookupAndFormat('イタリアン風サラダ')).primaryEnglish, 'Italian-Style Salad');
+      // A + と + B + の + [HEAD] -> A & B [HEAD]
+      expect((await pipe.lookupAndFormat('マグロとアボカドのカルパッチョ')).primaryEnglish, 'Tuna & Avocado Carpaccio');
     });
   });
 
