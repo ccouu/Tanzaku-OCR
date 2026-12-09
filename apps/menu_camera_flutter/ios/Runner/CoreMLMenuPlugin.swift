@@ -739,6 +739,21 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 DispatchQueue.main.async { result(rows) }
             }
 
+        case "lookupFishProfiles":
+            guard let args = call.arguments as? [String: Any],
+                  let names = args["names"] as? [String] else {
+                result(Stage4PluginError.invalidArguments("Expected 'names' list for lookupFishProfiles.").flutterError)
+                return
+            }
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                if let url = self.inference.bundledResourceURL("culinary_menu.db") {
+                    try? self.sqliteStore.openIfNeeded(url: url)
+                }
+                let rows = self.sqliteStore.lookupFishProfiles(names)
+                DispatchQueue.main.async { result(rows) }
+            }
+
         case "loadAmbiguousSenses":
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }

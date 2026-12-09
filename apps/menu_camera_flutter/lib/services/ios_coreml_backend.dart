@@ -87,6 +87,7 @@ abstract class MultiLangV6CapableIosCoreMLBridge {
     Set<String> names, {
     required String lang,
   });
+  Future<Map<String, FishCardInfo>> lookupFishProfiles(Set<String> names);
   Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses();
 }
 
@@ -397,6 +398,23 @@ class MethodChannelIosCoreMLBridge
   }
 
   @override
+  Future<Map<String, FishCardInfo>> lookupFishProfiles(Set<String> names) async {
+    if (names.isEmpty) return const {};
+    final res = await _channel.invokeMapMethod<String, dynamic>(
+      'lookupFishProfiles',
+      {'names': names.toList()},
+    );
+    if (res == null) return const {};
+    final out = <String, FishCardInfo>{};
+    for (final e in res.entries) {
+      final m = e.value as Map?;
+      if (m == null) continue;
+      out[e.key] = FishCardInfo.fromJson(Map<String, dynamic>.from(m));
+    }
+    return out;
+  }
+
+  @override
   Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses() async {
     final res = await _channel.invokeMapMethod<String, dynamic>(
       'loadAmbiguousSenses',
@@ -489,6 +507,15 @@ class _BridgeTranslationStore implements ReadOnlyTranslationStoreV6 {
           .lookupSakeBrands(names, lang: lang);
     }
     return Future<Map<String, SakeCardInfo>>.value(const {});
+  }
+
+  @override
+  Future<Map<String, FishCardInfo>> lookupFishProfiles(Set<String> names) {
+    if (_bridge is MultiLangV6CapableIosCoreMLBridge) {
+      return (_bridge as MultiLangV6CapableIosCoreMLBridge)
+          .lookupFishProfiles(names);
+    }
+    return Future<Map<String, FishCardInfo>>.value(const {});
   }
 
   @override
@@ -1523,6 +1550,7 @@ class IosCoreMLBackend implements MenuBackend {
                 badges: mergedBadges,
                 description: prevTr?.description,
                 sakeCard: prevTr?.sakeCard,
+                fishCard: prevTr?.fishCard,
               ),
               error: c.error,
               layoutRole: c.layoutRole,

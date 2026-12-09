@@ -114,6 +114,8 @@ abstract class ReadOnlyTranslationStoreV6 implements ReadOnlyTranslationStore {
     Set<String> names, {
     required String lang,
   });
+  Future<Map<String, FishCardInfo>> lookupFishProfiles(Set<String> names) =>
+      Future<Map<String, FishCardInfo>>.value(const {});
   Future<Map<String, List<AmbiguousSenseRule>>> loadAmbiguousSenses();
 }
 
@@ -633,6 +635,7 @@ class LexiconV3Pipeline {
       <String, Map<String, TranslationRecord?>>{};
   final Map<String, Map<String, SakeCardInfo?>> _sakeCacheByLang =
       <String, Map<String, SakeCardInfo?>>{};
+  final Map<String, FishCardInfo?> _fishCache = <String, FishCardInfo?>{};
   Map<String, List<AmbiguousSenseRule>>? _ambiguousSenses;
   static const int _kMaxTermCache = 10000;
 
@@ -734,6 +737,28 @@ class LexiconV3Pipeline {
     for (final name in candidateNames) {
       final card = cache[name];
       if (card != null) return card;
+    }
+    return null;
+  }
+
+  Future<FishCardInfo?> _lookupFishCard(Set<String> candidateNames) async {
+    if (candidateNames.isEmpty || store is! ReadOnlyTranslationStoreV6) {
+      return null;
+    }
+    final missing = <String>{};
+    for (final name in candidateNames) {
+      if (!_fishCache.containsKey(name)) missing.add(name);
+    }
+    if (missing.isNotEmpty) {
+      final fetched = await (store as ReadOnlyTranslationStoreV6)
+          .lookupFishProfiles(missing);
+      for (final name in missing) {
+        _fishCache[name] = fetched[name];
+      }
+    }
+    for (final name in candidateNames) {
+      final hit = _fishCache[name];
+      if (hit != null) return hit;
     }
     return null;
   }
@@ -1266,6 +1291,13 @@ class LexiconV3Pipeline {
       sakeCandidates,
       targetLanguage: targetLanguage,
     );
+    final fishCandidates = <String>{
+      for (final c in components)
+        if (c.kind == 'exact' &&
+            (c.semanticRole == 'ingredient' || c.semanticRole == 'dish'))
+          c.text,
+    };
+    final fishCard = await _lookupFishCard(fishCandidates);
 
     // 3-Stage Fuzzy Cascade (never overwrites decodedOcr; suggestion-only):
     // Skip fuzzy completely on Tier-0 high-confidence OCR (minProb >= 0.92 & minMargin >= 4.0).
@@ -1470,6 +1502,7 @@ class LexiconV3Pipeline {
       badges: badges.toList(growable: false),
       description: firstDescription,
       sakeCard: sakeCard,
+      fishCard: fishCard,
     );
   }
 
@@ -1542,7 +1575,7 @@ class LexiconV3Pipeline {
         if (c.text == '・' || c.text == '、') {
           flushClause();
           out.add('·');
-        } else if (c.text == 'と' || c.text == 'の') {
+        } else if (c.text == 'と' || c.text == 'の' || c.text == 'を') {
           clause.add(c);
         }
       } else if (c.kind == 'number_or_price') {
@@ -1608,45 +1641,47 @@ class LexiconV3Pipeline {
       }
     }
 
-    // Pass 1: Keep `の` as structural marker (`isNo`), collapse `X + 風`, `X + 添え/掛け`, `[TOPPING] + 入り`
-    final items = <({String jp, String en, String role, bool isAmp, bool isNo})>[];
+    // Pass 1: Keep `の` (`isNo`) and `を` (`isWo`) as structural markers, collapse `X + 風`, `X + 添え/掛け`, `[TOPPING] + 入り`
+    final items = <({String jp, String en, String role, bool isAmp, bool isNo, bool isWo})>[];
     final trailingWith = <String>[];
     var i = 0;
     while (i < toks.length) {
       final t = toks[i];
       if (t.isPart) {
-        if (t.jp == 'と' && items.isNotEmpty && !items.last.isNo && i + 1 < toks.length && !toks[i + 1].isPart) {
-          items.add((jp: 'と', en: '&', role: 'conj', isAmp: true, isNo: false));
-        } else if (t.jp == 'の' && items.isNotEmpty && !items.last.isNo && i + 1 < toks.length && !toks[i + 1].isPart) {
-          items.add((jp: 'の', en: '', role: 'no', isAmp: false, isNo: true));
+        if (t.jp == 'と' && items.isNotEmpty && !items.last.isNo && !items.last.isWo && i + 1 < toks.length && !toks[i + 1].isPart) {
+          items.add((jp: 'と', en: '&', role: 'conj', isAmp: true, isNo: false, isWo: false));
+        } else if (t.jp == 'の' && items.isNotEmpty && !items.last.isNo && !items.last.isWo && i + 1 < toks.length && !toks[i + 1].isPart) {
+          items.add((jp: 'の', en: '', role: 'no', isAmp: false, isNo: true, isWo: false));
+        } else if (t.jp == 'を' && items.isNotEmpty && !items.last.isWo && i + 1 < toks.length && !toks[i + 1].isPart) {
+          items.add((jp: 'を', en: '', role: 'wo', isAmp: false, isNo: false, isWo: true));
         }
         i++;
         continue;
       }
-      if (t.jp == '風' && items.isNotEmpty && !items.last.isNo && !items.last.isAmp) {
+      if (t.jp == '風' && items.isNotEmpty && !items.last.isNo && !items.last.isWo && !items.last.isAmp) {
         final prev = items.removeLast();
         final base = prev.en.endsWith('-Style') || prev.en.toLowerCase().endsWith(' style')
             ? prev.en
             : '${prev.en}-Style';
-        items.add((jp: '${prev.jp}風', en: base, role: 'qualifier', isAmp: false, isNo: false));
+        items.add((jp: '${prev.jp}風', en: base, role: 'qualifier', isAmp: false, isNo: false, isWo: false));
         i++;
         continue;
       }
-      if (_kWithSuffixJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo) {
+      if (_kWithSuffixJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo && !items.last.isWo) {
         final prev = items.removeLast();
         final cleaned = prev.en.toLowerCase().startsWith('with ') ? prev.en : 'with ${prev.en}';
         trailingWith.add(cleaned);
         i++;
         continue;
       }
-      if (_kContainingJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo) {
+      if (_kContainingJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo && !items.last.isWo) {
         final prev = items.removeLast();
         final cleaned = prev.en.toLowerCase().startsWith('with ') ? prev.en : 'with ${prev.en}';
         trailingWith.add(cleaned);
         i++;
         continue;
       }
-      items.add((jp: t.jp, en: t.en, role: t.role, isAmp: false, isNo: false));
+      items.add((jp: t.jp, en: t.en, role: t.role, isAmp: false, isNo: false, isWo: false));
       i++;
     }
 
@@ -1684,10 +1719,11 @@ class LexiconV3Pipeline {
     }
 
     // Pass 4a: `[LEFT_BEFORE_NO] + の + [RIGHT_ING] + [PREP]` -> `[PREP] [LEFT_BEFORE_NO] in/with [RIGHT_ING]`
-    // e.g. `マッシュポテトのスモークチーズ焼き` -> `grilled Mashed potatoes with smoked cheese`
-    //      `浅利豆腐の紹興酒蒸し` -> `Steamed short-neck clam tofu in Shaoxing wine`
+    // (only when no `を` verb-clause marker is present)
+    final hasWo = items.any((e) => e.isWo);
     final lastNoIdx = items.lastIndexWhere((e) => e.isNo);
-    if (lastNoIdx >= 1 &&
+    if (!hasWo &&
+        lastNoIdx >= 1 &&
         items.length == lastNoIdx + 3 &&
         items.last.role == 'preparation' &&
         _isPreModPrep(items.last.en) &&
@@ -1696,7 +1732,6 @@ class LexiconV3Pipeline {
       final prep = items.removeLast();
       final rightIng = items.removeLast();
       items.removeAt(lastNoIdx); // remove `の`
-      // Insert prep before the head tokens on the left (preserving leading qualifiers like `本日の`)
       var insertAt = 0;
       while (insertAt < items.length &&
           (items[insertAt].role == 'qualifier' || items[insertAt].role == 'proper_origin')) {
@@ -1707,14 +1742,16 @@ class LexiconV3Pipeline {
       trailingWith.insert(0, '$prepWord ${rightIng.en}');
     } else {
       // Pass 4b: `[HEAD/INGREDIENT...] + (の) + [PREP]` -> `[PREP] [HEAD/INGREDIENT...]`
-      // Walks back across consecutive head/ingredient tokens (and `A & B`) so `鶏野菜蒸し` -> `Steamed chicken vegetables`
+      // Never crosses `を` (`isWo`): `[OBJECTS] + を + [PREP]` stays `[OBJECTS], [PREP]`!
       for (var k = 1; k < items.length; k++) {
         final cur = items[k];
         if (cur.role != 'preparation' || !_isPreModPrep(cur.en)) continue;
+        if (items[k - 1].isWo) continue;
         final prevIdx = items[k - 1].isNo ? k - 2 : k - 1;
         if (prevIdx < 0 || !_isHeadLikeRole(items[prevIdx].role)) continue;
         var insertAt = prevIdx;
         while (insertAt > 0) {
+          if (items[insertAt - 1].isWo) break;
           if (items[insertAt - 1].isAmp && insertAt >= 2 && _isHeadLikeRole(items[insertAt - 2].role)) {
             insertAt -= 2;
           } else if (_isHeadLikeRole(items[insertAt - 1].role)) {
@@ -1728,12 +1765,21 @@ class LexiconV3Pipeline {
       }
     }
 
-    final result = <String>[
-      for (final it in items)
-        if (!it.isNo) it.en,
-      ...trailingWith,
-      ...trailingCount,
-    ];
+    final result = <String>[];
+    for (var idx = 0; idx < items.length; idx++) {
+      final it = items[idx];
+      if (it.isNo) continue;
+      if (it.isWo) {
+        // Render `を` before a trailing preparation as `, ` (e.g. `..., foil-grilled`)
+        if (result.isNotEmpty && idx + 1 < items.length && items[idx + 1].role == 'preparation') {
+          result[result.length - 1] = '${result.last},';
+        }
+        continue;
+      }
+      result.add(it.en);
+    }
+    result.addAll(trailingWith);
+    result.addAll(trailingCount);
     return result;
   }
 }

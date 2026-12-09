@@ -302,6 +302,42 @@ class SakeCardInfo {
       );
 }
 
+class FishCardInfo {
+  const FishCardInfo({
+    required this.canonicalJp,
+    this.nameEn = '',
+    this.season = '',
+    this.tasteTexture = '',
+    this.originRegions = '',
+    this.bestServed = '',
+    this.enrichmentStatus = 'placeholder',
+  });
+
+  final String canonicalJp;
+  final String nameEn;
+  final String season;
+  final String tasteTexture;
+  final String originRegions;
+  final String bestServed;
+  final String enrichmentStatus;
+
+  bool get hasDetails =>
+      season.isNotEmpty ||
+      tasteTexture.isNotEmpty ||
+      originRegions.isNotEmpty ||
+      bestServed.isNotEmpty;
+
+  factory FishCardInfo.fromJson(Map<String, dynamic> j) => FishCardInfo(
+        canonicalJp: j['canonical_jp'] as String? ?? '',
+        nameEn: j['name_en'] as String? ?? '',
+        season: j['season'] as String? ?? '',
+        tasteTexture: j['taste_texture'] as String? ?? '',
+        originRegions: j['origin_regions'] as String? ?? '',
+        bestServed: j['best_served'] as String? ?? '',
+        enrichmentStatus: j['enrichment_status'] as String? ?? 'placeholder',
+      );
+}
+
 class TranslationComponent {
   const TranslationComponent({
     required this.text,
@@ -381,6 +417,7 @@ class CropTranslation {
     this.badges = const [],
     this.description,
     this.sakeCard,
+    this.fishCard,
   });
 
   final String primaryEnglish;
@@ -394,6 +431,7 @@ class CropTranslation {
   final List<String> badges;
   final String? description;
   final SakeCardInfo? sakeCard;
+  final FishCardInfo? fishCard;
 
   factory CropTranslation.fromJson(Map<String, dynamic> j) => CropTranslation(
         primaryEnglish: j['primary_english'] as String? ?? '',
@@ -418,6 +456,9 @@ class CropTranslation {
         description: j['description'] as String?,
         sakeCard: j['sake_card'] is Map<String, dynamic>
             ? SakeCardInfo.fromJson(j['sake_card'] as Map<String, dynamic>)
+            : null,
+        fishCard: j['fish_card'] is Map<String, dynamic>
+            ? FishCardInfo.fromJson(j['fish_card'] as Map<String, dynamic>)
             : null,
       );
 }

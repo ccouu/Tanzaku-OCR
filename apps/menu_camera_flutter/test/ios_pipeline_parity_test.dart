@@ -365,6 +365,29 @@ void main() {
       expect((await pipe.lookupAndFormat('鶏野菜蒸しセット')).primaryEnglish, 'Steamed chicken vegetables set');
       expect((await pipe.lookupAndFormat('トントロ×ガーリックチーズ')).primaryEnglish, 'fatty pork with Garlic cheese');
     });
+
+    test('Handles を-clause boundary (漁師焼き 鮮魚の肝と中落ちをホイル焼きに) without jumping prep across を', () async {
+      final idx = LexiconV3Index.fromTerms([
+        '漁師焼き', '鮮魚', '肝', '中落ち', 'ホイル焼き', 'オジサン',
+      ]);
+      final store = InMemoryTranslationStore(
+        terms: const {
+          '漁師焼き': TranslationRecord(canonicalJp: '漁師焼き', nameEn: 'Fisherman-style grilled', semanticRole: 'preparation'),
+          '鮮魚': TranslationRecord(canonicalJp: '鮮魚', nameEn: 'Fresh fish', semanticRole: 'ingredient'),
+          '肝': TranslationRecord(canonicalJp: '肝', nameEn: 'liver', semanticRole: 'ingredient'),
+          '中落ち': TranslationRecord(canonicalJp: '中落ち', nameEn: 'meat off the bone (nakaochi)', semanticRole: 'ingredient'),
+          'ホイル焼き': TranslationRecord(canonicalJp: 'ホイル焼き', nameEn: 'foil-grilled', semanticRole: 'preparation'),
+          'オジサン': TranslationRecord(canonicalJp: 'オジサン', nameEn: 'Goatfish (Ojisan)', semanticRole: 'ingredient'),
+        },
+      );
+      final pipe = LexiconV3Pipeline(idx, store);
+
+      expect(
+        (await pipe.lookupAndFormat('漁師焼き 鮮魚の肝と中落ちをホイル焼きに')).primaryEnglish,
+        'Fisherman-style grilled Fresh fish liver & meat off the bone (nakaochi), foil-grilled',
+      );
+      expect((await pipe.lookupAndFormat('オジサン')).primaryEnglish, 'Goatfish (Ojisan)');
+    });
   });
 
   group('V5 OBB 1024 rotated NMS + IosCoreMLBackend E2E whole-page flow', () {

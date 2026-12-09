@@ -340,6 +340,46 @@ final class Stage4SQLiteStore {
         return out
     }
 
+    func lookupFishProfiles(_ names: [String]) -> [String: [String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let db = db, !names.isEmpty else { return [:] }
+
+        let sql = """
+            SELECT canonical_jp, COALESCE(name_en, ''), COALESCE(season, ''),
+                   COALESCE(taste_texture, ''), COALESCE(origin_regions, ''),
+                   COALESCE(best_served, ''), COALESCE(enrichment_status, 'placeholder')
+            FROM fish_profiles
+            WHERE canonical_jp = ?1
+            LIMIT 1
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let s = stmt else {
+            return [:]
+        }
+        defer { sqlite3_finalize(s) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var out: [String: [String: Any]] = [:]
+        for name in names {
+            sqlite3_reset(s)
+            sqlite3_clear_bindings(s)
+            sqlite3_bind_text(s, 1, (name as NSString).utf8String, -1, transient)
+            if sqlite3_step(s) == SQLITE_ROW {
+                out[name] = [
+                    "canonical_jp": sqlite3_column_text(s, 0).map { String(cString: $0) } ?? name,
+                    "name_en": sqlite3_column_text(s, 1).map { String(cString: $0) } ?? "",
+                    "season": sqlite3_column_text(s, 2).map { String(cString: $0) } ?? "",
+                    "taste_texture": sqlite3_column_text(s, 3).map { String(cString: $0) } ?? "",
+                    "origin_regions": sqlite3_column_text(s, 4).map { String(cString: $0) } ?? "",
+                    "best_served": sqlite3_column_text(s, 5).map { String(cString: $0) } ?? "",
+                    "enrichment_status": sqlite3_column_text(s, 6).map { String(cString: $0) } ?? "placeholder",
+                ]
+            }
+        }
+        return out
+    }
+
     func loadAmbiguousSenses() -> [String: [String: Any]] {
         lock.lock()
         defer { lock.unlock() }

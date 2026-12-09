@@ -262,6 +262,10 @@ class CropDetailPopup extends StatelessWidget {
                 const SizedBox(height: 12),
                 _SakeTastingCard(card: tr.sakeCard!),
               ],
+              if (tr != null && tr.fishCard != null && tr.fishCard!.hasDetails) ...[
+                const SizedBox(height: 12),
+                _FishTastingCard(card: tr.fishCard!),
+              ],
               if (tr != null && tr.components.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 const Text('Components & Grammar Breakdown',
@@ -477,6 +481,84 @@ class _SakeTastingCard extends StatelessWidget {
             'さけのわデータ (https://sakenowa.com) のデータを加工して利用しています',
             style: TextStyle(fontSize: 10, color: Colors.black45),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FishTastingCard extends StatelessWidget {
+  const _FishTastingCard({required this.card});
+
+  final FishCardInfo card;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = <(String, String)>[
+      if (card.season.isNotEmpty) ('Season', card.season),
+      if (card.tasteTexture.isNotEmpty) ('Taste', card.tasteTexture),
+      if (card.originRegions.isNotEmpty) ('Origin', card.originRegions),
+      if (card.bestServed.isNotEmpty) ('Best', card.bestServed),
+    ];
+    return Container(
+      key: const Key('popup_fish_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF2F9F9),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.teal.shade100),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Fish Profile',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F4C5C),
+                ),
+              ),
+              const Spacer(),
+              Text(
+                card.nameEn.isNotEmpty ? '${card.canonicalJp} · ${card.nameEn}' : card.canonicalJp,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.black87,
+                ),
+              ),
+            ],
+          ),
+          if (rows.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            for (final r in rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 54,
+                      child: Text(
+                        r.$1,
+                        style: const TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.w600, color: Colors.black54),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        r.$2,
+                        style: const TextStyle(fontSize: 12, color: Colors.black87),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
         ],
       ),
     );
