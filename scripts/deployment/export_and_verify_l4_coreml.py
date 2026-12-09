@@ -207,20 +207,17 @@ def export_coreml(
     feat_path = out_fp32_dir / "RecognizerFeatureExtractor_fp32.mlpackage"
     head_path = out_fp32_dir / "RecognizerRecurrentHead_fp32.mlpackage"
 
-    # Support BOTH N=1 and true N=8 same-bucket mini-batching across all 5 buckets
+    # Support BOTH N=1 and true N=8 same-bucket mini-batching across all 5 buckets.
+    # Core ML allows at most one input with EnumeratedShapes, so `orientation` uses RangeDim(1..8).
     feat_shapes = ct.EnumeratedShapes(
         shapes=[(n, 3, 64, bw) for n in (1, 8) for bw in BUCKETS],
         default=(1, 3, 64, 128),
-    )
-    ori_shapes = ct.EnumeratedShapes(
-        shapes=[(1,), (8,)],
-        default=(1,),
     )
     ml_feat = ct.convert(
         traced_feat,
         inputs=[
             ct.TensorType(name="image", shape=feat_shapes, dtype=np.float32),
-            ct.TensorType(name="orientation", shape=ori_shapes, dtype=np.float32),
+            ct.TensorType(name="orientation", shape=(ct.RangeDim(lower_bound=1, upper_bound=8, default=1),), dtype=np.float32),
         ],
         outputs=[ct.TensorType(name="temporal_features", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
