@@ -232,9 +232,13 @@ jobs:
           ditto "$APP" "$OUT/Payload/Runner.app"
           ditto "$RUNNER_TEMP/Stage4Bundle" "$OUT/Payload/Runner.app/Stage4Bundle"
 
-          for req in PPOCRv6SmallDet960_fp32.mlmodelc RecognizerFeatureExtractor_fp32.mlmodelc RecognizerRecurrentHead_fp32.mlmodelc target_vocab_active.json char_lm_4g_hp1010_v2.json char_lm_4g_hp1010_v2.json.gz lexicon_index_v3_22112026.json lexicon_index_v3_22112026.json.gz culinary_menu.db menu-101.jpg; do
+          for req in PPOCRv6SmallDet960_fp32.mlmodelc target_vocab_active.json char_lm_4g_hp1010_v2.json char_lm_4g_hp1010_v2.json.gz lexicon_index_v3_22112026.json lexicon_index_v3_22112026.json.gz culinary_menu.db menu-101.jpg; do
             test -e "$OUT/Payload/Runner.app/Stage4Bundle/$req"
           done
+          if [ ! -e "$OUT/Payload/Runner.app/Stage4Bundle/RecognizerUnified_fp32.mlmodelc" ]; then
+            test -e "$OUT/Payload/Runner.app/Stage4Bundle/RecognizerFeatureExtractor_fp32.mlmodelc"
+            test -e "$OUT/Payload/Runner.app/Stage4Bundle/RecognizerRecurrentHead_fp32.mlmodelc"
+          fi
 
           IPA="$OUT/MenuCameraStage4-${IPA_TAG}-unsigned-for-Windows-signing.ipa"
           (cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent Payload "$IPA")

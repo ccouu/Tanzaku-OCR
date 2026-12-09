@@ -365,9 +365,19 @@ class LexiconV3Index {
 
     for (var t = 0; t < tLen; t++) {
       final row = logpTC[t];
-      pBlk[t] = row[0];
       final outI = nbIds[t];
       final outV = nbVals[t];
+      if (row is SparseLogpFrame) {
+        pBlk[t] = row.blankLogp;
+        final n = math.min(kFetch, row.topIds.length);
+        for (var i = 0; i < n; i++) {
+          outI[i] = row.topIds[i];
+          outV[i] = row.topVals[i];
+        }
+        nbCounts[t] = n;
+        continue;
+      }
+      pBlk[t] = row[0];
       var cnt = 0;
       for (var c = 1; c < row.length; c++) {
         final v = row[c];
