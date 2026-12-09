@@ -1,0 +1,41 @@
+{
+  "stage": "l5_v01_mnv4m_3stage",
+  "session": "l5-v01-a100",
+  "stage_dir": "../../outputs/recognition/training_runs/l5_v01_mnv4m_20261208",
+  "source_ckpt": "../../outputs/recognition/training_runs/l5_v01_mnv4m_20261208/init/l5_mnv4m_in12k_init.pt",
+  "remote_entrypoint": "-m src.recognition.pipeline",
+  "remote_args": [
+    "pipeline",
+    "--config",
+    "payload/l5_v01_colab_recipe.json",
+    "--base-dir",
+    "."
+  ],
+  "ckpt_subdirs": [
+    "stage1_clean_synth",
+    "stage2_aug_fonts",
+    "stage3_real40_replay60"
+  ],
+  "bundle_dirs": [
+    "payload",
+    "manifests",
+    "images/real"
+  ],
+  "expected_checkpoints": [
+    "stage1_clean_synth/epoch_08.pt",
+    "stage2_aug_fonts/epoch_06.pt",
+    "stage3_real40_replay60/epoch_01.pt",
+    "stage3_real40_replay60/epoch_02.pt",
+    "stage3_real40_replay60/epoch_03.pt",
+    "stage3_real40_replay60/epoch_04.pt",
+    "stage3_real40_replay60/epoch_05.pt"
+  ],
+  "gpu": "A100",
+  "allocation_retry_delays_s": [
+    30,
+    60
+  ],
+  "reuse_existing_bundle": true,
+  "verify_bundle_before_launch": false,
+  "stop_on_done": true
+}

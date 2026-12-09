@@ -139,7 +139,7 @@ def test_threshold_variant_reuses_source_map_and_recomputes_crop_logits(tmp_path
 
         def inspect(self, path, orientation, export):
             calls.append(path)
-            export.write_bytes(b'ctc')
+            export.write_bytes(path.name.encode())
             return {'greedy': str(len(calls)), 'charlm': '食'}
 
     def worker(command, **kwargs):
@@ -154,8 +154,10 @@ def test_threshold_variant_reuses_source_map_and_recomputes_crop_logits(tmp_path
             (cache / 'heatmap.png').write_bytes(png())
             threshold, expansion = .2, 1.4
         (out / 'strip.png').write_bytes(png(64, 64))
+        (out / 'strip_neighbor.png').write_bytes(png(64, 64) + b'variant')
         (out / 'crops_manifest.jsonl').write_text(json.dumps({
             'ctc_crop': 'strip.png', 'display_crop': 'strip.png', 'orientation_flag': 0,
+            'neighbor_mask': {'ctc': {'asset': 'strip_neighbor.png', 'masked_pixels': 21}},
         }), encoding='utf-8')
         (out / 'ppv6_crop_audit.json').write_text(json.dumps({
             'runtime_config': {'post_op': {'thresh': threshold, 'unclip_ratio': expansion, 'box_thresh': .45}},
@@ -175,6 +177,12 @@ def test_threshold_variant_reuses_source_map_and_recomputes_crop_logits(tmp_path
             original = f"{base}/{json.load(response)['id']}"
         with urlopen(original + '/detail/0') as response:
             assert json.load(response)['greedy'] == '1'
+        with urlopen(original + '/detail/0?mask=neighbor') as response:
+            assert json.load(response)['greedy'] == '2'
+        with urlopen(original + '/strip/0?mask=neighbor') as response:
+            assert response.read().endswith(b'variant')
+        with urlopen(original + '/logits/0?mask=neighbor') as response:
+            assert response.read() == b'strip_neighbor.png'
         with urlopen(original + '/heatmap') as response:
             heatmap = response.read()
             assert response.headers.get_content_type() == 'image/png'
@@ -190,12 +198,116 @@ def test_threshold_variant_reuses_source_map_and_recomputes_crop_logits(tmp_path
         with urlopen(variant) as response:
             assert json.load(response)['dbnet'] == {'threshold': .35, 'expansion': 0, 'box_score_cutoff': .45}
         with urlopen(variant + '/detail/0') as response:
-            assert json.load(response)['greedy'] == '2'
+            assert json.load(response)['greedy'] == '3'
         with urlopen(variant + '/heatmap') as response:
             assert response.read() == heatmap
-        assert calls[0] != calls[1]
+        assert len(set(calls)) == 3
         with urlopen(original + '/detail/0') as response:
             assert json.load(response)['greedy'] == '1'
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        app.worker.shutdown()
+
+
+def test_multiline_menu_catalog_and_pipeline_parity_flag(tmp_path, monkeypatch):
+    import numpy as np
+    import src.recognition.menu_inspector as inspector
+    from src.data.overlap_mask import warp_pipeline_crop_pair
+
+    # 1. Verify warp_pipeline_crop_pair masks overlapping neighbors (does not skip them!)
+    canvas = Image.new('RGB', (200, 120), (240, 240, 240))
+    arr = np.array(canvas)
+    # Paint dark red neighbor ink overlapping the bottom edge of target
+    arr[55:80, 40:140] = (200, 10, 10)
+    canvas = Image.fromarray(arr)
+    target_poly = [[40, 20], [150, 20], [150, 60], [40, 60]]
+    neighbor_poly = [[40, 56], [150, 56], [150, 80], [40, 80]]
+    unmasked, masked, info = warp_pipeline_crop_pair(
+        canvas, target_poly, [neighbor_poly], ori_flag=0, target_height=64, rotate_vertical=True,
+    )
+    assert unmasked.height == 64 and masked.size == unmasked.size
+    assert info['was_masked'] is True and info['masked_pixels'] > 0
+    assert info['method'] == 'pipeline_obb106_head_tail_fill'
+
+    # 2. Verify multiline catalog endpoints, source_menu preservation on recrop, and --pipeline-crop-parity
+    seen_commands = []
+    menu_img = tmp_path / 'menu_ml.png'
+    menu_img.write_bytes(png(160, 90))
+
+    class StubRecognizer:
+        metadata = {'model': 'l4_v19'}
+
+    def worker(command, **kwargs):
+        seen_commands.append(list(command))
+        out = Path(command[command.index('--out-root') + 1])
+        out.mkdir()
+        cache = Path(command[command.index('--inspection-dbnet-cache') + 1])
+        cache.mkdir(exist_ok=True)
+        (cache / 'heatmap.png').write_bytes(png())
+        (out / 'strip.png').write_bytes(png(64, 64))
+        (out / 'crops_manifest.jsonl').write_text(json.dumps({
+            'ctc_crop': 'strip.png', 'display_crop': 'strip.png', 'orientation_flag': 0,
+            'raw_polygon': [[10, 10], [80, 10], [80, 40], [10, 40]],
+        }), encoding='utf-8')
+        (out / 'ppv6_crop_audit.json').write_text(json.dumps({
+            'runtime_config': {'post_op': {'thresh': .2, 'unclip_ratio': 1.4, 'box_thresh': .45}},
+        }), encoding='utf-8')
+        return type('Result', (), {'returncode': 0})()
+
+    monkeypatch.setattr(inspector.subprocess, 'run', worker)
+    app = Inspector(StubRecognizer(), tmp_path / 'out', Path('paddle'))
+    app._multiline_catalog = {
+        'batch8_r35__menu_ml': {
+            'id': 'batch8_r35__menu_ml',
+            'dataset': 'batch8_r35',
+            'page_id': 'menu_ml',
+            'source_path': menu_img,
+            'sources': ['gemini_vlm'],
+            'multiline_count': 2,
+            'multiline_crops': [
+                {'crop_id': 'menu_ml__ppv6_001', 'flag_source': 'gemini_vlm', 'text': '一行目\n二行目',
+                 'raw_polygon': [[10, 10], [80, 10], [80, 40], [10, 40]]},
+                {'crop_id': 'menu_ml__ppv6_002', 'flag_source': 'gemini_vlm', 'text': 'A\nB', 'raw_polygon': []},
+            ],
+        }
+    }
+    monkeypatch.setattr(app.worker, 'submit', lambda fn, *args: fn(*args))
+    server = ThreadingHTTPServer(('127.0.0.1', 0), make_handler(app))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f'http://127.0.0.1:{server.server_port}'
+    try:
+        from urllib.parse import quote
+        with urlopen(base + '/api/multiline-menus?dataset=batch8_r35&q=' + quote('一行目')) as response:
+            cat = json.load(response)
+            assert cat['total'] == 1 and cat['items'][0]['id'] == 'batch8_r35__menu_ml'
+        req = Request(
+            base + '/api/jobs/from-multiline',
+            data=json.dumps({'menu_id': 'batch8_r35__menu_ml', 'rotation': 0}).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        with urlopen(req) as response:
+            assert response.status == 202
+            jid = json.load(response)['id']
+        assert '--pipeline-crop-parity' in seen_commands[0]
+        with urlopen(base + f'/api/jobs/{jid}') as response:
+            job = json.load(response)
+            assert job['source_menu']['page_id'] == 'menu_ml'
+            assert job['source_menu']['multiline_count'] == 2
+        with urlopen(Request(base + f'/api/jobs/{jid}/recrop?threshold=0.3&expansion=1.2',
+                             method='POST', headers={'Content-Type': 'application/json'})) as response:
+            jid2 = json.load(response)['id']
+        with urlopen(base + f'/api/jobs/{jid2}') as response:
+            job2 = json.load(response)
+            assert job2['source_menu']['page_id'] == 'menu_ml'
+        with pytest.raises(HTTPError) as caught:
+            urlopen(Request(base + '/api/jobs/from-multiline',
+                            data=json.dumps({'menu_id': 'missing'}).encode('utf-8'),
+                            headers={'Content-Type': 'application/json'}, method='POST'))
+        assert caught.value.code == 404
     finally:
         server.shutdown()
         server.server_close()

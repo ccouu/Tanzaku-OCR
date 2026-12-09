@@ -18,9 +18,11 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.data.retty_collection import (  # noqa: E402
+    DEFAULT_AREA_SEEDS,
     DEFAULT_MAX_CANDIDATES_PER_RESTAURANT,
     DEFAULT_MIN_PHOTOS_PER_RESTAURANT,
     DEFAULT_SEED_GALLERY_URL,
+    JP_TOP5_AREA_SEEDS,
     run_retty_pilot,
 )
 from src.notifications.agy_herdr_notifier import AgyHerdrNotifier  # noqa: E402
@@ -51,6 +53,10 @@ def main() -> int:
     )
     ap.add_argument("--import-pilot-manifest", type=Path, default=None)
     ap.add_argument("--exclude-manifest", type=Path, action="append", default=[])
+    ap.add_argument("--allowed-prefectures", default="", help="Comma-separated Retty prefecture codes (e.g. PRE13,PRE27,PRE26,PRE01,PRE40)")
+    ap.add_argument("--use-jp-top5-seeds", action="store_true", help="Use interleaved Tokyo/Osaka/Kyoto/Hokkaido/Fukuoka area seeds")
+    ap.add_argument("--exclude-foreign-cuisine", action="store_true", help="Skip Chinese/Indian/Western/foreign restaurants")
+    ap.add_argument("--skip-yolo-quality", action="store_true", help="Skip legacy YOLO during scrape (use downstream PP-OCRv6 box filter)")
     ap.add_argument("--notify-agy", action="store_true")
     args = ap.parse_args()
 
@@ -96,11 +102,14 @@ def main() -> int:
         f"min_photos={args.min_photos_per_restaurant} max_photos={args.max_photos_per_restaurant} "
         f"max_candidates={args.max_candidates} delay={args.delay}s dataset={dataset_root}"
     )
+    allowed_prefs = [p.strip() for p in args.allowed_prefectures.split(",") if p.strip()] or None
+    area_seeds = JP_TOP5_AREA_SEEDS if args.use_jp_top5_seeds else DEFAULT_AREA_SEEDS
     mf = run_retty_pilot(
         dataset_root=dataset_root,
         exp_root=exp_root,
         target=args.target,
         seed_gallery_url=args.seed_url,
+        area_seeds=area_seeds,
         delay_seconds=args.delay,
         max_restaurants=args.max_restaurants,
         max_discovery_pages=args.max_discovery_pages,
@@ -110,6 +119,9 @@ def main() -> int:
         prior_raw_root=ROOT / "data/raw",
         import_pilot_manifest=args.import_pilot_manifest,
         exclude_manifests=args.exclude_manifest,
+        allowed_prefectures=allowed_prefs,
+        exclude_foreign_cuisine=args.exclude_foreign_cuisine,
+        skip_yolo_quality=args.skip_yolo_quality,
         on_progress=_on_progress,
     )
     summary = {

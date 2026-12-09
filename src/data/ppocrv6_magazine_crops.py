@@ -131,7 +131,9 @@ def _orientation_by_fit_rect(pts: np.ndarray) -> tuple[int, str, float]:
     return 0, "ambiguous_near_square_upright_default", round(ratio, 3)
 
 
-def _extract_upright_display_crop(rgb_np: np.ndarray, pts: np.ndarray, orientation_flag: int, pad_frac: float = 0.10) -> Image.Image:
+def _extract_upright_display_crop(
+    rgb_np: np.ndarray, pts: np.ndarray, pad_frac: float = 0.10, *, include_source_grid: bool = False,
+) -> tuple[Image.Image, np.ndarray | None]:
     """Extract upright native-resolution RGB display crop from ~12MP source without rotating vertical text sideways."""
     h_img, w_img = rgb_np.shape[:2]
     rect = cv2.minAreaRect(pts.astype(np.float32))
@@ -149,7 +151,11 @@ def _extract_upright_display_crop(rgb_np: np.ndarray, pts: np.ndarray, orientati
     dst = np.array([[0, 0], [w_est - 1, 0], [w_est - 1, h_est - 1], [0, h_est - 1]], dtype=np.float32)
     M = cv2.getPerspectiveTransform(np.array([tl, tr, br, bl], dtype=np.float32), dst)
     warped = cv2.warpPerspective(rgb_np, M, (w_est, h_est), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    return Image.fromarray(warped)
+    grid = None
+    if include_source_grid:
+        from src.detection.neighbor_mask import perspective_source_grid
+        grid = perspective_source_grid(M, (w_est, h_est), (w_est, h_est))
+    return Image.fromarray(warped), grid
 
 
 def build_ppv6_magazine_crops_and_canvases(
@@ -165,6 +171,7 @@ def build_ppv6_magazine_crops_and_canvases(
     inspection_mode: bool = False,
     inspection_dbnet_cache: Path | None = None,
     inspection_settings: tuple[float, float] | None = None,
+    pipeline_crop_parity: bool = False,
 ) -> dict[str, Any]:
     out_root = Path(out_root).resolve()
     disp_dir = out_root / "crops_display"
@@ -179,6 +186,7 @@ def build_ppv6_magazine_crops_and_canvases(
         raise ValueError("DBNet previews require a single page in inspection mode.")
     if inspection_settings is not None and inspection_dbnet_cache is None:
         raise ValueError("DBNet settings require a saved inspection probability map.")
+    compare_neighbors = inspection_dbnet_cache is not None
 
     # Selected profile: ppocrv6_small_poly960_v1 + anisotropic cross-axis multiline splitting
     adapter = PaddleOCRDetAdapter(
@@ -227,6 +235,12 @@ def build_ppv6_magazine_crops_and_canvases(
 
         # Sort detections by score descending for deterministic dedup
         pairs = sorted(zip(pred["raw_polygons"], pred["raw_scores"]), key=lambda x: x[1], reverse=True)
+        neighbor_polygons = []
+        if compare_neighbors or pipeline_crop_parity:
+            for raw_polygon, _ in pairs:
+                valid, points, _ = validate_polygon(raw_polygon, w_img, h_img, min_area_px=64.0)
+                if valid and points is not None:
+                    neighbor_polygons.append((raw_polygon, points))
         raw_det_total += len(pairs)
         kept_bboxes: list[tuple[float, float, float, float]] = []
         line_idx = 0
@@ -246,16 +260,20 @@ def build_ppv6_magazine_crops_and_canvases(
             short_side = min(rect[1])
             long_side = max(rect[1])
             if short_side < min_short_px or long_side < 20.0:
-                skipped_invalid_or_tiny += 1
-                continue
+                if not inspection_mode or short_side < 4.0 or long_side < 6.0:
+                    skipped_invalid_or_tiny += 1
+                    continue
+                inspection_flags.append("tiny")
             if _is_ultra_thin_long_strip(short_side, long_side, max_short_px=24.0, min_aspect_ls=9.5):
                 if not inspection_mode:
                     skipped_ultra_thin_long += 1
                     continue
                 inspection_flags.append("ultra_thin_long")
             if _touches_image_border(pts, w_img, h_img, min_margin_px=3.0, margin_frac=0.003):
-                skipped_border_touch += 1
-                continue
+                if not inspection_mode:
+                    skipped_border_touch += 1
+                    continue
+                inspection_flags.append("border_touch")
             bb = (float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max()))
             if any(_bbox_iou(bb, kb) >= 0.75 for kb in kept_bboxes):
                 skipped_dup += 1
@@ -267,28 +285,87 @@ def build_ppv6_magazine_crops_and_canvases(
             crop_id = f"{pid}__{crop_id_tag}_{line_idx:03d}"
             line_idx += 1
 
-            # Upright native display crop for VLM canvas (vertical text stays UPRIGHT!)
-            if curv["is_truly_curved"] and ori_flag == 0:
-                disp_im = rectify_curved_line_strip(rgb_pil, pts, orientation_flag=0, target_h=max(64, int(round(short_side))))["strip"]
-            else:
-                disp_im = _extract_upright_display_crop(rgb_np, pts, ori_flag, pad_frac=0.10)
-            if _is_blurry_or_low_contrast(disp_im):
-                skipped_blur_or_low_contrast += 1
-                continue
-            disp_path = disp_dir / f"{crop_id}.png"
-            disp_im.save(disp_path, format="PNG", compress_level=3)
+            # Upright native display crop + H64 CTC strip
+            comparison = {}
+            if pipeline_crop_parity:
+                from src.data.overlap_mask import warp_pipeline_crop_pair
 
-            # Native H=64 recognition strip (vertical gets exactly ONE 90° CCW rotation!)
-            ctc_res = rectify_curved_line_strip(
-                rgb_pil,
-                pts,
-                orientation_flag=ori_flag,
-                target_h=64,
-                force_obb=not bool(curv["is_truly_curved"]),
-            )
-            ctc_im = ctc_res["strip"]
-            ctc_path = ctc_dir / f"{crop_id}.png"
-            ctc_im.save(ctc_path, format="PNG", compress_level=3)
+                neighbors = [polygon for raw, polygon in neighbor_polygons if raw is not poly_raw]
+                disp_im, disp_masked, disp_info = warp_pipeline_crop_pair(
+                    rgb_pil, pts, neighbors, ori_flag,
+                    margin=1.06, target_height=None, rotate_vertical=False,
+                )
+                if _is_blurry_or_low_contrast(disp_im):
+                    if not inspection_mode:
+                        skipped_blur_or_low_contrast += 1
+                        continue
+                    inspection_flags.append("blur_or_low_contrast")
+                disp_path = disp_dir / f"{crop_id}.png"
+                disp_im.save(disp_path, format="PNG", compress_level=3)
+                if disp_info.get("was_masked"):
+                    variant = disp_path.with_name(f"{disp_path.stem}_neighbor.png")
+                    disp_masked.save(variant, format="PNG", compress_level=3)
+                    disp_info["asset"] = variant.relative_to(out_root).as_posix()
+                comparison["display"] = disp_info
+
+                ctc_im, ctc_masked, ctc_info = warp_pipeline_crop_pair(
+                    rgb_pil, pts, neighbors, ori_flag,
+                    margin=1.06, target_height=64, rotate_vertical=True,
+                )
+                ctc_path = ctc_dir / f"{crop_id}.png"
+                ctc_im.save(ctc_path, format="PNG", compress_level=3)
+                if ctc_info.get("was_masked"):
+                    variant = ctc_path.with_name(f"{ctc_path.stem}_neighbor.png")
+                    ctc_masked.save(variant, format="PNG", compress_level=3)
+                    ctc_info["asset"] = variant.relative_to(out_root).as_posix()
+                comparison["ctc"] = ctc_info
+                rectify_method = "pipeline_obb106_perspective"
+            else:
+                if curv["is_truly_curved"] and ori_flag == 0:
+                    display = rectify_curved_line_strip(
+                        rgb_pil, pts, orientation_flag=0, target_h=max(64, int(round(short_side))),
+                        include_source_grid=compare_neighbors,
+                    )
+                    disp_im, display_grid = display["strip"], display.get("source_grid")
+                else:
+                    disp_im, display_grid = _extract_upright_display_crop(
+                        rgb_np, pts, include_source_grid=compare_neighbors,
+                    )
+                if _is_blurry_or_low_contrast(disp_im):
+                    if not inspection_mode:
+                        skipped_blur_or_low_contrast += 1
+                        continue
+                    inspection_flags.append("blur_or_low_contrast")
+                disp_path = disp_dir / f"{crop_id}.png"
+                disp_im.save(disp_path, format="PNG", compress_level=3)
+
+                # Native H=64 recognition strip (vertical gets exactly ONE 90° CCW rotation!)
+                ctc_res = rectify_curved_line_strip(
+                    rgb_pil,
+                    pts,
+                    orientation_flag=ori_flag,
+                    target_h=64,
+                    force_obb=not bool(curv["is_truly_curved"]),
+                    include_source_grid=compare_neighbors,
+                )
+                ctc_im = ctc_res["strip"]
+                ctc_path = ctc_dir / f"{crop_id}.png"
+                ctc_im.save(ctc_path, format="PNG", compress_level=3)
+                rectify_method = ctc_res["method"]
+
+                if compare_neighbors:
+                    from src.detection.neighbor_mask import mask_neighbors
+                    neighbors = [polygon for raw, polygon in neighbor_polygons if raw is not poly_raw]
+                    for kind, image, grid, original in (
+                        ("display", disp_im, display_grid, disp_path),
+                        ("ctc", ctc_im, ctc_res["source_grid"], ctc_path),
+                    ):
+                        preview, info = mask_neighbors(image, grid, pts, neighbors, (w_img, h_img))
+                        if info["masked_pixels"]:
+                            variant = original.with_name(f"{original.stem}_neighbor.png")
+                            preview.save(variant, format="PNG", compress_level=3)
+                            info["asset"] = variant.relative_to(out_root).as_posix()
+                        comparison[kind] = info
 
             crops.append(
                 {
@@ -311,7 +388,7 @@ def build_ppv6_magazine_crops_and_canvases(
                     "aspect_wh": aspect_wh,
                     "is_truly_curved": bool(curv["is_truly_curved"]),
                     "curvature_ratio": float(curv["curvature_ratio"]),
-                    "rectify_method": ctc_res["method"],
+                    "rectify_method": rectify_method,
                     "raw_polygon": [[round(float(x), 1), round(float(y), 1)] for x, y in pts],
                     "display_crop": str(disp_path.relative_to(out_root).as_posix()),
                     "display_wh": [disp_im.width, disp_im.height],
@@ -323,6 +400,7 @@ def build_ppv6_magazine_crops_and_canvases(
                     "detector_class": "dish_vertical" if ori_flag == 1 else "dish_horizontal",
                     "obb_polygon": [[round(float(x), 1), round(float(y), 1)] for x, y in pts],
                     "provider": "ppocrv6_small_poly960_v1",
+                    **({"neighbor_mask": comparison} if (compare_neighbors or pipeline_crop_parity) else {}),
                 }
             )
         print(f"[ppv6_mag] {p_idx + 1}/{len(pages)} {pid} ({rec['split']}): kept={line_idx} lines", flush=True)
@@ -364,6 +442,7 @@ def build_ppv6_magazine_crops_and_canvases(
         "kept_crops_total": len(crops),
         "inspection_mode": bool(inspection_mode),
         "inspection_flagged_count": sum(bool(c.get("inspection_flags")) for c in crops),
+        "inspection_tiny_count": sum("tiny" in c.get("inspection_flags", []) for c in crops),
         "inspection_long_thin_count": sum("ultra_thin_long" in c.get("inspection_flags", []) for c in crops),
         "inspection_low_score_count": sum("low_score" in c.get("inspection_flags", []) for c in crops),
         "skipped_low_score": skipped_low_score,
@@ -397,6 +476,8 @@ if __name__ == "__main__":
                    help="Keep long/thin and low-score proposals as flagged inspection-only crops; not a training policy")
     p.add_argument("--inspection-dbnet-cache", type=Path)
     p.add_argument("--inspection-settings", nargs=2, type=float, metavar=("PIXEL_THRESHOLD", "BOX_EXPANSION"))
+    p.add_argument("--pipeline-crop-parity", action="store_true",
+                   help="Use production iOS 1.06x OBB perspective warp + neighbor_contour & ~self_contour head/tail fill")
     args = p.parse_args()
     res = build_ppv6_magazine_crops_and_canvases(
         pages_manifest=args.pages_manifest,
@@ -409,5 +490,6 @@ if __name__ == "__main__":
         inspection_mode=args.inspection_mode,
         inspection_dbnet_cache=args.inspection_dbnet_cache,
         inspection_settings=tuple(args.inspection_settings) if args.inspection_settings is not None else None,
+        pipeline_crop_parity=args.pipeline_crop_parity,
     )
     print(json.dumps({k: v for k, v in res.items() if k != "runtime_config"}, indent=2, ensure_ascii=False))

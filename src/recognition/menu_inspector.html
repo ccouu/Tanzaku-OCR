@@ -3,12 +3,14 @@
 <title>L4 · Menu inspection</title>
 <style>
 :root{color-scheme:dark;--bg:#101519;--panel:#192127;--line:#33434d;--ink:#e8f0ef;--muted:#a1b5ba;--accent:#8fe8c0;--gold:#f6cd80}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}header{padding:24px 30px 18px;border-bottom:1px solid var(--line)}h1{font-size:25px;margin:0 0 6px;font-weight:650}p{color:var(--muted);margin:5px 0;line-height:1.5}.badge{color:var(--accent);font:12px monospace}button,select,.file-label{background:#24333b;border:1px solid #465c66;color:var(--ink);padding:10px 14px;border-radius:7px;font:inherit;cursor:pointer}button:disabled{opacity:.45;cursor:wait}button:hover,.file-label:hover{border-color:var(--accent)}input[type=file]{max-width:280px;color:var(--muted)}.toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:18px 30px;background:var(--panel)}.primary{background:var(--accent);color:#10261d;border-color:var(--accent);font-weight:650}.status{padding:12px 30px;min-height:48px;color:var(--muted)}.error{color:#ffaba3}.layout{display:grid;grid-template-columns:minmax(350px,1.05fr) minmax(420px,1fr);gap:20px;padding:0 24px 24px}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}.panel-title{display:flex;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line);gap:10px}.stage{position:relative;min-height:240px;background:#090d10;overflow:auto;max-height:75vh}.picture{position:relative;width:100%;line-height:0}.picture>img{display:block;width:100%;height:auto}.overlay{position:absolute;inset:0;width:100%;height:100%}.overlay polygon{fill:#8fe8c011;stroke:#49e8ba;stroke-width:2;vector-effect:non-scaling-stroke;cursor:pointer;pointer-events:all}.overlay polygon:hover,.overlay polygon.selected{fill:#ffc66b55;stroke:#ffcf78;stroke-width:3}.overlay polygon.flagged{stroke:#ffbd66;fill:#ffbd6618;stroke-dasharray:6 3}.overlay polygon.filtered{display:none}#cropList button.filtered{display:none}.warning{padding:10px 12px;border:1px solid #906a38;border-radius:6px;color:#ffd695;background:#3a2e1c;margin:10px 0}.overlay text{fill:#081b12;font:bold 17px monospace;paint-order:stroke;stroke:#9ff2ce;stroke-width:4px;pointer-events:none}.empty{padding:65px 24px;text-align:center;color:var(--muted);line-height:1.7}.content{padding:18px}.label{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin:14px 0 6px}.crop-preview{max-width:100%;max-height:180px;background:#fff;object-fit:contain;border-radius:4px}.prediction{font-size:23px;line-height:1.5;overflow-wrap:anywhere;min-height:40px}.prediction.lm{color:var(--accent)}.route{font:12px monospace;color:var(--gold);margin-top:6px}.comparison{display:grid;grid-template-columns:1fr 1fr;gap:16px}.rule{border-top:1px solid var(--line);margin:18px 0}.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}.tabs button{padding:6px 10px;font-size:12px}.tabs button.active{border-color:var(--accent);color:var(--accent)}.strip-scroll{overflow:auto;background:#fff;position:relative}.strip-inner{position:relative;line-height:0;width:max-content;min-width:100%}.strip-inner img{height:64px;max-width:none;display:block}.frame-marker{position:absolute;top:0;bottom:0;width:4px;background:#e83e4d66;pointer-events:none;display:none}.table-wrap{max-height:420px;overflow:auto;border:1px solid var(--line);border-radius:7px;margin-top:12px}table{border-collapse:collapse;width:100%;font-size:12px}th{position:sticky;top:0;background:#25323a;text-align:left;font-weight:500;padding:10px 7px;z-index:1}td{border-top:1px solid #2b3941;padding:8px 7px;white-space:nowrap}tr.frame{cursor:pointer}tr.frame:hover,tr.frame.chosen{background:#334a47}tr.unowned{opacity:.4}.token{font-size:17px;color:var(--ink)}.token.blank{color:#8ba1aa}.score{color:var(--muted);font:10px monospace;display:block;margin-top:4px}.path{font:15px monospace;overflow-wrap:anywhere;background:#10171b;padding:10px;border-radius:5px;line-height:1.8;max-height:100px;overflow:auto}.small{font-size:12px;color:var(--muted);line-height:1.5}a{color:var(--accent)}details{margin-top:14px;font-size:12px;color:var(--muted)}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px}#audit{padding:12px 18px}#cropList{display:flex;gap:6px;overflow:auto;padding:10px 14px;border-top:1px solid var(--line)}#cropList button{font-size:12px;padding:6px 10px;white-space:nowrap}#cropList button.active{border-color:var(--gold);color:var(--gold)}@media(max-width:950px){.layout{grid-template-columns:1fr;padding:0 12px 18px}header,.toolbar{padding-left:18px;padding-right:18px}.stage{max-height:65vh}.comparison{grid-template-columns:1fr}h1{font-size:22px}}
-.detector-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;padding:12px 18px;border-bottom:1px solid var(--line)}.detector-controls label{display:grid;gap:3px;min-width:150px}.detector-controls input{accent-color:var(--accent);width:100%}.detector-controls p{flex-basis:100%;margin:0}.picture>#heatmap{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.picture>#heatmap[hidden]{display:none}#heatmapToggle[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}.map-key::before{content:'';display:inline-block;width:54px;height:7px;margin-right:7px;border-radius:3px;background:linear-gradient(90deg,#30123b,#28bbec,#a3fc3c,#f96815,#7a0403)}
+.detector-controls{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;padding:12px 18px;border-bottom:1px solid var(--line)}.detector-controls label{display:grid;gap:3px;min-width:150px}.detector-controls input{accent-color:var(--accent);width:100%}.detector-controls p{flex-basis:100%;margin:0}.picture>#heatmap{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}.picture>#heatmap[hidden]{display:none}#heatmapToggle[aria-pressed=true],#maskToggle[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#1b3830}.map-key::before{content:'';display:inline-block;width:54px;height:7px;margin-right:7px;border-radius:3px;background:linear-gradient(90deg,#30123b,#28bbec,#a3fc3c,#f96815,#7a0403)}
+.toolbar.multiline-bar{border-top:1px solid var(--line);padding-top:12px;padding-bottom:14px}.toolbar input[type=search]{background:#101519;border:1px solid #465c66;color:var(--ink);padding:9px 12px;border-radius:7px;font:inherit;min-width:180px}#mlMenuSelect{max-width:460px;min-width:260px}.overlay polygon.multiline-flag{fill:#ff5ea81a;stroke:#ff5ea8;stroke-width:3;stroke-dasharray:8 4;pointer-events:none}.overlay polygon.multiline-flag.filtered{display:none}.ml-panel{padding:10px 18px;border-top:1px solid var(--line);background:#141b20}.ml-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.ml-chip{font-size:12px;padding:4px 8px;border-radius:5px;background:#2b1926;border:1px solid #8a3a66;color:#ffd0e6;cursor:pointer}.ml-chip:hover{border-color:#ff5ea8}#maskToggle{padding:6px 12px;font-size:13px}
 </style></head><body>
 <header><div class="badge">LOCAL RECOGNITION LAB</div><h1>Menu inspection <span id="modelName" style="color:var(--accent)">/ L4</span></h1><p>Upload a menu. Select a text boundary. Compare the visual evidence behind greedy and CharLM decoding.</p></header>
-<form id="upload" class="toolbar"><input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" required aria-label="Menu image"><select id="rotation" aria-label="Page rotation"><option value="0">Page rotation: none</option><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270° clockwise</option></select><button id="run" class="primary" type="submit">Detect text regions</button><span class="small">PP-OCRv6 mobile · local processing · no VLM calls</span></form>
+<form id="upload" class="toolbar"><input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" required aria-label="Menu image"><select id="rotation" aria-label="Page rotation"><option value="0">Page rotation: none</option><option value="90">90° clockwise</option><option value="180">180°</option><option value="270">270° clockwise</option></select><button id="run" class="primary" type="submit">Detect text regions</button><span class="small">PP-OCRv6 mobile · pipeline 1.06× OBB cropper · no VLM calls</span></form>
+<div class="toolbar multiline-bar" aria-label="Existing multiline-flagged menus"><span class="badge">MULTILINE MENUS</span><select id="mlDataset" aria-label="Dataset filter"><option value="all">All datasets</option></select><input id="mlSearch" type="search" placeholder="Filter menu ID or text…" aria-label="Filter multiline menus"><select id="mlMenuSelect" aria-label="Select multiline-flagged menu"><option value="">Loading multiline menus…</option></select><button id="loadMultiline" type="button" class="primary" disabled>Load menu</button><button id="randomMultiline" type="button" disabled>Random</button><span id="mlCount" class="small"></span></div>
 <div id="status" class="status" role="status">Loading model information…</div>
-<main class="layout"><section class="panel"><div class="panel-title"><strong>Source & text boundaries</strong><label class="small"><input id="showFlagged" type="checkbox" checked> Show flagged</label><span id="count" class="small">No image loaded</span></div>
+<main class="layout"><section class="panel"><div class="panel-title"><strong>Source & text boundaries</strong><label class="small"><input id="showFlagged" type="checkbox" checked> Show flagged</label><label class="small" id="mlFlagWrap" hidden><input id="showMultilineFlags" type="checkbox" checked> Multiline flags</label><span id="count" class="small">No image loaded</span></div>
 <div class="detector-controls">
 <button id="heatmapToggle" type="button" aria-pressed="false" disabled>Show heatmap</button>
 <label class="small" for="pixelThreshold"><span>Pixel confidence cutoff <output id="thresholdValue">0.20</output></span><input id="pixelThreshold" type="range" min="0.05" max="0.95" step="0.01" value="0.20" disabled></label>
@@ -16,12 +18,12 @@
 <p id="detectorHelp" class="small">Upload an image to enable the heatmap and crop controls.</p>
 <span id="heatmapKey" class="small map-key" hidden>Text probability · low to high</span>
 </div>
-<div class="stage"><div id="sourceEmpty" class="empty">Choose a clear menu photo to start.<br>Long/thin and low-score proposals remain visible as dashed amber review boxes.</div><div id="picture" class="picture" hidden><img id="source" alt="Uploaded menu"><img id="heatmap" alt="" hidden><svg id="overlay" class="overlay" aria-label="Detected text regions"></svg></div></div><div id="cropList" hidden></div><div id="audit" class="small"></div></section>
-<section class="panel"><div class="panel-title"><strong id="detailTitle">CTC detail</strong><span id="agreement" class="small"></span></div><div id="detailEmpty" class="empty">Click a detected boundary to inspect its crop,<br>predictions and top-5 CTC scores.</div><div id="detail" class="content" hidden><div id="cropWarnings" class="warning" hidden></div><img id="crop" class="crop-preview" alt="Upright rectified text crop"><div class="comparison"><div><div class="label">Greedy</div><div id="greedy" class="prediction"></div></div><div><div class="label">CharLM v3 · R1 routing</div><div id="lm" class="prediction lm"></div></div></div><div id="route" class="route"></div><p id="cropMeta" class="small"></p><div class="rule"></div><div class="label">Model input strip · H64 · hover a frame to locate it</div><div class="strip-scroll"><div class="strip-inner"><img id="strip" alt="H64 model input strip"><div id="marker" class="frame-marker"></div></div></div><div id="windows" class="tabs"></div><div class="tabs"><button id="raw" class="active" type="button">Raw model logits</button><button id="canonical" type="button">Canonical pooled scores</button></div><div class="small" id="scoreHelp"></div><div class="label">Top-1 frame path · ∅ is CTC blank · ␠ is space</div><div id="path" class="path"></div><div class="table-wrap"><table><thead><tr><th>Frame / x</th><th>Top 1</th><th>Top 2</th><th>Top 3</th><th>Top 4</th><th>Top 5</th></tr></thead><tbody id="frames"></tbody></table></div><p class="small">Faded frames belong to the neighbouring overlap window and are excluded from the stitched decoder input. Probabilities describe a frame, not the correctness of a whole word.</p><p><a id="download" href="#">Download full logits (.npz)</a> <span class="small">· raw windows, stitched canonical log-probabilities, vocabulary & ownership</span></p></div></section></main>
+<div class="stage"><div id="sourceEmpty" class="empty">Choose a clear menu photo or pick an existing multiline-flagged menu above.<br>Long/thin and low-score proposals remain visible as dashed amber review boxes.</div><div id="picture" class="picture" hidden><img id="source" alt="Uploaded menu"><img id="heatmap" alt="" hidden><svg id="overlay" class="overlay" aria-label="Detected text regions"></svg></div></div><div id="cropList" hidden></div><div id="multilinePanel" class="ml-panel" hidden><div class="small" id="multilineSummary"></div><div id="multilineChips" class="ml-chips"></div></div><div id="audit" class="small"></div></section>
+<section class="panel"><div class="panel-title"><strong id="detailTitle">CTC detail</strong><button id="maskToggle" type="button" aria-pressed="false">Show masked crop</button><span id="agreement" class="small"></span></div><div id="detailEmpty" class="empty">Click a detected boundary to inspect its crop,<br>predictions and top-5 CTC scores.</div><div id="detail" class="content" hidden><div id="cropWarnings" class="warning" hidden></div><p id="maskSummary" class="small"></p><img id="crop" class="crop-preview" alt="Upright rectified text crop"><div class="comparison"><div><div class="label">Greedy</div><div id="greedy" class="prediction"></div></div><div><div class="label">CharLM v3 · R1 routing</div><div id="lm" class="prediction lm"></div></div></div><div id="route" class="route"></div><p id="cropMeta" class="small"></p><div class="rule"></div><div class="label">Model input strip · H64 · hover a frame to locate it</div><div class="strip-scroll"><div class="strip-inner"><img id="strip" alt="H64 model input strip"><div id="marker" class="frame-marker"></div></div></div><div id="windows" class="tabs"></div><div class="tabs"><button id="raw" class="active" type="button">Raw model logits</button><button id="canonical" type="button">Canonical pooled scores</button></div><div class="small" id="scoreHelp"></div><div class="label">Top-1 frame path · ∅ is CTC blank · ␠ is space</div><div id="path" class="path"></div><div class="table-wrap"><table><thead><tr><th>Frame / x</th><th>Top 1</th><th>Top 2</th><th>Top 3</th><th>Top 4</th><th>Top 5</th></tr></thead><tbody id="frames"></tbody></table></div><p class="small">Faded frames belong to the neighbouring overlap window and are excluded from the stitched decoder input. Probabilities describe a frame, not the correctness of a whole word.</p><p><a id="download" href="#">Download full logits (.npz)</a> <span class="small">· raw windows, stitched canonical log-probabilities, vocabulary & ownership</span></p></div></section></main>
 <details style="margin:0 24px 24px"><summary>Model, decoder & crop provenance</summary><pre id="metadata"></pre></details>
 <script>
 'use strict';
-const $=id=>document.getElementById(id);let currentJob=null,currentData=null,currentIndex=null,windowIndex=0,scoreMode='raw',selectionVersion=0,uploadVersion=0,recropping=false;
+const $=id=>document.getElementById(id);let currentJob=null,currentData=null,currentIndex=null,windowIndex=0,scoreMode='raw',selectionVersion=0,uploadVersion=0,recropping=false,showMaskedCrop=false,mlItems=[],mlDatasetsLoaded=false;
 function status(text,error=false){$('status').textContent=text;$('status').className='status'+(error?' error':'');}
 async function api(url,options){const response=await fetch(url,options);const body=await response.json();if(!response.ok)throw Error(body.error||`HTTP ${response.status}`);return body;}
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -74,26 +76,73 @@ $('heatmap').addEventListener('error',()=>{
   if(currentData?.heatmap)status('The probability map image could not be loaded. Upload the image again.',true);
 });
 
-$('upload').addEventListener('submit',async event=>{
-  event.preventDefault();
-  const file=$('file').files[0];
-  if(!file||$('run').disabled)return;
+function updateMaskToggleUI(){
+  $('maskToggle').setAttribute('aria-pressed',String(showMaskedCrop));
+  $('maskToggle').textContent=showMaskedCrop?'Showing masked crop':'Show masked crop';
+}
+$('maskToggle').addEventListener('click',()=>{
+  showMaskedCrop=!showMaskedCrop;
+  updateMaskToggleUI();
+  if(currentIndex!==null)selectCrop(currentIndex);
+});
+async function loadMultilineCatalog(){
+  try{
+    const params=new URLSearchParams({dataset:$('mlDataset').value||'all',q:$('mlSearch').value||'',limit:'200'});
+    const data=await api(`/api/multiline-menus?${params}`);
+    if(!mlDatasetsLoaded){
+      mlDatasetsLoaded=true;
+      const sel=$('mlDataset');
+      sel.replaceChildren();
+      const allOpt=document.createElement('option');allOpt.value='all';allOpt.textContent='All datasets';sel.append(allOpt);
+      for(const ds of data.datasets||[]){
+        const opt=document.createElement('option');opt.value=ds;opt.textContent=ds;sel.append(opt);
+      }
+    }
+    mlItems=data.items||[];
+    const menuSel=$('mlMenuSelect');
+    menuSel.replaceChildren();
+    if(!mlItems.length){
+      const opt=document.createElement('option');opt.value='';opt.textContent='No matching multiline menus';menuSel.append(opt);
+    }else{
+      for(const item of mlItems){
+        const opt=document.createElement('option');
+        opt.value=item.id;
+        const preview=item.sample_texts?.[0]?` · ${item.sample_texts[0].slice(0,22)}`:'';
+        opt.textContent=`${item.page_id} (${item.dataset}) · ${item.multiline_count} ML [${item.sources.join('+')}]${preview}`;
+        menuSel.append(opt);
+      }
+    }
+    $('mlCount').textContent=`${data.total} menu${data.total===1?'':'s'} (${mlItems.length} shown)`;
+    $('loadMultiline').disabled=!mlItems.length;
+    $('randomMultiline').disabled=!mlItems.length;
+  }catch(err){
+    $('mlCount').textContent='Multiline catalog unavailable';
+  }
+}
+loadMultilineCatalog();
+$('mlDataset').addEventListener('change',loadMultilineCatalog);
+let mlSearchTimer=null;
+$('mlSearch').addEventListener('input',()=>{clearTimeout(mlSearchTimer);mlSearchTimer=setTimeout(loadMultilineCatalog,220);});
+async function loadJobBySubmit(submitFn,label){
   const version=++uploadVersion;
   ++selectionVersion;
   currentJob=null;
   currentData=null;
   currentIndex=null;
   $('run').disabled=true;
+  $('loadMultiline').disabled=true;
+  $('randomMultiline').disabled=true;
   showHeatmap(false);
   syncDetectorControls();
   showDetailMessage('Waiting for new image regions…');
   $('overlay').replaceChildren();
   $('cropList').replaceChildren();
+  $('multilinePanel').hidden=true;
+  $('mlFlagWrap').hidden=true;
   $('audit').textContent='';
-  status('Running PP-OCRv6 and preparing crops…');
+  status(label||'Running PP-OCRv6 and preparing pipeline crops…');
   try{
-    const {id}=await api('/api/jobs?rotation='+$('rotation').value,
-      {method:'POST',headers:{'Content-Type':file.type||'image/png'},body:file});
+    const {id}=await submitFn();
     $('source').src=`/api/jobs/${id}/source`;
     $('sourceEmpty').hidden=true;
     $('picture').hidden=false;
@@ -104,14 +153,41 @@ $('upload').addEventListener('submit',async event=>{
     if(job.heatmap)$('heatmap').src=`/api/jobs/${id}/heatmap`;
     syncDetectorControls();
     renderBoxes(job);
+    const mlTag=job.source_menu?` · ${job.source_menu.page_id} (${job.source_menu.multiline_count} flagged multiline)`:'';
     status(!job.heatmap?'This upload used an older inspector API. Restart the inspector, refresh this page, and upload again.':
-      job.crops.length?`${job.crops.length} text regions ready. Click a boundary to inspect its CTC sequence.`:
+      job.crops.length?`${job.crops.length} text regions ready${mlTag}. Click a boundary to inspect its CTC sequence.`:
       'No crops passed the current filters. Try a lower pixel cutoff or a sharper photo.');
   }catch(error){
     if(version===uploadVersion)status(error.message,true);
   }finally{
-    if(version===uploadVersion)$('run').disabled=false;
+    if(version===uploadVersion){
+      $('run').disabled=false;
+      $('loadMultiline').disabled=!mlItems.length;
+      $('randomMultiline').disabled=!mlItems.length;
+    }
   }
+}
+$('loadMultiline').addEventListener('click',()=>{
+  const menuId=$('mlMenuSelect').value;
+  if(!menuId||$('loadMultiline').disabled)return;
+  loadJobBySubmit(()=>api('/api/jobs/from-multiline',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({menu_id:menuId,rotation:Number($('rotation').value)||0})
+  }),`Loading multiline-flagged menu ${menuId}…`);
+});
+$('randomMultiline').addEventListener('click',()=>{
+  if(!mlItems.length||$('randomMultiline').disabled)return;
+  const pick=mlItems[Math.floor(Math.random()*mlItems.length)];
+  $('mlMenuSelect').value=pick.id;
+  $('loadMultiline').click();
+});
+$('upload').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const file=$('file').files[0];
+  if(!file||$('run').disabled)return;
+  loadJobBySubmit(()=>api('/api/jobs?rotation='+$('rotation').value,
+    {method:'POST',headers:{'Content-Type':file.type||'image/png'},body:file}),
+    'Running PP-OCRv6 and preparing pipeline crops…');
 });
 
 function bounds(points){
@@ -171,10 +247,127 @@ for(const id of ['pixelThreshold','boxExpansion']){
   $(id).addEventListener('input',refreshSliderLabels);
   $(id).addEventListener('change',recrop);
 }
-function renderBoxes(job){$('count').textContent=`${job.crops.length} regions · ${job.width} × ${job.height}`;const svg=$('overlay');svg.setAttribute('viewBox',`0 0 ${job.width} ${job.height}`);svg.replaceChildren();$('cropList').replaceChildren();$('cropList').hidden=!job.crops.length;for(const row of job.crops){const polygon=document.createElementNS('http://www.w3.org/2000/svg','polygon');polygon.setAttribute('points',row.raw_polygon.map(p=>p.join(',')).join(' '));polygon.dataset.index=row.index;if(row.inspection_flags?.length){polygon.classList.add('flagged');polygon.dataset.flagged='true';}polygon.setAttribute('tabindex','0');polygon.setAttribute('role','button');polygon.setAttribute('aria-label',`Inspect crop ${row.index+1}`);polygon.addEventListener('click',()=>selectCrop(row.index));polygon.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectCrop(row.index);}});svg.append(polygon);const label=document.createElementNS(svg.namespaceURI,'text');label.setAttribute('x',Math.min(...row.raw_polygon.map(p=>p[0])));label.setAttribute('y',Math.min(...row.raw_polygon.map(p=>p[1]))+17);label.textContent=row.index+1;svg.append(label);const button=document.createElement('button');button.type='button';button.dataset.index=row.index;button.textContent=`${row.inspection_flags?.length?'⚑ ':''}${row.index+1} · ${row.is_vertical?'V':'H'}`;if(row.inspection_flags?.length)button.dataset.flagged='true';button.onclick=()=>selectCrop(row.index);$('cropList').append(button);}const audit=job.audit||{};applyFlagVisibility();$('audit').textContent=`Flagged review regions: ${audit.inspection_flagged_count||0} (${audit.inspection_long_thin_count||0} long/thin; ${audit.inspection_low_score_count||0} low score, categories may overlap). Other crop filters: border ${audit.skipped_border_touch||0} · ultra-thin ${audit.skipped_ultra_thin_long||0} · blur/contrast ${audit.skipped_blur_or_low_contrast||0} · low score ${audit.skipped_low_score||0}. Page rotation is manual; EXIF is applied automatically.`;}
-async function selectCrop(index){if(recropping||!currentJob)return;const version=++selectionVersion;const job=currentJob;currentIndex=index;currentData.selected=index;document.querySelectorAll('[data-index]').forEach(el=>{el.classList.toggle(el.tagName==='polygon'?'selected':'active',Number(el.dataset.index)===index);});$('detail').hidden=true;$('detailEmpty').hidden=false;$('detailEmpty').textContent=`Computing crop ${index+1}: greedy, CharLM and per-frame scores…`;$('agreement').textContent='';try{const result=await api(`/api/jobs/${job}/detail/${index}`);if(version!==selectionVersion||job!==currentJob)return;const crop=currentData.crops[index];const warnings=(crop.inspection_flags||[]).map(flag=>flag==='ultra_thin_long'?'Long/thin region: retained for inspection; standard training filter would reject its aspect ratio.':flag==='low_score'?'Detector score below 0.80: retained for inspection; treat the prediction cautiously.':flag);$('cropWarnings').hidden=!warnings.length;$('cropWarnings').textContent=warnings.join(' ');currentData.result=result;windowIndex=0;$('detailTitle').textContent=`Crop ${index+1} · ${crop.is_vertical?'vertical':'horizontal'}`;$('crop').src=`/api/jobs/${job}/crop/${index}`;$('strip').src=`/api/jobs/${job}/strip/${index}`;$('greedy').textContent=result.greedy||'∅ (empty)';$('lm').textContent=result.charlm||'∅ (empty)';$('agreement').textContent=result.greedy===result.charlm?'Predictions agree':'Predictions differ';$('route').textContent=`Decoder route: ${result.route_used}`;$('cropMeta').textContent=`Detector score ${crop.confidence.toFixed(3)} · ${crop.rectify_method} · H64 width ${result.width}px · ${result.total_owned_frames} owned frames · ${result.windows.length} window(s)`;$('download').href=`/api/jobs/${job}/logits/${index}`;$('windows').replaceChildren();result.windows.forEach((window,i)=>{const b=document.createElement('button');b.type='button';b.textContent=`Window ${i+1}: ${window.left}–${window.right}px`;b.onclick=()=>{windowIndex=i;renderFrames();};$('windows').append(b);});$('detailEmpty').hidden=true;$('detail').hidden=false;renderFrames();}catch(error){if(version===selectionVersion){$('detailEmpty').textContent=error.message;status(error.message,true);}}}
+function polyOverlapIoU(pA,pB){
+  if(!pA?.length||!pB?.length)return 0;
+  const a=bounds(pA),b=bounds(pB),area=r=>Math.max(0,r[2]-r[0])*Math.max(0,r[3]-r[1]);
+  const inter=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+  const denom=area(a)+area(b)-inter;
+  return denom>0?inter/denom:0;
+}
+function matchingMultilineFlags(crop){
+  const list=currentData?.source_menu?.multiline_crops||[];
+  return list.filter(ml=>ml.raw_polygon?.length>=3&&polyOverlapIoU(crop.raw_polygon,ml.raw_polygon)>=0.35);
+}
+function renderBoxes(job){$('count').textContent=`${job.crops.length} regions · ${job.width} × ${job.height}`;const svg=$('overlay');svg.setAttribute('viewBox',`0 0 ${job.width} ${job.height}`);svg.replaceChildren();$('cropList').replaceChildren();$('cropList').hidden=!job.crops.length;for(const row of job.crops){const polygon=document.createElementNS('http://www.w3.org/2000/svg','polygon');polygon.setAttribute('points',row.raw_polygon.map(p=>p.join(',')).join(' '));polygon.dataset.index=row.index;if(row.inspection_flags?.length){polygon.classList.add('flagged');polygon.dataset.flagged='true';}polygon.setAttribute('tabindex','0');polygon.setAttribute('role','button');polygon.setAttribute('aria-label',`Inspect crop ${row.index+1}`);polygon.addEventListener('click',()=>selectCrop(row.index));polygon.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();selectCrop(row.index);}});svg.append(polygon);const label=document.createElementNS(svg.namespaceURI,'text');label.setAttribute('x',Math.min(...row.raw_polygon.map(p=>p[0])));label.setAttribute('y',Math.min(...row.raw_polygon.map(p=>p[1]))+17);label.textContent=row.index+1;svg.append(label);const button=document.createElement('button');button.type='button';button.dataset.index=row.index;button.textContent=`${row.inspection_flags?.length?'⚑ ':''}${row.index+1} · ${row.is_vertical?'V':'H'}`;if(row.inspection_flags?.length)button.dataset.flagged='true';button.onclick=()=>selectCrop(row.index);$('cropList').append(button);}
+const mlInfo=job.source_menu;
+const mlChips=$('multilineChips');
+mlChips.replaceChildren();
+if(mlInfo&&mlInfo.multiline_crops?.length){
+  let polyCount=0;
+  for(const ml of mlInfo.multiline_crops){
+    if(ml.raw_polygon?.length>=3){
+      polyCount++;
+      const p=document.createElementNS('http://www.w3.org/2000/svg','polygon');
+      p.setAttribute('points',ml.raw_polygon.map(pt=>pt.join(',')).join(' '));
+      p.classList.add('multiline-flag');
+      p.dataset.multilineFlag='true';
+      svg.append(p);
+    }
+    const chip=document.createElement('button');
+    chip.type='button';
+    chip.className='ml-chip';
+    chip.textContent=`[${ml.flag_source}] ${(ml.text||ml.crop_id).replace(/\n/g,' / ')}`;
+    chip.title=ml.crop_id;
+    chip.onclick=()=>{
+      if(ml.raw_polygon?.length>=3){
+        let best=null,bestIou=0;
+        for(const c of job.crops){const iou=polyOverlapIoU(c.raw_polygon,ml.raw_polygon);if(iou>bestIou){bestIou=iou;best=c;}}
+        if(best)selectCrop(best.index);
+      }
+    };
+    mlChips.append(chip);
+  }
+  $('multilineSummary').textContent=`Flagged multiline crops on ${mlInfo.page_id} (${mlInfo.dataset}): ${mlInfo.multiline_count} total${polyCount?` · ${polyCount} magenta dashed overlay(s)`:''}`;
+  $('multilinePanel').hidden=false;
+  $('mlFlagWrap').hidden=!polyCount;
+}else{
+  $('multilinePanel').hidden=true;
+  $('mlFlagWrap').hidden=true;
+}
+const audit=job.audit||{};applyFlagVisibility();$('audit').textContent=`Flagged review regions: ${audit.inspection_flagged_count||0} (${audit.inspection_tiny_count||0} tiny; ${audit.inspection_long_thin_count||0} long/thin; ${audit.inspection_low_score_count||0} low score, categories may overlap). Dropped: invalid/tiny ${audit.skipped_invalid_or_tiny||0} · border ${audit.skipped_border_touch||0} · blur/contrast ${audit.skipped_blur_or_low_contrast||0} · dup ${audit.skipped_dup||0}. Page rotation is manual; EXIF is applied automatically.`;}
+async function selectCrop(index){
+  if(recropping||!currentJob)return;
+  const version=++selectionVersion, job=currentJob;
+  const masked=showMaskedCrop;
+  const query=masked?'?mask=neighbor':'';
+  currentIndex=index;
+  document.querySelectorAll('[data-index]').forEach(el=>{
+    el.classList.toggle(el.tagName==='polygon'?'selected':'active',Number(el.dataset.index)===index);
+  });
+  showDetailMessage(`Computing crop ${index+1}: greedy, CharLM and per-frame scores…`);
+  try{
+    const url=`/api/jobs/${job}`;
+    const result=await api(`${url}/detail/${index}${query}`);
+    if(version!==selectionVersion||job!==currentJob)return;
+    const crop=currentData.crops[index];
+    const warnings=(crop.inspection_flags||[]).map(flag=>flag==='ultra_thin_long'
+      ? 'Long/thin region: retained for inspection; standard training filter would reject its aspect ratio.'
+      : flag==='tiny'?'Small/thin region (<16px short side): retained for inspection; standard training filter would reject its size.'
+      : flag==='border_touch'?'Touches image border: retained for inspection.'
+      : flag==='blur_or_low_contrast'?'Low contrast or blurry crop: retained for inspection.'
+      : flag==='low_score'?'Detector score below 0.80: retained for inspection; treat the prediction cautiously.':flag);
+    for(const ml of matchingMultilineFlags(crop)){
+      warnings.push(`Flagged MULTILINE (${ml.flag_source}): "${(ml.text||ml.crop_id).replace(/\n/g,' / ')}"`);
+    }
+    const mask=crop.neighbor_mask?.ctc;
+    if(masked&&(mask?.overlap_conflicts||crop.neighbor_mask?.display?.overlap_conflicts)){
+      warnings.push('Target and neighbor polygons overlap. Those neighbors were left untouched.');
+    }
+    if(masked&&mask?.insufficient_background)warnings.push('Too little local background to fill the intrusion safely.');
+    $('cropWarnings').hidden=!warnings.length;
+    $('cropWarnings').textContent=warnings.join(' ');
+    const pct=mask?.masked_frac?` (${(mask.masked_frac*100).toFixed(1)}%)`:'';
+    $('maskSummary').textContent=!masked
+      ? (mask?.masked_pixels
+          ? `Unmasked pipeline crop (1.06× OBB) · ${mask.masked_pixels}px${pct} eligible for neighbor mask — click "Show masked crop" to compare`
+          : 'Unmasked pipeline crop (1.06× OBB perspective)')
+      : !mask
+        ? 'Mask data unavailable. Upload again on the updated inspector.'
+        : mask.masked_pixels
+          ? `Masked pipeline crop (neighbor & ~self + head/tail fill) · ${mask.masked_pixels}px${pct} replaced in H64 strip`
+          : 'Masked pipeline crop · no neighbor overlap exceeded 0.5% threshold';
+    currentData.result=result;
+    windowIndex=0;
+    $('detailTitle').textContent=`Crop ${index+1} · ${crop.is_vertical?'vertical':'horizontal'}`;
+    $('crop').src=`${url}/crop/${index}${query}`;
+    $('strip').src=`${url}/strip/${index}${query}`;
+    $('greedy').textContent=result.greedy||'∅ (empty)';
+    $('lm').textContent=result.charlm||'∅ (empty)';
+    $('agreement').textContent=result.greedy===result.charlm?'Predictions agree':'Predictions differ';
+    $('route').textContent=`Decoder route: ${result.route_used}`;
+    $('cropMeta').textContent=`Detector score ${crop.confidence.toFixed(3)} · ${crop.rectify_method} · H64 width ${result.width}px · ${result.total_owned_frames} owned frames · ${result.windows.length} window(s)`;
+    $('download').href=`${url}/logits/${index}${query}`;
+    $('windows').replaceChildren();
+    result.windows.forEach((window,i)=>{
+      const b=document.createElement('button');
+      b.type='button';
+      b.textContent=`Window ${i+1}: ${window.left}–${window.right}px`;
+      b.onclick=()=>{windowIndex=i;renderFrames();};
+      $('windows').append(b);
+    });
+    $('detailEmpty').hidden=true;
+    $('detail').hidden=false;
+    renderFrames();
+  }catch(error){
+    if(version===selectionVersion){
+      $('detailEmpty').textContent=error.message;
+      status(error.message,true);
+    }
+  }
+}
 function renderFrames(){const result=currentData.result,window=result.windows[windowIndex],rows=scoreMode==='raw'?window.raw_top5:window.canonical_top5;$('marker').style.display='none';[...$('windows').children].forEach((b,i)=>b.classList.toggle('active',i===windowIndex));$('raw').classList.toggle('active',scoreMode==='raw');$('canonical').classList.toggle('active',scoreMode==='canonical');$('scoreHelp').textContent=scoreMode==='raw'?'Each candidate shows raw model logit (z) and its full-vocabulary softmax probability. Blank is included.':'Parenthesis aliases are probability-pooled before decoding. Candidates show pooled score (z) and probability; these are not raw network logits.';$('path').textContent=rows.map(row=>token(row[0].token)).join(' ');const body=$('frames');body.replaceChildren();rows.forEach((row,t)=>{const tr=document.createElement('tr');tr.className='frame'+(t<window.owned_start||t>=window.owned_end?' unowned':'');const pos=document.createElement('td');const x=window.left+t*4;pos.textContent=`${t} / ${x}px`;tr.append(pos);for(const candidate of row){const td=document.createElement('td'),text=document.createElement('span'),score=document.createElement('span');text.className='token'+(candidate.id===0?' blank':'');text.textContent=token(candidate.token);score.className='score';score.textContent=`z ${candidate.logit.toFixed(2)} · ${(candidate.probability*100).toFixed(2)}%`;td.append(text,score);tr.append(td);}const highlight=()=>{$('marker').style.left=x+'px';$('marker').style.display='block';};tr.onmouseenter=highlight;tr.onclick=()=>{body.querySelectorAll('.chosen').forEach(el=>el.classList.remove('chosen'));tr.classList.add('chosen');highlight();$('marker').scrollIntoView({block:'nearest',inline:'center'});};body.append(tr);});}
-function applyFlagVisibility(){document.querySelectorAll('[data-flagged]').forEach(el=>el.classList.toggle('filtered',!$('showFlagged').checked));document.querySelectorAll('#overlay text').forEach(el=>{const row=currentData?.crops[Number(el.textContent)-1];el.style.display=row?.inspection_flags?.length&&!$('showFlagged').checked?'none':'';});}
+function applyFlagVisibility(){document.querySelectorAll('[data-flagged]').forEach(el=>el.classList.toggle('filtered',!$('showFlagged').checked));document.querySelectorAll('#overlay text').forEach(el=>{const row=currentData?.crops[Number(el.textContent)-1];el.style.display=row?.inspection_flags?.length&&!$('showFlagged').checked?'none':'';});document.querySelectorAll('[data-multiline-flag]').forEach(el=>el.classList.toggle('filtered',!$('showMultilineFlags').checked));}
 $('showFlagged').onchange=applyFlagVisibility;
+$('showMultilineFlags').onchange=applyFlagVisibility;
 $('raw').onclick=()=>{scoreMode='raw';if(currentData?.result)renderFrames();};$('canonical').onclick=()=>{scoreMode='canonical';if(currentData?.result)renderFrames();};
 </script></body></html>

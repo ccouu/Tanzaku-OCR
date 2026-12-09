@@ -328,6 +328,9 @@ def _train_config_from_dict(
         seed=int(stage_cfg.get("seed", 20261122)),
         use_bf16=bool(stage_cfg.get("use_bf16", True)),
         smoke_only=smoke_override or bool(stage_cfg.get("smoke_only", False)),
+        val_manifest=_resolve_path(base_dir, stage_cfg.get("val_manifest")),
+        early_stop_patience=int(stage_cfg.get("early_stop_patience", 0)),
+        early_stop_min_delta=float(stage_cfg.get("early_stop_min_delta", 1e-4)),
     )
 
 
@@ -540,14 +543,14 @@ def _cmd_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         _record_artifact(artifact_inventory, base_dir, tcfg.out_dir / "train_audit.json")
         _record_artifact(artifact_inventory, base_dir, tcfg.out_dir / "checksums.json")
         if audit.get("stage_a_receipt_path"):
-            prev_receipt_path = Path(audit["stage_a_receipt_path"])
+            prev_receipt_path = Path(audit["stage_a_receipt_path"]).resolve()
             _record_artifact(artifact_inventory, base_dir, prev_receipt_path)
         if audit.get("stage_b_receipt_path"):
-            _record_artifact(artifact_inventory, base_dir, Path(audit["stage_b_receipt_path"]))
+            _record_artifact(artifact_inventory, base_dir, Path(audit["stage_b_receipt_path"]).resolve())
 
-        final_name = f"epoch_{tcfg.epochs:02d}.pt"
+        final_name = str(audit.get("final_ckpt_name") or f"epoch_{tcfg.epochs:02d}.pt")
         if final_name in audit["checksums"]:
-            prev_ckpt_path = tcfg.out_dir / final_name
+            prev_ckpt_path = (tcfg.out_dir / final_name).resolve()
             prev_ckpt_sha = audit["checksums"][final_name]
             prev_ckpt_arm = "raw"
 

@@ -24,13 +24,22 @@ ROTATION_OUT_JSON = ROOT / "reviews/menu_44_rotation_angles.json"
 _SAVE_LOCK = threading.Lock()
 
 
-def load_rotated_items(labels_json: Path = LABELS_2259_JSON) -> tuple[list[dict[str, Any]], dict[str, Path]]:
+def load_rotated_items(
+    labels_json: Path = LABELS_2259_JSON,
+    min_label: int = 0,
+) -> tuple[list[dict[str, Any]], dict[str, Path]]:
     data = json.loads(labels_json.read_text(encoding="utf-8"))
     labels = data.get("labels", {})
-    items: list[dict[str, Any]] = []
-    img_map: dict[str, Path] = {}
+    raw_items: list[tuple[int, str, dict[str, Any], Path]] = []
     for uid, rec in labels.items():
         if not rec.get("rotated"):
+            continue
+        lbl_raw = rec.get("label")
+        try:
+            lbl_int = int(str(lbl_raw).strip()) if lbl_raw is not None else 0
+        except ValueError:
+            lbl_int = 0
+        if min_label > 0 and lbl_int < min_label:
             continue
         rel = rec.get("upright_png_rel") or rec.get("image_rel")
         if not rel:
@@ -38,6 +47,12 @@ def load_rotated_items(labels_json: Path = LABELS_2259_JSON) -> tuple[list[dict[
         abs_p = (ROOT / rel).resolve()
         if not abs_p.is_file():
             continue
+        raw_items.append((lbl_int, uid, rec, abs_p))
+    raw_items.sort(key=lambda t: (-t[0], t[1]))
+    items: list[dict[str, Any]] = []
+    img_map: dict[str, Path] = {}
+    for lbl_int, uid, rec, abs_p in raw_items:
+        rel = rec.get("upright_png_rel") or rec.get("image_rel")
         items.append(
             {
                 "idx": len(items),
@@ -88,7 +103,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>Menu Rotation Angle Tool (44 Rotated Menus)</title>
+<title>Menu Rotation Angle Tool</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f1217; color: #e8edf3; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
@@ -428,12 +443,13 @@ def main() -> int:
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--labels-json", type=Path, default=LABELS_2259_JSON)
     ap.add_argument("--out-json", type=Path, default=ROTATION_OUT_JSON)
+    ap.add_argument("--min-label", type=int, default=0, help="Only include menus with numeric rating >= min-label")
     args = ap.parse_args()
 
     LABELS_2259_JSON = args.labels_json.resolve()
     ROTATION_OUT_JSON = args.out_json.resolve()
 
-    items, img_map = load_rotated_items(LABELS_2259_JSON)
+    items, img_map = load_rotated_items(LABELS_2259_JSON, min_label=args.min_label)
     rotations = load_saved_angles()
     server = ThreadingHTTPServer((args.host, args.port), make_handler(items, img_map, rotations))
     print(

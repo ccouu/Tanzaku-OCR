@@ -22,9 +22,9 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PREV_TARBALL = ROOT / "outputs/deployment/l4_v15_v170_ipa/l4_v15_v170_stage4_assets.tar.gz"
-SOURCE_V6_DB = ROOT / "data/processed/lexicon/culinary_menu_v6_multilang_20261204.db"
 OUT_DIR = ROOT / "outputs/deployment/l4_v15_v180_v6multilang_ipa"
+PREV_TARBALL = OUT_DIR / "l4_v15_v180_v6multilang_stage4_assets.tar.gz"
+SOURCE_V6_DB = ROOT / "data/processed/lexicon/culinary_menu_v6_multilang_20261204.db"
 STAGE_DIR = OUT_DIR / "stage"
 OUT_TARBALL = OUT_DIR / "l4_v15_v180_v6multilang_stage4_assets.tar.gz"
 
@@ -188,7 +188,7 @@ def main() -> None:
     staged_lex = STAGE_DIR / "lexicon_index_v3_22112026.json.gz"
     n_entries = export_lexicon_index_v6(staged_db, staged_lex)
 
-    # 4. Build tarball in deterministic order
+    # 4. Build tarball in deterministic order (write to temp path first so PREV_TARBALL can equal OUT_TARBALL)
     ordered_files = [
         "epoch_02.pt",
         "vocab.json",
@@ -197,9 +197,11 @@ def main() -> None:
         "culinary_menu.db",
         "menu-101.jpg",
     ]
-    with tarfile.open(OUT_TARBALL, "w:gz") as tf:
+    tmp_tarball = OUT_TARBALL.with_suffix(".gz.tmp")
+    with tarfile.open(tmp_tarball, "w:gz") as tf:
         for name in ordered_files:
             tf.add(STAGE_DIR / name, arcname=name)
+    tmp_tarball.replace(OUT_TARBALL)
 
     print(f"Exported {n_entries:,} lexicon entries to {staged_lex.name}")
     print("\nPinned file SHA-256 digests:")

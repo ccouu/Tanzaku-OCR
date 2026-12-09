@@ -1,0 +1,36 @@
+{
+  "stage": "l5_v01_s12_l4",
+  "session": "l5-v01-l4",
+  "stage_dir": "../../outputs/recognition/training_runs/l5_v01_mnv4m_20261208",
+  "source_ckpt": "../../outputs/recognition/training_runs/l5_v01_mnv4m_20261208/init/l5_mnv4m_in12k_init.pt",
+  "remote_entrypoint": "-m src.recognition.pipeline",
+  "remote_args": [
+    "pipeline",
+    "--config",
+    "payload/l5_v01_s12_colab_recipe.json",
+    "--base-dir",
+    "."
+  ],
+  "ckpt_subdirs": [
+    "stage1_clean_synth",
+    "stage2_aug_fonts"
+  ],
+  "bundle_dirs": [
+    "payload",
+    "manifests"
+  ],
+  "expected_checkpoints": [
+    "stage1_clean_synth/epoch_08.pt",
+    "stage2_aug_fonts/epoch_06.pt"
+  ],
+  "gpu": "L4",
+  "poll_interval_s": 60,
+  "stall_timeout_s": 900,
+  "allocation_retry_delays_s": [
+    30,
+    60
+  ],
+  "reuse_existing_bundle": false,
+  "verify_bundle_before_launch": true,
+  "stop_on_done": true
+}

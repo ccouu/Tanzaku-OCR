@@ -42,7 +42,7 @@ def main() -> int:
     ap.add_argument("--splits-json", type=Path, required=True)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--domain-type", default="retty_menu")
-    ap.add_argument("--model", default="gemini-2.5-flash")
+    ap.add_argument("--model", default="gemini-3.8-flash")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--confidence-threshold", type=float, default=DEFAULT_ROTATION_CONFIDENCE_THRESHOLD)
     ap.add_argument("--screen-low-max-side", type=int, default=768)

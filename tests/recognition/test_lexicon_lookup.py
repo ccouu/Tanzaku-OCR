@@ -177,6 +177,19 @@ def test_protected_spans_prices_counts_and_size_not_numeric():
         assert sz not in protected_joined
 
 
+def test_protected_spans_time_date_kanji_price_and_extended_counters():
+    smap = normalize_with_span_map("更に13:00以降来店で 10月のコッコリ 3粒 4〜6才 100円増し 五八〇 百円")
+    spans = extract_protected_spans(smap)
+    texts = [(sp.text, sp.kind) for sp in spans]
+    assert ("13:00", "numeric_sequence") in texts
+    assert ("10月", "numeric_sequence") in texts
+    assert ("3粒", "count") in texts
+    assert ("4〜6才", "count") in texts
+    assert ("100円増し", "price") in texts
+    assert ("五八〇", "price") in texts
+    assert ("百円", "price") in texts
+
+
 def test_pork_loin_example_and_short_fish_and_unknown_fallback():
     if not INDEX_PATH.is_file():
         pytest.skip("Built lexicon index not present")

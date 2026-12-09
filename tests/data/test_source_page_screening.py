@@ -619,7 +619,8 @@ def test_crop_vlm_prompt_includes_orientation_mismatch_uncertain_rule() -> None:
     prompt = build_vlm_prompt("canvas_001.png", [{"source_image": "m1.png"}], include_hints=False)
     assert "sideways, upside-down, or runs in an unexpected reading direction" in prompt
     assert "UNCERTAIN" in prompt
-    assert "four-status schema" in prompt
+    assert "five-status schema" in prompt
+    assert "MULTILINE" in prompt
     assert "sidecar orientation review" in prompt
 
 

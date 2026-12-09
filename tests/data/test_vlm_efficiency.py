@@ -186,6 +186,28 @@ def test_enrichment_realigns_off_by_one_offsets_and_lemmatized_component(tmp_pat
     assert len(client.calls) == 1
 
 
+def test_enrichment_accepts_atomic_terms_with_empty_components_list(tmp_path):
+    cache = ResultCache(tmp_path)
+    client = FakeClient([json.dumps({"items": [
+        {"id": "0", "terms": [
+            {"text": "丸干しこまい", "start": 0, "end": 6, "components": ["丸干し", "こまい"],
+             "translation": "semi-dried komai (saffron cod)", "status": "OK"},
+            {"text": "丸干し", "start": 0, "end": 3, "components": [],
+             "translation": "whole-dried fish", "status": "OK"},
+            {"text": "こまい", "start": 3, "end": 6, "components": [],
+             "translation": "saffron cod", "status": "OK"},
+        ]}
+    ]}, ensure_ascii=False)])
+    rows = [{"text": "丸干しこまい 680", "status": "OK", "split": "train", "crop_id": "a", "canvas_id": "c"}]
+    out = _enrich_texts(rows, VLMGateway(cache, "model", client), cache, "en", workers=1)
+    terms = out[0]["terms"]
+    assert [t["text"] for t in terms] == ["丸干しこまい", "丸干し", "こまい"]
+    assert terms[0]["components"] == ["丸干し", "こまい"]
+    assert terms[1]["components"] == ["丸干し"]
+    assert terms[2]["components"] == ["こまい"]
+    assert len(client.calls) == 1
+
+
 def page_record(root):
     path = root / "page.png"
     Image.new("RGB", (2400, 1600), "white").save(path)
@@ -304,3 +326,37 @@ def test_persistent_screening_review_is_not_forced_into_training(tmp_path):
     _, parsed, _ = screen_page(client, "model", build_page_screening_prompt(), rec, tmp_path / "raw", .9)
     assert parsed["effective_decision"] == "REVIEW" and not parsed["eligible_for_redetection"]
     assert len(client.calls) == 2
+
+
+def test_multiline_status_and_escaped_newline_excluded_from_ctc(tmp_path):
+    from src.data.ppocrv6_vlm_labeler import parse_slots
+
+    raw = (
+        "[01] | 生ビール | OK\n"
+        "[02] | 豚の角煮\\n800 | MULTILINE\n"
+        "[03] | 純米\\n英勲 | OK\n"
+    )
+    parsed, errors = parse_slots(raw, 3)
+    assert errors == []
+    assert parsed[1] == {"text": "生ビール", "status": "OK"}
+    assert parsed[2] == {"text": "豚の角煮\\n800", "status": "MULTILINE"}
+    # Escaped \n inside an OK line is auto-demoted to MULTILINE
+    assert parsed[3] == {"text": "純米\\n英勲", "status": "MULTILINE"}
+
+    # Full labeler run: MULTILINE is persisted in labeled_crops.jsonl, excluded from ctc_labels.txt, and not repaired
+    make_batch(tmp_path, count=3, split="train")
+    client = FakeClient([raw])
+    summary = run_vlm_labeling(out_root=tmp_path, domain="menu", enrich_terms=False,
+                               repair_rounds=1, client=client, workers=1)
+    assert summary["api_calls"] == 1  # MULTILINE is terminal, not sent for repair
+    ctc = (tmp_path / "ctc_labels.txt").read_text(encoding="utf-8").splitlines()
+    assert len(ctc) == 1 and "生ビール" in ctc[0]
+    labeled = [json.loads(s) for s in (tmp_path / "labeled_crops.jsonl").read_text(encoding="utf-8").splitlines()]
+    by_id = {r["crop_id"]: r for r in labeled}
+    assert by_id["c1"]["status"] == "MULTILINE" and by_id["c1"]["text"] == "豚の角煮\\n800"
+    assert by_id["c2"]["status"] == "MULTILINE" and by_id["c2"]["text"] == "純米\\n英勲"
+
+    # MULTILINE without an explicit \n separator is rejected for targeted repair
+    bad_parsed, bad_errors = parse_slots("[01] | ・冷やし 胡麻油 焙煎胡麻油使用 | MULTILINE\n", 1)
+    assert bad_parsed == {}
+    assert bad_errors == ["invalid_multiline_no_newline:1"]

@@ -69,6 +69,48 @@ DEFAULT_AREA_SEEDS = (
     "https://retty.me/area/PRE40/ARE127/SUB12701/",  # Fukuoka Tenjin
 )
 
+JP_TOP5_AREA_SEEDS = (
+    # Tokyo (PRE13)
+    "https://retty.me/area/PRE13/ARE15/SUB1501/",    # Shinjuku
+    "https://retty.me/area/PRE27/ARE89/SUB8901/",    # Osaka Umeda
+    "https://retty.me/area/PRE26/ARE113/SUB11301/",  # Kyoto Kawaramachi
+    "https://retty.me/area/PRE01/ARE164/SUB16401/",  # Hokkaido Sapporo
+    "https://retty.me/area/PRE40/ARE127/SUB12702/",  # Fukuoka Hakata
+    "https://retty.me/area/PRE13/ARE8/SUB801/",      # Tokyo Shibuya
+    "https://retty.me/area/PRE27/ARE91/SUB9101/",    # Osaka Namba/Shinsaibashi
+    "https://retty.me/area/PRE26/ARE113/SUB11302/",  # Kyoto Gion/Kiyamachi
+    "https://retty.me/area/PRE01/ARE164/SUB16402/",  # Hokkaido Susukino
+    "https://retty.me/area/PRE40/ARE127/SUB12701/",  # Fukuoka Tenjin
+    "https://retty.me/area/PRE13/ARE2/SUB201/",      # Tokyo Ginza/Shinbashi
+    "https://retty.me/area/PRE27/ARE92/SUB9201/",    # Osaka Tennoji
+    "https://retty.me/area/PRE26/ARE114/SUB11401/",  # Kyoto Station
+    "https://retty.me/area/PRE01/ARE164/SUB16403/",  # Hokkaido Odori
+    "https://retty.me/area/PRE40/ARE127/SUB12703/",  # Fukuoka Nakasu
+    "https://retty.me/area/PRE13/ARE5/SUB501/",      # Tokyo Ikebukuro
+    "https://retty.me/area/PRE13/ARE9/SUB901/",      # Tokyo Ueno/Asakusa
+    "https://retty.me/area/PRE13/ARE14/SUB1401/",    # Tokyo Roppongi/Azabu
+    "https://retty.me/area/PRE27/ARE90/SUB9001/",    # Osaka Kitahama/Honmachi
+    "https://retty.me/area/PRE40/ARE128/SUB12801/",  # Fukuoka Kitakyushu
+)
+
+FOREIGN_CUISINE_KEYWORDS = (
+    # Chinese / non-JP Asian
+    "中華", "中国料理", "広東", "四川", "北京", "上海", "飲茶", "点心", "香港", "台湾料理", "台湾",
+    "韓国料理", "韓国", "サムギョプサル", "チゲ", "タイ料理", "ベトナム料理", "ベトナム",
+    "インド料理", "インド", "ネパール", "ナン", "エスニック", "アジアン", "アジア料理",
+    "シンガポール", "インドネシア", "トルコ", "ケバブ", "中東", "フォー",
+    # Western / European / American / Cafe / Bakery
+    "イタリアン", "イタリア料理", "フレンチ", "フランス料理", "スペイン料理", "スペイン",
+    "ビストロ", "トラットリア", "オステリア", "ピッツァ", "ピザ", "パスタ", "バル",
+    "洋食", "西洋料理", "欧風", "アメリカン", "ハンバーガー", "バーガー", "ステーキ",
+    "メキシカン", "タコス", "ブラジル", "シュラスコ", "ドイツ料理", "ロシア料理",
+    "ギリシャ", "アイリッシュ", "パブ", "ダイナー", "ワインバー", "オイスターバー",
+    "カフェ", "喫茶", "ベーカリー", "パン屋", "ケーキ", "スイーツ", "パティスリー",
+    "ジェラート", "クレープ", "パンケーキ", "ドーナツ", "タピオカ", "紅茶", "コーヒー",
+    "pizza", "pasta", "bistro", "trattoria", "osteria", "cafe", "bakery", "burger",
+    "indian", "thai", "vietnamese", "italian", "french", "spanish", "mexican", "chinese",
+)
+
 GALLERY_ROUTE_RE = re.compile(r"^/area/(PRE\d+)/(ARE\d+)/(SUB\d+)/(\d+)/photos/?$")
 RESTAURANT_PATH_RE = re.compile(r"/area/(PRE\d+)/(ARE\d+)/(SUB\d+)/(\d+)/?")
 NUXT_SCRIPT_RE = re.compile(r"<script[^>]*\bid=['\"]__NUXT_DATA__['\"][^>]*>(.*?)</script>", re.S | re.I)
@@ -102,6 +144,21 @@ class RettyGalleryParseResult:
     candidates: tuple[RettyMenuPhotoCandidate, ...]
     discovered_restaurant_paths: tuple[str, ...]
     discovered_area_paths: tuple[str, ...]
+    cuisine_tags: tuple[str, ...] = ()
+    page_title: str = ""
+
+
+def detect_foreign_cuisine(
+    restaurant_name: str,
+    cuisine_tags: Sequence[str],
+    page_title: str = "",
+) -> str | None:
+    """Return matched foreign-cuisine keyword if restaurant appears to be Chinese/Indian/Western/foreign."""
+    haystack = " ".join([restaurant_name, page_title, *cuisine_tags]).lower()
+    for kw in FOREIGN_CUISINE_KEYWORDS:
+        if kw.lower() in haystack:
+            return kw
+    return None
 
 
 def is_allowed_host(url: str, allowed_hosts: frozenset[str]) -> bool:
@@ -251,6 +308,7 @@ def parse_retty_gallery_html(html_text: str, gallery_url: str) -> RettyGalleryPa
             total_menu_count = int(menu_obj.get("totalCount") or len(candidates))
 
     rest_name = ""
+    cuisine_tags: list[str] = []
     if page_idx is not None:
         try:
             pg = resolve_devalue_index(arr, page_idx, max_depth=16, max_nodes=35000)
@@ -263,6 +321,24 @@ def parse_retty_gallery_html(html_text: str, gallery_url: str) -> RettyGalleryPa
                         if found_id and found_id != rid:
                             raise RettyParseError(f"Restaurant ID mismatch: route={rid} vs payload={found_id}")
                         rest_name = str(r_obj.get("name") or "").strip()
+                        for cat_key in ("categories", "subCategories", "genres", "category"):
+                            cval = r_obj.get(cat_key)
+                            if isinstance(cval, list):
+                                for item in cval:
+                                    if isinstance(item, dict) and item.get("name"):
+                                        cuisine_tags.append(str(item["name"]).strip())
+                                    elif isinstance(item, str) and item.strip():
+                                        cuisine_tags.append(item.strip())
+                            elif isinstance(cval, dict) and cval.get("name"):
+                                cuisine_tags.append(str(cval["name"]).strip())
+                            elif isinstance(cval, str) and cval.strip():
+                                cuisine_tags.append(cval.strip())
+                        for mkey in ("mainCategory", "primaryCategory"):
+                            mval = r_obj.get(mkey)
+                            if isinstance(mval, dict) and mval.get("name"):
+                                cuisine_tags.append(str(mval["name"]).strip())
+                            elif isinstance(mval, str) and mval.strip():
+                                cuisine_tags.append(mval.strip())
                         if not candidates and isinstance(r_obj.get("photos"), list):
                             candidates = _extract_menu_candidates_from_list(r_obj.get("photos"), rid)
                             total_menu_count = len(candidates)
@@ -274,10 +350,12 @@ def parse_retty_gallery_html(html_text: str, gallery_url: str) -> RettyGalleryPa
     if menu_idx is None and not candidates:
         raise RettyParseError(f"Target menu key '{target_menu_key}' not found in __NUXT_DATA__")
 
-    if not rest_name:
-        tm = re.search(r"<title>(.*?)</title>", html_text, re.S | re.I)
-        if tm:
-            rest_name = html.unescape(tm.group(1)).split("|")[0].split("-")[0].strip()
+    page_title = ""
+    tm = re.search(r"<title>(.*?)</title>", html_text, re.S | re.I)
+    if tm:
+        page_title = html.unescape(tm.group(1)).strip()
+        if not rest_name:
+            rest_name = page_title.split("|")[0].split("-")[0].strip()
 
     # Discover other public restaurant paths & area paths from HTML
     rpaths = sorted({f"/area/{a}/{b}/{c}/{d}/" for a, b, c, d in RESTAURANT_PATH_RE.findall(html_text)})
@@ -293,6 +371,8 @@ def parse_retty_gallery_html(html_text: str, gallery_url: str) -> RettyGalleryPa
         candidates=tuple(candidates),
         discovered_restaurant_paths=tuple(rpaths),
         discovered_area_paths=tuple(apaths),
+        cuisine_tags=tuple(dict.fromkeys(cuisine_tags)),
+        page_title=page_title,
     )
 
 
@@ -522,7 +602,7 @@ def build_retty_review_html(dataset_root: Path, manifest: dict[str, Any]) -> dic
                 f"<div class='meta'><b>{html.escape(it['namespaced_id'])}</b> | {html.escape(it['restaurant_name'])} | "
                 f"<span class='badge {html.escape(tag)}'>{html.escape(tag.upper())}</span></div>"
                 f"<div class='sub'>Native: {it['width']}x{it['height']} (raw {it['raw_width']}x{it['raw_height']}, EXIF={it['exif_orientation']}) | "
-                f"YOLO: acc={it['crop_counts']['accepted']}, cu32={it['crop_counts']['closeup_32px']}, bl={it['crop_counts']['borderline']} | "
+                f"YOLO: acc={it['crop_counts'].get('accepted', 0)}, cu32={it['crop_counts'].get('closeup_32px', 0)}, bl={it['crop_counts'].get('borderline', 0)} | "
                 f"Reason: {html.escape(it['decision_reason'])}</div>"
                 f"<div class='sub'>Alts inspected: {it['candidates_inspected']} | "
                 f"<a href='{html.escape(img_rel)}' target='_blank' rel='noopener'>Original photo</a> | "
@@ -605,6 +685,9 @@ def run_retty_pilot(
     prior_raw_root: Path | None = None,
     import_pilot_manifest: Path | None = None,
     exclude_manifests: Sequence[Path] = (),
+    allowed_prefectures: Sequence[str] | None = None,
+    exclude_foreign_cuisine: bool = False,
+    skip_yolo_quality: bool = False,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     import shutil
@@ -616,17 +699,25 @@ def run_retty_pilot(
             f"max_photos_per_restaurant ({photo_cap}) must be >= min_photos_per_restaurant ({min_photos_per_restaurant})"
         )
     effective_max_candidates = max(int(max_candidates_per_restaurant), photo_cap)
+    allowed_pref_set = {p.strip().upper() for p in (allowed_prefectures or ()) if p.strip()}
+
+    def _pref_allowed(url_or_path: str) -> bool:
+        if not allowed_pref_set:
+            return True
+        m_p = re.search(r"/area/(PRE\d+)/", url_or_path)
+        return bool(m_p and m_p.group(1).upper() in allowed_pref_set)
 
     dataset_root = dataset_root.resolve()
     exp_root = exp_root.resolve()
     (dataset_root / "accepted").mkdir(parents=True, exist_ok=True)
-    (dataset_root / "non_qualifying").mkdir(parents=True, exist_ok=True)
-    (dataset_root / "crops/accepted").mkdir(parents=True, exist_ok=True)
-    (dataset_root / "crops/borderline").mkdir(parents=True, exist_ok=True)
+    if not skip_yolo_quality:
+        (dataset_root / "non_qualifying").mkdir(parents=True, exist_ok=True)
+        (dataset_root / "crops/accepted").mkdir(parents=True, exist_ok=True)
+        (dataset_root / "crops/borderline").mkdir(parents=True, exist_ok=True)
     exp_root.mkdir(parents=True, exist_ok=True)
 
     client = http_client or RettyHttpClient(delay_seconds=delay_seconds)
-    yolo = evaluator or YoloMenuQualityEvaluator(weights_path=DEFAULT_YOLO_WEIGHTS, confidence=0.35, imgsz=1024)
+    yolo = None if skip_yolo_quality else (evaluator or YoloMenuQualityEvaluator(weights_path=DEFAULT_YOLO_WEIGHTS, confidence=0.35, imgsz=1024))
     prior_hashes = load_prior_image_hashes(prior_raw_root) if prior_raw_root else set()
     excluded_rids: set[str] = set()
     for em in exclude_manifests:
@@ -769,12 +860,16 @@ def run_retty_pilot(
                 st["discovery_pages_fetched"] += 1
                 r_urls, p_urls = parse_retty_listing_links(body.decode("utf-8", errors="replace"))
                 for ru in r_urls:
+                    if not _pref_allowed(ru):
+                        continue
                     m_r = RESTAURANT_PATH_RE.search(ru)
                     if m_r and m_r.group(4) not in seen_rids:
                         g_url = ru.rstrip("/") + "/photos/?kind=4"
                         if g_url not in rest_queue:
                             rest_queue.append(g_url)
                 for pu in p_urls:
+                    if not _pref_allowed(pu):
+                        continue
                     if pu not in seen_disc and pu not in disc_queue:
                         disc_queue.append(pu)
                 _save_state("running")
@@ -804,17 +899,45 @@ def run_retty_pilot(
                 _save_state("running")
                 continue
 
-            # Enqueue any newly discovered related restaurants/areas
+            # Enqueue any newly discovered related restaurants/areas (respecting allowed_prefectures)
             for rp in parsed.discovered_restaurant_paths:
+                if not _pref_allowed(rp):
+                    continue
                 m_r = RESTAURANT_PATH_RE.search(rp)
                 if m_r and m_r.group(4) not in seen_rids:
                     gu = f"https://retty.me{rp.rstrip('/')}/photos/?kind=4"
                     if gu not in rest_queue:
                         rest_queue.append(gu)
             for ap in parsed.discovered_area_paths:
+                if not _pref_allowed(ap):
+                    continue
                 au = f"https://retty.me{ap}"
                 if au not in seen_disc and au not in disc_queue:
                     disc_queue.append(au)
+
+            if exclude_foreign_cuisine:
+                matched_kw = detect_foreign_cuisine(
+                    parsed.restaurant_name,
+                    parsed.cuisine_tags,
+                    parsed.page_title,
+                )
+                if matched_kw is not None:
+                    st["skip_reasons"]["foreign_cuisine_excluded"] = st["skip_reasons"].get("foreign_cuisine_excluded", 0) + 1
+                    append_jsonl(
+                        reject_log,
+                        [
+                            {
+                                "restaurant_id": rid,
+                                "restaurant_name": parsed.restaurant_name,
+                                "cuisine_tags": list(parsed.cuisine_tags),
+                                "matched_keyword": matched_kw,
+                                "gallery_url": gallery_url,
+                                "reason": "foreign_cuisine_excluded",
+                            }
+                        ],
+                    )
+                    _save_state("running")
+                    continue
 
             if not parsed.candidates:
                 st["skip_reasons"]["no_menu_photos"] = st["skip_reasons"].get("no_menu_photos", 0) + 1
@@ -878,8 +1001,21 @@ def run_retty_pilot(
                     append_jsonl(reject_log, [{"restaurant_id": rid, "photo_id": cand.photo_id, "width": im_meta["width"], "height": im_meta["height"], "reason": "below_min_native_256px"}])
                     continue
 
-                dets = yolo.detect_rgb(rgb)
-                q = evaluate_photo_quality(rgb, dets, rectify_crops=True)
+                if skip_yolo_quality or yolo is None:
+                    q = {
+                        "photo_accepted": True,
+                        "decision_reason": "skip_yolo_ppv6_downstream",
+                        "counts": {"accepted": 0, "borderline": 0},
+                        "crop_records": [],
+                        "crop_images": {},
+                    }
+                    det_sha = None
+                    det_pol = {"mode": "skip_yolo_ppv6_downstream"}
+                else:
+                    dets = yolo.detect_rgb(rgb)
+                    q = evaluate_photo_quality(rgb, dets, rectify_crops=True)
+                    det_sha = yolo.weights_sha256
+                    det_pol = yolo.policy_dict()
                 ns_id = f"retty/{rid}/{cand.photo_id}"
 
                 crop_payload: list[tuple[str, str, Image.Image]] = []
@@ -893,6 +1029,7 @@ def run_retty_pilot(
                     "namespaced_id": ns_id,
                     "restaurant_id": rid,
                     "restaurant_name": parsed.restaurant_name,
+                    "cuisine_tags": list(parsed.cuisine_tags),
                     "area_code": parsed.area_code,
                     "public_url": parsed.public_url,
                     "gallery_url": parsed.gallery_url,
@@ -903,8 +1040,8 @@ def run_retty_pilot(
                     "sha256": sha,
                     "bytes": len(blob),
                     **im_meta,
-                    "detector_sha256": yolo.weights_sha256,
-                    "detector_policy": yolo.policy_dict(),
+                    "detector_sha256": det_sha,
+                    "detector_policy": det_pol,
                     "photo_accepted": bool(q["photo_accepted"]),
                     "decision_reason": q["decision_reason"],
                     "crop_counts": q["counts"],
@@ -1007,7 +1144,7 @@ def run_retty_pilot(
         "attempted_restaurants": st["attempted_restaurants"],
         "discovery_pages_fetched": st["discovery_pages_fetched"],
         "robots_status": client.robots_status,
-        "detector_sha256": yolo.weights_sha256,
+        "detector_sha256": yolo.weights_sha256 if yolo is not None else None,
         "skip_reasons": st["skip_reasons"],
         "license": "not_established",
         "accepted_items": st["accepted_items"],

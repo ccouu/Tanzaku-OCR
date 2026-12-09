@@ -47,8 +47,8 @@ class PaddleOCRDetAdapter:
         use_official_defaults: bool = True,
         device: str = "gpu:0",
         anisotropic_multiline_split: bool = False,
-        cross_thresh: float = 0.48,
-        valley_thresh: float = 0.45,
+        cross_thresh: float = 0.70,
+        valley_thresh: float = 0.65,
     ) -> None:
         self.model_name = model_name
         self.thresh = float(thresh) if thresh is not None else None

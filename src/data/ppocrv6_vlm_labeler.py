@@ -17,10 +17,10 @@ from src.data.vlm_efficiency import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT_ROOT = ROOT / "data/processed/recognition/magazine_ppv6_20261124/ppv6_crops"
-POLICY_VERSION = "pp_crop_transcription_v2"
+POLICY_VERSION = "pp_crop_transcription_v4"
 MAGAZINE_PREAMBLE = "These are proposed Japanese magazine text regions, not restaurant menus.\n"
 MENU_PREAMBLE = "These are proposed PP-OCRv6 text regions from Japanese restaurant menus.\n"
-STATUSES = {"OK", "NOISE", "TRUNCATED", "UNCERTAIN"}
+STATUSES = {"OK", "NOISE", "TRUNCATED", "UNCERTAIN", "MULTILINE"}
 
 
 def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[str]]:
@@ -31,7 +31,7 @@ def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[
     for line in text.splitlines():
         if not line.strip():
             continue
-        match = re.fullmatch(r"\s*\[(\d+)\]\s*\|(.*)\|\s*(OK|NOISE|TRUNCATED|UNCERTAIN)\s*", line)
+        match = re.fullmatch(r"\s*\[(\d+)\]\s*\|(.*)\|\s*(OK|NOISE|TRUNCATED|UNCERTAIN|MULTILINE)\s*", line)
         if not match:
             errors.append("malformed_line")
             continue
@@ -48,6 +48,12 @@ def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[
             invalid.add(idx)
             errors.append(f"invalid_value:{idx}")
             continue
+        if status == "MULTILINE" and ("\\n" not in value and "\n" not in value):
+            invalid.add(idx)
+            errors.append(f"invalid_multiline_no_newline:{idx}")
+            continue
+        if status == "OK" and ("\\n" in value or "\n" in value):
+            status = "MULTILINE"
         found[idx] = {"text": value, "status": status}
     return found, errors
 
@@ -154,16 +160,16 @@ def _enrich_texts(rows: list[dict[str, Any]], gateway: VLMGateway, cache: Result
                     else:
                         span = _align_exact_span(text, surface, a)
                     if (span is None
-                            or not isinstance(components, list) or not components
+                            or not isinstance(components, list)
                             or any(not isinstance(c, str) or not c for c in components)
                             or term.get("status") not in ("OK", "UNCERTAIN")
                             or not isinstance(term.get("translation"), str)
                             or (term.get("status") == "OK" and not term["translation"].strip())):
                         valid = False
                         break
-                    # Keep exact substring components; fall back to [surface] if LLM lemmatized an inflected form
+                    # Keep exact substring components; fall back to [surface] for atomic terms ([]) or lemmatized forms
                     norm_components = (
-                        components if all(c in surface for c in components) else [surface]
+                        components if (components and all(c in surface for c in components)) else [surface]
                     )
                     normalized_terms.append({
                         **term,
@@ -201,7 +207,7 @@ def _enrich_texts(rows: list[dict[str, Any]], gateway: VLMGateway, cache: Result
 
 
 def run_vlm_labeling(
-    *, out_root: Path = DEFAULT_OUT_ROOT, model_name: str = "gemini-2.5-flash",
+    *, out_root: Path = DEFAULT_OUT_ROOT, model_name: str = "gemini-3.8-flash",
     workers: int = 6, domain: str = "magazine", cache_dir: Path | None = None,
     repair_rounds: int = 1, items_per_canvas: int = 25,
     enrich_terms: bool | None = None, target_language: str = "en", client: Any = None,
@@ -342,7 +348,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out-root", type=Path, default=DEFAULT_OUT_ROOT)
     p.add_argument("--domain", choices=("magazine", "menu"), default="magazine")
-    p.add_argument("--model", default="gemini-2.5-flash")
+    p.add_argument("--model", default="gemini-3.8-flash")
     p.add_argument("--workers", type=int, default=6)
     p.add_argument("--cache-dir", type=Path)
     p.add_argument("--repair-rounds", type=int, default=1)

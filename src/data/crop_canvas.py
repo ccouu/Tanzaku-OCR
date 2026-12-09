@@ -195,7 +195,7 @@ def build_vlm_prompt(canvas_name: str, items: Sequence[Dict], include_hints: boo
         "Rules:",
         f"1. Output exactly {n} lines, one for each ID from [01] to [{n:02d}] in numerical order.",
         "2. Use this exact pipe-delimited format per line:",
-        "   [ID] | <exact Japanese transcription> | <OK | TRUNCATED | NOISE | UNCERTAIN>",
+        "   [ID] | <exact Japanese transcription> | <OK | TRUNCATED | NOISE | UNCERTAIN | MULTILINE>",
         "3. Preserve exact orthographic surface forms (kanji vs. kana, full/half-width numerals, ¥ vs. 円). Do not translate or explain.",
         "4. If a crop has a cut-off character at the edge, transcribe the visible characters and mark status `TRUNCATED`.",
         "5. A detected box is NOT guaranteed to contain text. Background, wood grain, shadows, tableware, bottles, decorations and other objects may be false positives. If no text is visible, write `[ID] | | NOISE`; never invent a label to fill a slot.",
@@ -203,9 +203,10 @@ def build_vlm_prompt(canvas_name: str, items: Sequence[Dict], include_hints: boo
         "7. Vertical-column crops read top-to-bottom. Report the ID printed beside the crop, not its spatial position on the sheet.",
         "8. If text is visibly present but unreadable/ambiguous, or overlapping lines cannot be separated confidently, use status `UNCERTAIN`; transcribe only confidently readable characters or leave text empty. Do not guess, and do not call unreadable text a blank background.",
         "9. Mark `OK` only when the full visible line is confidently readable without cut-off glyphs. Class labels and detection confidence are not evidence that text exists; never transcribe contact-sheet badges or headers.",
-        "10. Source-page quality/context eligibility is tracked separately in stable-ID sidecars (`non_menu_content`, `severe_distortion`, `excessive_roll`, `source_quality_review`). Keep the four transcription statuses strictly as `OK`, `TRUNCATED`, `NOISE`, or `UNCERTAIN`: do NOT label readable non-menu or banner text as `NOISE` (`NOISE` means no visible text). Do not infer original page tilt from a rectified crop, and do not reject genuine vertical writing.",
-        "11. Orientation mismatch safeguard: if text inside a crop is visibly sideways, upside-down, or runs in an unexpected reading direction relative to its slot (horizontal row vs upright top-to-bottom vertical column), mark status `UNCERTAIN` within the existing four-status schema (`OK`, `TRUNCATED`, `NOISE`, `UNCERTAIN`) and record a separate sidecar orientation review (`crop_quality.jsonl` / `orientation_review`). Do NOT invent a fifth status and do NOT treat the three-column pipe transcript as correcting page/crop orientation.",
-        "12. Strict certainty & anti-hallucination rule (prefer UNCERTAIN over guessing): mark `OK` ONLY if you can clearly read EVERY single character stroke-by-stroke with high certainty. If a crop is blurry, heavily stylized/cursive handwritten, contains multiple stacked lines (or a vertical slice cutting across horizontal rows), or makes you uncertain about even 1-2 characters, you MUST mark status `UNCERTAIN` (dropping uncertain crops is strongly preferred over guessing). NEVER invent or autocomplete plausible Japanese menu boilerplate (e.g. 仕入れ状況により…, 天然素材…, モーニング…, デザインが変更…) from vague or partially legible strokes.",
+        "10. Source-page quality/context eligibility is tracked separately in stable-ID sidecars (`non_menu_content`, `severe_distortion`, `excessive_roll`, `source_quality_review`). Keep the five transcription statuses strictly as `OK`, `TRUNCATED`, `NOISE`, `UNCERTAIN`, or `MULTILINE`: do NOT label readable non-menu or banner text as `NOISE` (`NOISE` means no visible text). Do not infer original page tilt from a rectified crop, and do not reject genuine vertical writing.",
+        "11. Orientation mismatch safeguard: if text inside a crop is visibly sideways, upside-down, or runs in an unexpected reading direction relative to its slot (horizontal row vs upright top-to-bottom vertical column), mark status `UNCERTAIN` within the five-status schema (`OK`, `TRUNCATED`, `NOISE`, `UNCERTAIN`, `MULTILINE`) and record a separate sidecar orientation review (`crop_quality.jsonl` / `orientation_review`). Do NOT invent an orientation status and do NOT treat the three-column pipe transcript as correcting page/crop orientation.",
+        "12. Multi-line & mixed-orientation quarantine rule (`MULTILINE`): mark `MULTILINE` ONLY when (a) a crop contains 2 or more genuinely stacked rows or side-by-side columns of text (e.g. dish name on top + price below, or two adjacent vertical columns), OR (b) a crop mixes or crosses horizontal and vertical text lines (e.g. vertical dish name + horizontal price/digits, or a horizontal line crossing a vertical line). In both cases, you MUST separate the lines/segments with a literal `\\n` escape (two characters `\\` and `n`, keeping output strictly on one line, e.g. `[07] | 豚の角煮\\n800 | MULTILINE`). NEVER output `MULTILINE` without `\\n`, and NEVER join stacked or crossing lines with a space and mark `OK`. Conversely, a single horizontal row or single vertical column that merely changes font size, boldness, or spacing along the SAME reading axis (e.g. `・冷やし 胡麻油 焙煎胡麻油使用` or `コムタンクッパ ¥1000`) is a SINGLE line — mark `OK`, NOT `MULTILINE`.",
+        "13. Strict certainty & anti-hallucination rule (prefer UNCERTAIN over guessing): mark `OK` ONLY if the crop is a SINGLE line and you can clearly read EVERY single character stroke-by-stroke with high certainty. If a crop is blurry, heavily stylized/cursive handwritten, or makes you uncertain about even 1-2 characters, you MUST mark status `UNCERTAIN` (dropping uncertain crops is strongly preferred over guessing). NEVER invent or autocomplete plausible Japanese menu boilerplate (e.g. 仕入れ状況により…, 天然素材…, モーニング…, デザインが変更…) from vague or partially legible strokes.",
     ]
     flagged = [f"[{i:02d}]" for i, item in enumerate(items, 1) if item.get('review_required')]
     minor_flagged = [f"[{i:02d}]" for i, item in enumerate(items, 1) if item.get('minor_overlap_allowed')]
@@ -347,7 +348,7 @@ def parse_vlm_transcriptions(
             continue
 
         m_pipe = re.match(
-            r"^(?:(canvas_\d{3})\s*)?\[?0*(\d+)\]?\s*\|\s*(.*?)(?:\s*\|\s*(OK|TRUNCATED|NOISE|UNCERTAIN))?\s*$",
+            r"^(?:(canvas_\d{3})\s*)?\[?0*(\d+)\]?\s*\|\s*(.*?)(?:\s*\|\s*(OK|TRUNCATED|NOISE|UNCERTAIN|MULTILINE))?\s*$",
             line,
             re.IGNORECASE,
         )
@@ -361,6 +362,8 @@ def parse_vlm_transcriptions(
             slot_idx = int(m_pipe.group(2))
             text_val = m_pipe.group(3).strip()
             status_val = (m_pipe.group(4) or ("NOISE" if not text_val else "OK")).upper()
+            if status_val == "OK" and ("\\n" in text_val or "\n" in text_val):
+                status_val = "MULTILINE"
             parsed_by_canvas_slot[(cid, slot_idx)] = (text_val, status_val)
 
     keep_set = {s.upper() for s in keep_statuses}

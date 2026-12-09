@@ -345,6 +345,7 @@ def _obb_fallback_rectify(
     target_h: int,
     fallback_reason: str,
     pad_frac: float = 0.10,
+    include_source_grid: bool = False,
 ) -> dict[str, Any]:
     """Flagged OBB perspective rectification fallback (or straight-line OBB preservation) preserving natural background."""
     h_img, w_img = rgb_np.shape[:2]
@@ -366,11 +367,16 @@ def _obb_fallback_rectify(
     warped = cv2.warpPerspective(rgb_np, M, (w_est, h_est), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     pil_crop = Image.fromarray(warped)
     # Native vertical gets exactly one 90° CCW conversion when tall
-    if orientation_flag == 1 and pil_crop.height > pil_crop.width:
+    rotate_ccw = orientation_flag == 1 and pil_crop.height > pil_crop.width
+    if rotate_ccw:
         pil_crop = pil_crop.transpose(Image.Transpose.ROTATE_90)
     out_w = max(4, int(round(pil_crop.width * (target_h / max(1.0, float(pil_crop.height))))))
     strip = pil_crop.resize((out_w, target_h), Image.Resampling.BICUBIC)
     method = "straight_obb_preserved" if fallback_reason == "straight_line_envelope" else "obb_fallback"
+    mapping = {}
+    if include_source_grid:
+        from src.detection.neighbor_mask import perspective_source_grid
+        mapping["source_grid"] = perspective_source_grid(M, (w_est, h_est), strip.size, rotate_ccw)
     return {
         "strip": strip,
         "method": method,
@@ -379,6 +385,7 @@ def _obb_fallback_rectify(
         "strip_width": out_w,
         "strip_height": target_h,
         "source_polygon": pts.tolist(),
+        **mapping,
     }
 
 
@@ -389,6 +396,7 @@ def rectify_curved_line_strip(
     orientation_flag: int = 0,
     target_h: int = 64,
     force_obb: bool = False,
+    include_source_grid: bool = False,
 ) -> dict[str, Any]:
     """Rectify a straight or curved text-line polygon into an H=64 natural-background RGB strip.
 
@@ -409,6 +417,7 @@ def rectify_curved_line_strip(
             orientation_flag=orientation_flag,
             target_h=target_h,
             fallback_reason="straight_non_curved_obb" if force_obb else "straight_4pt_envelope",
+            include_source_grid=include_source_grid,
         )
 
     # PCA major axis to split contour into upper and lower paired boundaries
@@ -435,7 +444,8 @@ def rectify_curved_line_strip(
     span = u_max - u_min
     if span < 4.0:
         return _obb_fallback_rectify(
-            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="degenerate_major_axis"
+            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="degenerate_major_axis",
+            include_source_grid=include_source_grid,
         )
 
     # Intersect polygon edges with vertical slices at u_k to build pinch-free upper/lower envelopes
@@ -470,14 +480,16 @@ def rectify_curved_line_strip(
 
     if len(top_pts_2d) < 6:
         return _obb_fallback_rectify(
-            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="degenerate_boundary_chain"
+            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="degenerate_boundary_chain",
+            include_source_grid=include_source_grid,
         )
 
     med_h = float(np.median(hs_v))
     # Short/fat blobs (e.g. 2-column vertical price blocks) are never curved single-line arcs
     if med_h <= 0.0 or (span / max(med_h, 1.0)) < 2.2:
         return _obb_fallback_rectify(
-            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="short_aspect_obb"
+            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="short_aspect_obb",
+            include_source_grid=include_source_grid,
         )
 
     # Measure true interior centerline curvature against a best-fit line (ignoring noisy rounded end caps)
@@ -490,7 +502,8 @@ def rectify_curved_line_strip(
     if max_curve_dev < 0.18 * med_h:
         # Straight-line path retains canonical OBB geometry behavior
         return _obb_fallback_rectify(
-            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="straight_line_envelope"
+            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="straight_line_envelope",
+            include_source_grid=include_source_grid,
         )
 
     # Extend outward by 10% of local thickness along minor axis so curved strokes are never clipped
@@ -504,7 +517,8 @@ def rectify_curved_line_strip(
     )
     if med_h < 2.0 or arc_len < 4.0:
         return _obb_fallback_rectify(
-            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="thin_or_short_curve"
+            rgb_np, pts, orientation_flag=orientation_flag, target_h=target_h, fallback_reason="thin_or_short_curve",
+            include_source_grid=include_source_grid,
         )
 
     out_w = max(4, int(round(arc_len * (target_h / (med_h + 2.0 * pad_v)))))
@@ -535,6 +549,7 @@ def rectify_curved_line_strip(
         "source_polygon": pts.tolist(),
         "top_boundary_endpoints": [top_u[0].tolist(), top_u[-1].tolist()],
         "bottom_boundary_endpoints": [bot_u[0].tolist(), bot_u[-1].tolist()],
+        **({"source_grid": grid} if include_source_grid else {}),
     }
 
 
@@ -569,11 +584,11 @@ def split_packed_multiline_polygon(
     orig_h: int,
     *,
     orientation_flag: int | None = None,
-    cross_thresh: float = 0.48,
-    valley_thresh: float = 0.45,
-    min_valley_drop: float = 0.15,
-    min_subline_px: float = 10.0,
-    min_subline_frac: float = 0.20,
+    cross_thresh: float = 0.70,
+    valley_thresh: float = 0.65,
+    min_valley_drop: float = 0.10,
+    min_subline_px: float = 4.0,
+    min_subline_frac: float = 0.10,
     profile_percentile: float = 75.0,
     split_fontsize_jump: bool = True,
 ) -> list[np.ndarray]:

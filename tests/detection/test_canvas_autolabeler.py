@@ -60,7 +60,7 @@ def test_invalid_canvas_size_rejected(tmp_path):
 
 def test_vlm_prompt_includes_source_quality_context_and_preserves_four_statuses():
     prompt = build_vlm_prompt('canvas_001.png', [dict(source_image='menu_13000001.jpg')], include_hints=False)
-    assert '<OK | TRUNCATED | NOISE | UNCERTAIN>' in prompt
+    assert '<OK | TRUNCATED | NOISE | UNCERTAIN | MULTILINE>' in prompt
     assert 'non_menu_content' in prompt
     assert 'severe_distortion' in prompt
     assert 'excessive_roll' in prompt
