@@ -809,6 +809,7 @@ List<ObbDetection> decodePPv6ProbMap(
 
         var minX = x, maxX = x, minY = y, maxY = y;
         var pixCount = 0;
+        var compSumP = 0.0;
         final boundaryPts = <_Pt>[];
 
         while (queue.isNotEmpty) {
@@ -816,6 +817,7 @@ List<ObbDetection> decodePPv6ProbMap(
           final cy = cur ~/ w;
           final cx = cur - cy * w;
           pixCount++;
+          compSumP += chMap[cy * stride + cx];
           if (cx < minX) minX = cx;
           if (cx > maxX) maxX = cx;
           if (cy < minY) minY = cy;
@@ -846,17 +848,24 @@ List<ObbDetection> decodePPv6ProbMap(
 
         if (pixCount < 8 || (maxX - minX) < 2 || (maxY - minY) < 2) continue;
 
-        // Fast box score: mean probability inside component AABB
-        var sumP = 0.0;
-        var cntP = 0;
-        for (var yy = minY; yy <= maxY; yy++) {
-          final off = yy * stride;
-          for (var xx = minX; xx <= maxX; xx++) {
-            sumP += chMap[off + xx];
-            cntP++;
+        // 2-channel anisotropic DBNet uses component-interior mean probability (matches Python
+        // cv2.fillPoly contour score and avoids AABB background dilution on tilted thin kernels).
+        // 1-channel legacy PP-OCRv6 keeps AABB mean for backwards compatibility.
+        final double score;
+        if (isTwoChannel) {
+          score = pixCount > 0 ? compSumP / pixCount : 0.0;
+        } else {
+          var sumP = 0.0;
+          var cntP = 0;
+          for (var yy = minY; yy <= maxY; yy++) {
+            final off = yy * stride;
+            for (var xx = minX; xx <= maxX; xx++) {
+              sumP += chMap[off + xx];
+              cntP++;
+            }
           }
+          score = cntP > 0 ? sumP / cntP : 0.0;
         }
-        final score = cntP > 0 ? sumP / cntP : 0.0;
         if (score < effBoxThresh) continue;
 
         final obb = _minAreaRect(boundaryPts);
