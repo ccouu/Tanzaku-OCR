@@ -738,11 +738,23 @@ class LexiconV3Pipeline {
     return null;
   }
 
+  /// Common kanji+kana menu spelling variants that otherwise split into wrong sub-terms.
+  static const Map<String, String> _kSpellingAliases = {
+    '蟹カマ': 'カニカマ',
+    '蟹かま': 'カニカマ',
+  };
+
   /// Strip spurious OCR whitespace between Japanese/CJK/kana characters (caused by dynamic
-  /// menu kerning) while preserving spaces between two ASCII alphanumerics (e.g. `500 600`, `Hi Ball`).
+  /// menu kerning) while preserving spaces between two ASCII alphanumerics (e.g. `500 600`, `Hi Ball`),
+  /// and normalize known kanji+kana compound spelling variants.
   static String stripMenuSpaces(String input) {
-    final trimmed = input.trim();
+    var trimmed = input.trim();
     if (trimmed.isEmpty) return trimmed;
+    for (final e in _kSpellingAliases.entries) {
+      if (trimmed.contains(e.key)) {
+        trimmed = trimmed.replaceAll(e.key, e.value);
+      }
+    }
     final cps = trimmed.runes.toList();
     final out = <int>[];
     bool isAsciiAlnum(int cp) =>
@@ -1468,11 +1480,28 @@ class LexiconV3Pipeline {
   static final RegExp _kCountSuffixRe = RegExp(
     r'^(?:\d+[種点品個本切貫]盛り?|[一二三四五六七八九十]+[種点品]盛り?|ハーフ|大盛り?|小盛り?|メガ)$',
   );
+  static final RegExp _kCountOnlyRe = RegExp(
+    r'^(?:\d+[種点品個本切貫]|[一二三四五六七八九十]+[種点品])$',
+  );
+  static const Set<String> _kAssortmentJp = {'盛り合せ', '盛り合わせ', '盛合', '盛り', '盛合せ', '盛合わせ'};
+  static final RegExp _kLiquidPrepIngRe = RegExp(
+    r'\b(wine|sake|broth|dashi|soup|oil|stock|shochu|beer|vinegar|milk|cream|tea|water)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _kAsciiWordRe = RegExp(r'^[A-Za-z]{2,}$');
   static const Set<String> _kWithSuffixJp = {'添え', '掛け', 'がけ', 'のせ', '載せ', 'かけ'};
   static const Set<String> _kContainingJp = {'入り', '入'};
 
   static bool _isHeadLikeRole(String role) =>
       role == 'dish' || role == 'ingredient' || role == 'proper_brand';
+
+  static String _cleanGlossEn(String jp, String en) {
+    final t = en.trim();
+    if (jp == '冷製' && t.toLowerCase() == 'chilled preparation') {
+      return 'Chilled';
+    }
+    return t;
+  }
 
   static bool _isPreModPrep(String en) {
     final lower = en.trim().toLowerCase();
@@ -1488,9 +1517,10 @@ class LexiconV3Pipeline {
   }
 
   /// Semantic-role English phrase rewriter for Japanese head-final culinary phrases.
-  /// Preserves prices, brackets, slashes, and separators in-place while reordering
-  /// `[HEAD] + [PREP]`, `[TOPPING] + 入り + [HEAD]`, `[HEAD] + [TOPPING] + 添え/掛け`,
-  /// `[HEAD] + [sauce_flavor]`, `X + 風`, `A + と + B`, and trailing `[COUNT]`.
+  /// Preserves prices, brackets, slashes, ASCII English words, and separators while reordering
+  /// `[A] + の + [B] + [PREP]`, `[HEAD] + [PREP]`, `[TOPPING] + 入り + [HEAD]`,
+  /// `[HEAD] + [TOPPING] + 添え/掛け`, `[HEAD] + [sauce_flavor]`, `[COUNT] + [ASSORTMENT]`,
+  /// `〆 + ingredient`, `X + 風`, `A + と/× + B`, and trailing `[COUNT]`.
   static List<String> _reorderEnglishBySemanticRoles(
     List<TranslationComponent> components,
   ) {
@@ -1519,22 +1549,33 @@ class LexiconV3Pipeline {
         flushClause();
         if (c.english.isNotEmpty) out.add(c.english);
       } else if (c.kind == 'symbol') {
-        flushClause();
-        if (_kOpenBrackets.contains(c.text) ||
-            _kCloseBrackets.contains(c.text) ||
-            c.text == '/' ||
-            c.text == '／' ||
-            c.text == '〜' ||
-            c.text == '~' ||
-            c.text == '～') {
-          final sym = c.text == '／'
-              ? '/'
-              : (c.text == '〜' || c.text == '~' || c.text == '～' ? '–' : c.text);
-          out.add(sym);
+        if (c.text == '×') {
+          clause.add(const TranslationComponent(text: 'と', kind: 'particle', english: ''));
+        } else {
+          flushClause();
+          if (_kOpenBrackets.contains(c.text) ||
+              _kCloseBrackets.contains(c.text) ||
+              c.text == '/' ||
+              c.text == '／' ||
+              c.text == '〜' ||
+              c.text == '~' ||
+              c.text == '～') {
+            final sym = c.text == '／'
+                ? '/'
+                : (c.text == '〜' || c.text == '~' || c.text == '～' ? '–' : c.text);
+            out.add(sym);
+          }
         }
       } else {
-        // unmatched
-        flushClause();
+        // unmatched: preserve `×` as conjunction and pass through pure ASCII words (e.g. RED, BBQ)
+        if (c.text == '×') {
+          clause.add(const TranslationComponent(text: 'と', kind: 'particle', english: ''));
+        } else if (_kAsciiWordRe.hasMatch(c.text.trim())) {
+          flushClause();
+          out.add(c.text.trim());
+        } else {
+          flushClause();
+        }
       }
     }
     flushClause();
@@ -1544,88 +1585,143 @@ class LexiconV3Pipeline {
   static List<String> _reorderEnglishClause(List<TranslationComponent> raw) {
     // Working list of (jp, en, role, isParticle)
     final toks = <({String jp, String en, String role, bool isPart})>[];
-    for (final c in raw) {
+    for (var idx = 0; idx < raw.length; idx++) {
+      final c = raw[idx];
       if (c.kind == 'particle') {
         toks.add((jp: c.text, en: '', role: 'particle', isPart: true));
       } else {
-        toks.add((jp: c.text, en: c.english.trim(), role: c.semanticRole, isPart: false));
+        var en = _cleanGlossEn(c.text, c.english);
+        var role = c.semanticRole;
+        // Context disambiguation for `〆`: before an ingredient -> `Cured`, standalone -> `Final Course (Shime)`
+        if (c.text == '〆') {
+          final hasNextHead = idx + 1 < raw.length &&
+              raw[idx + 1].kind == 'exact' &&
+              _isHeadLikeRole(raw[idx + 1].semanticRole);
+          if (hasNextHead) {
+            en = 'Cured';
+            role = 'qualifier';
+          } else if (raw.length == 1) {
+            en = 'Final Course (Shime)';
+          }
+        }
+        toks.add((jp: c.text, en: en, role: role, isPart: false));
       }
     }
 
-    // Pass 1: Collapse `X + 風` -> `X-Style`, and handle `X + 添え/掛け` -> `with X`,
-    // and `[TOPPING] + 入り + [HEAD]` -> `[HEAD]` + deferred `with [TOPPING]`
-    final items = <({String jp, String en, String role, bool isAmp})>[];
+    // Pass 1: Keep `の` as structural marker (`isNo`), collapse `X + 風`, `X + 添え/掛け`, `[TOPPING] + 入り`
+    final items = <({String jp, String en, String role, bool isAmp, bool isNo})>[];
     final trailingWith = <String>[];
     var i = 0;
     while (i < toks.length) {
       final t = toks[i];
       if (t.isPart) {
-        if (t.jp == 'と' && items.isNotEmpty && i + 1 < toks.length && !toks[i + 1].isPart) {
-          items.add((jp: 'と', en: '&', role: 'conj', isAmp: true));
+        if (t.jp == 'と' && items.isNotEmpty && !items.last.isNo && i + 1 < toks.length && !toks[i + 1].isPart) {
+          items.add((jp: 'と', en: '&', role: 'conj', isAmp: true, isNo: false));
+        } else if (t.jp == 'の' && items.isNotEmpty && !items.last.isNo && i + 1 < toks.length && !toks[i + 1].isPart) {
+          items.add((jp: 'の', en: '', role: 'no', isAmp: false, isNo: true));
         }
-        // `の` is dropped (used structurally)
         i++;
         continue;
       }
-      // `X + 風`
-      if (t.jp == '風' && items.isNotEmpty) {
+      if (t.jp == '風' && items.isNotEmpty && !items.last.isNo && !items.last.isAmp) {
         final prev = items.removeLast();
         final base = prev.en.endsWith('-Style') || prev.en.toLowerCase().endsWith(' style')
             ? prev.en
             : '${prev.en}-Style';
-        items.add((jp: '${prev.jp}風', en: base, role: 'qualifier', isAmp: false));
+        items.add((jp: '${prev.jp}風', en: base, role: 'qualifier', isAmp: false, isNo: false));
         i++;
         continue;
       }
-      // `[TOPPING] + 添え/掛け/のせ`
-      if (_kWithSuffixJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp) {
+      if (_kWithSuffixJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo) {
         final prev = items.removeLast();
         final cleaned = prev.en.toLowerCase().startsWith('with ') ? prev.en : 'with ${prev.en}';
         trailingWith.add(cleaned);
         i++;
         continue;
       }
-      // `[TOPPING] + 入り + [HEAD]`
-      if (_kContainingJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp) {
+      if (_kContainingJp.contains(t.jp) && items.isNotEmpty && !items.last.isAmp && !items.last.isNo) {
         final prev = items.removeLast();
         final cleaned = prev.en.toLowerCase().startsWith('with ') ? prev.en : 'with ${prev.en}';
         trailingWith.add(cleaned);
         i++;
         continue;
       }
-      items.add((jp: t.jp, en: t.en, role: t.role, isAmp: false));
+      items.add((jp: t.jp, en: t.en, role: t.role, isAmp: false, isNo: false));
       i++;
     }
 
     if (items.isEmpty) return trailingWith;
 
-    // Pass 2: Pull trailing `[COUNT]` assortment (`3点盛り`, `ハーフ`) out so head-prep reordering sees true head
+    // Pass 2: Pull trailing `[COUNT] + [ASSORTMENT]` (e.g. `2種` + `盛り合せ` -> `assorted platter (2 varieties)`)
+    // or standalone trailing `[COUNT]` (`3点盛り`, `ハーフ`)
     final trailingCount = <String>[];
-    while (items.length >= 2 && _kCountSuffixRe.hasMatch(items.last.jp)) {
-      trailingCount.insert(0, '(${items.removeLast().en})');
+    if (items.length >= 3 &&
+        _kAssortmentJp.contains(items.last.jp) &&
+        _kCountOnlyRe.hasMatch(items[items.length - 2].jp)) {
+      final assort = items.removeLast();
+      final cnt = items.removeLast();
+      trailingCount.add(assort.en);
+      trailingCount.add('(${cnt.en})');
+    } else {
+      while (items.length >= 2 && _kCountSuffixRe.hasMatch(items.last.jp)) {
+        trailingCount.insert(0, '(${items.removeLast().en})');
+      }
     }
 
     // Pass 3: Convert trailing `[sauce_flavor]` after a dish/ingredient -> `with [sauce]`
     while (items.length >= 2 &&
         items.last.role == 'sauce_flavor' &&
-        _isHeadLikeRole(items[items.length - 2].role)) {
+        (_isHeadLikeRole(items[items.length - 2].role) ||
+            (items.length >= 3 &&
+                (items[items.length - 2].isNo || items[items.length - 2].isAmp) &&
+                _isHeadLikeRole(items[items.length - 3].role)))) {
       final sauce = items.removeLast();
+      if (items.isNotEmpty && (items.last.isNo || items.last.isAmp)) {
+        items.removeLast();
+      }
       final sEn = sauce.en.toLowerCase().startsWith('with ') ? sauce.en : 'with ${sauce.en}';
       trailingWith.insert(0, sEn);
     }
 
-    // Pass 4: Reorder `[HEAD/INGREDIENT] + [PREP]` -> `[PREP] [HEAD/INGREDIENT]`
-    // (only for modifier-style cooking methods like Charcoal-Grilled, Salt-Grilled, Fried, Smoked)
-    for (var k = 1; k < items.length; k++) {
-      final cur = items[k];
-      final prev = items[k - 1];
-      if (cur.role == 'preparation' &&
-          _isHeadLikeRole(prev.role) &&
-          _isPreModPrep(cur.en)) {
-        // Move preparation before the head (and before any `A & B` coordinated head)
-        var insertAt = k - 1;
-        while (insertAt >= 2 && items[insertAt - 1].isAmp) {
-          insertAt -= 2;
+    // Pass 4a: `[LEFT_BEFORE_NO] + の + [RIGHT_ING] + [PREP]` -> `[PREP] [LEFT_BEFORE_NO] in/with [RIGHT_ING]`
+    // e.g. `マッシュポテトのスモークチーズ焼き` -> `grilled Mashed potatoes with smoked cheese`
+    //      `浅利豆腐の紹興酒蒸し` -> `Steamed short-neck clam tofu in Shaoxing wine`
+    final lastNoIdx = items.lastIndexWhere((e) => e.isNo);
+    if (lastNoIdx >= 1 &&
+        items.length == lastNoIdx + 3 &&
+        items.last.role == 'preparation' &&
+        _isPreModPrep(items.last.en) &&
+        (_isHeadLikeRole(items[lastNoIdx + 1].role) ||
+            items[lastNoIdx + 1].role == 'sauce_flavor')) {
+      final prep = items.removeLast();
+      final rightIng = items.removeLast();
+      items.removeAt(lastNoIdx); // remove `の`
+      // Insert prep before the head tokens on the left (preserving leading qualifiers like `本日の`)
+      var insertAt = 0;
+      while (insertAt < items.length &&
+          (items[insertAt].role == 'qualifier' || items[insertAt].role == 'proper_origin')) {
+        insertAt++;
+      }
+      items.insert(insertAt, prep);
+      final prepWord = _kLiquidPrepIngRe.hasMatch(rightIng.en) ? 'in' : 'with';
+      trailingWith.insert(0, '$prepWord ${rightIng.en}');
+    } else {
+      // Pass 4b: `[HEAD/INGREDIENT...] + (の) + [PREP]` -> `[PREP] [HEAD/INGREDIENT...]`
+      // Walks back across consecutive head/ingredient tokens (and `A & B`) so `鶏野菜蒸し` -> `Steamed chicken vegetables`
+      for (var k = 1; k < items.length; k++) {
+        final cur = items[k];
+        if (cur.role != 'preparation' || !_isPreModPrep(cur.en)) continue;
+        final prevIdx = items[k - 1].isNo ? k - 2 : k - 1;
+        if (prevIdx < 0 || !_isHeadLikeRole(items[prevIdx].role)) continue;
+        var insertAt = prevIdx;
+        while (insertAt > 0) {
+          if (items[insertAt - 1].isAmp && insertAt >= 2 && _isHeadLikeRole(items[insertAt - 2].role)) {
+            insertAt -= 2;
+          } else if (_isHeadLikeRole(items[insertAt - 1].role)) {
+            insertAt -= 1;
+          } else {
+            break;
+          }
         }
         final prep = items.removeAt(k);
         items.insert(insertAt, prep);
@@ -1633,7 +1729,8 @@ class LexiconV3Pipeline {
     }
 
     final result = <String>[
-      for (final it in items) it.en,
+      for (final it in items)
+        if (!it.isNo) it.en,
       ...trailingWith,
       ...trailingCount,
     ];

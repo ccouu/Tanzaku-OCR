@@ -318,6 +318,53 @@ void main() {
       // A + と + B + の + [HEAD] -> A & B [HEAD]
       expect((await pipe.lookupAndFormat('マグロとアボカドのカルパッチョ')).primaryEnglish, 'Tuna & Avocado Carpaccio');
     });
+
+    test('Handles real-menu polish rules (v1.15.2): [A]の[B][PREP], [COUNT]+[ASSORT], 冷製, 〆, 蟹カマ, ASCII, ×, multi-ing prep', () async {
+      final idx = LexiconV3Index.fromTerms([
+        '燻製', 'お造り', '2種', '盛り合せ', 'マッシュポテト', 'スモークチーズ', '焼き',
+        '浅利', '豆腐', '紹興酒', '蒸し', '冷製', 'ローストビーフ', '〆', 'いわし',
+        'カニカマ', '磯辺揚げ', '白しょうゆ', '鶏', '野菜', 'セット', 'トントロ', 'ガーリックチーズ',
+      ]);
+      final store = InMemoryTranslationStore(
+        terms: const {
+          '燻製': TranslationRecord(canonicalJp: '燻製', nameEn: 'smoked', semanticRole: 'preparation'),
+          'お造り': TranslationRecord(canonicalJp: 'お造り', nameEn: 'sashimi', semanticRole: 'dish'),
+          '2種': TranslationRecord(canonicalJp: '2種', nameEn: '2 varieties', semanticRole: 'course_modifier'),
+          '盛り合せ': TranslationRecord(canonicalJp: '盛り合せ', nameEn: 'assorted platter', semanticRole: 'preparation'),
+          'マッシュポテト': TranslationRecord(canonicalJp: 'マッシュポテト', nameEn: 'Mashed potatoes', semanticRole: 'dish'),
+          'スモークチーズ': TranslationRecord(canonicalJp: 'スモークチーズ', nameEn: 'smoked cheese', semanticRole: 'ingredient'),
+          '焼き': TranslationRecord(canonicalJp: '焼き', nameEn: 'grilled', semanticRole: 'preparation'),
+          '浅利': TranslationRecord(canonicalJp: '浅利', nameEn: 'short-neck clam', semanticRole: 'ingredient'),
+          '豆腐': TranslationRecord(canonicalJp: '豆腐', nameEn: 'tofu', semanticRole: 'ingredient'),
+          '紹興酒': TranslationRecord(canonicalJp: '紹興酒', nameEn: 'Shaoxing wine', semanticRole: 'ingredient'),
+          '蒸し': TranslationRecord(canonicalJp: '蒸し', nameEn: 'Steamed', semanticRole: 'preparation'),
+          '冷製': TranslationRecord(canonicalJp: '冷製', nameEn: 'chilled preparation', semanticRole: 'qualifier'),
+          'ローストビーフ': TranslationRecord(canonicalJp: 'ローストビーフ', nameEn: 'Roast Beef', semanticRole: 'dish'),
+          '〆': TranslationRecord(canonicalJp: '〆', nameEn: 'finishing dish', semanticRole: 'course_modifier'),
+          'いわし': TranslationRecord(canonicalJp: 'いわし', nameEn: 'Sardine', semanticRole: 'ingredient'),
+          'カニカマ': TranslationRecord(canonicalJp: 'カニカマ', nameEn: 'imitation crab stick', semanticRole: 'ingredient'),
+          '磯辺揚げ': TranslationRecord(canonicalJp: '磯辺揚げ', nameEn: 'Nori tempura', semanticRole: 'preparation'),
+          '白しょうゆ': TranslationRecord(canonicalJp: '白しょうゆ', nameEn: 'white soy sauce', semanticRole: 'sauce_flavor'),
+          '鶏': TranslationRecord(canonicalJp: '鶏', nameEn: 'chicken', semanticRole: 'ingredient'),
+          '野菜': TranslationRecord(canonicalJp: '野菜', nameEn: 'vegetables', semanticRole: 'ingredient'),
+          'セット': TranslationRecord(canonicalJp: 'セット', nameEn: 'set', semanticRole: 'course_modifier'),
+          'トントロ': TranslationRecord(canonicalJp: 'トントロ', nameEn: 'fatty pork', semanticRole: 'ingredient'),
+          'ガーリックチーズ': TranslationRecord(canonicalJp: 'ガーリックチーズ', nameEn: 'Garlic cheese', semanticRole: 'sauce_flavor'),
+        },
+      );
+      final pipe = LexiconV3Pipeline(idx, store);
+
+      expect((await pipe.lookupAndFormat('燻製お造り2種盛り合せ')).primaryEnglish, 'smoked sashimi assorted platter (2 varieties)');
+      expect((await pipe.lookupAndFormat('マッシュポテトのスモークチーズ焼き')).primaryEnglish, 'grilled Mashed potatoes with smoked cheese');
+      expect((await pipe.lookupAndFormat('浅利豆腐の紹興酒蒸し')).primaryEnglish, 'Steamed short-neck clam tofu in Shaoxing wine');
+      expect((await pipe.lookupAndFormat('冷製ローストビーフの燻製')).primaryEnglish, 'Chilled smoked Roast Beef');
+      expect((await pipe.lookupAndFormat('〆いわし')).primaryEnglish, 'Cured Sardine');
+      expect((await pipe.lookupAndFormat('〆')).primaryEnglish, 'Final Course (Shime)');
+      expect((await pipe.lookupAndFormat('蟹カマ磯辺揚げ')).primaryEnglish, 'imitation crab stick Nori tempura');
+      expect((await pipe.lookupAndFormat('白しょうゆ RED')).primaryEnglish, 'white soy sauce RED');
+      expect((await pipe.lookupAndFormat('鶏野菜蒸しセット')).primaryEnglish, 'Steamed chicken vegetables set');
+      expect((await pipe.lookupAndFormat('トントロ×ガーリックチーズ')).primaryEnglish, 'fatty pork with Garlic cheese');
+    });
   });
 
   group('V5 OBB 1024 rotated NMS + IosCoreMLBackend E2E whole-page flow', () {
