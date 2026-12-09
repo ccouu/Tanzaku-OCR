@@ -583,7 +583,7 @@ void main() {
       expect(pInv.items, isEmpty);
       expect(pInv.phase, 'invalidated_reacquiring');
 
-      // 8. All-at-once mode recognizes all 5 boxes in a single native batch after fresh 1s dwell
+      // 8. All-at-once mode recognizes all 10 boxes in a single native batch after fresh dwell
       final allMode = AppSettings.defaults.copyWith(spotlightBatchMode: 'all_at_once');
       bridge.stabilityStable = true;
       await backend.runLiveSpotlightStep(
@@ -594,9 +594,9 @@ void main() {
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: allMode,
       );
       expect(bridge.fullDetectCalls, 2);
-      expect(bridge.recBatchSizes, [3, 2, 5]);
+      expect(bridge.recBatchSizes, [8, 2, 10]);
       expect(pAll.phase, 'locked');
-      expect(pAll.items, hasLength(5));
+      expect(pAll.items, hasLength(10));
 
       // 9. Stale result rejection: clearing spotlight mid-flight discards the in-flight response
       bridge.onDetectHook = () {
