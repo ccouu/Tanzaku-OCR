@@ -738,10 +738,44 @@ class LexiconV3Pipeline {
     return null;
   }
 
+  /// Strip spurious OCR whitespace between Japanese/CJK/kana characters (caused by dynamic
+  /// menu kerning) while preserving spaces between two ASCII alphanumerics (e.g. `500 600`, `Hi Ball`).
+  static String stripMenuSpaces(String input) {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final cps = trimmed.runes.toList();
+    final out = <int>[];
+    bool isAsciiAlnum(int cp) =>
+        (cp >= 0x30 && cp <= 0x39) ||
+        (cp >= 0x41 && cp <= 0x5A) ||
+        (cp >= 0x61 && cp <= 0x7A);
+    bool isSpace(int cp) =>
+        cp == 0x20 || cp == 0x3000 || cp == 0x09 || cp == 0x0A || cp == 0x0D || cp == 0x00A0;
+
+    var i = 0;
+    while (i < cps.length) {
+      if (isSpace(cps[i])) {
+        var j = i + 1;
+        while (j < cps.length && isSpace(cps[j])) {
+          j++;
+        }
+        if (out.isNotEmpty && j < cps.length && isAsciiAlnum(out.last) && isAsciiAlnum(cps[j])) {
+          out.add(0x20);
+        }
+        i = j;
+      } else {
+        out.add(cps[i]);
+        i++;
+      }
+    }
+    return String.fromCharCodes(out);
+  }
+
   /// Segment `decodedOcr` using bounded DP prioritizing longest exact lexicon matches,
   /// protected price/number spans, and particles between exact terms (preserving compounds).
   List<LexiconSegment> segment(String decodedOcr) {
-    final cps = decodedOcr.runes.toList();
+    final cleaned = stripMenuSpaces(decodedOcr);
+    final cps = cleaned.runes.toList();
     final n = cps.length;
     if (n == 0) return const [];
 
@@ -757,7 +791,7 @@ class LexiconV3Pipeline {
       cuIdx += cps[cpIdx] > 0xFFFF ? 2 : 1;
     }
     cuToCp[cuIdx] = n;
-    for (final m in _protectedPriceRe.allMatches(decodedOcr)) {
+    for (final m in _protectedPriceRe.allMatches(cleaned)) {
       final s = cuToCp[m.start];
       final e = cuToCp[m.end];
       if (s != null && e != null && e > s) {
@@ -1085,7 +1119,8 @@ class LexiconV3Pipeline {
       );
     }
 
-    final segs = segment(decodedOcr);
+    final lookupText = stripMenuSpaces(decodedOcr);
+    final segs = segment(lookupText);
     final exactTerms = {
       for (final s in segs)
         if (s.kind == 'exact') s.text,
@@ -1095,7 +1130,7 @@ class LexiconV3Pipeline {
       targetLanguage: targetLanguage,
     );
     final phrasePlan = targetLanguage == 'en'
-        ? await store.lookupPhrasePlan(decodedOcr)
+        ? await store.lookupPhrasePlan(lookupText)
         : null;
     final ambigRules = await _getAmbiguousSenses();
 
@@ -1126,7 +1161,7 @@ class LexiconV3Pipeline {
         var translated = (tr?.nameEn ?? '').trim();
         final disambig = _resolveAmbiguousSense(
           term: seg.text,
-          fullLine: decodedOcr,
+          fullLine: lookupText,
           targetLanguage: targetLanguage,
           sectionCategory: sectionCategory,
           rulesMap: ambigRules,

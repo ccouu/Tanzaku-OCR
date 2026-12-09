@@ -249,6 +249,32 @@ void main() {
       final trUnk = await pipe.lookupAndFormat('謎の未知語');
       expect(trUnk.translationStatus, 'no_lexicon_match');
     });
+
+    test('Ignores spurious OCR spaces inside Japanese terms while preserving ASCII word/number spaces', () async {
+      expect(LexiconTranslationPipeline.stripMenuSpaces('枝 豆'), '枝豆');
+      expect(LexiconTranslationPipeline.stripMenuSpaces('焼　鳥 500円'), '焼鳥500円');
+      expect(LexiconTranslationPipeline.stripMenuSpaces('500 600'), '500 600');
+      expect(LexiconTranslationPipeline.stripMenuSpaces('Hi Ball'), 'Hi Ball');
+
+      final idx = LexiconV3Index.fromTerms(['枝豆', '枝', '豆', '焼鳥', '獺祭']);
+      final store = InMemoryTranslationStore(
+        terms: const {
+          '枝豆': TranslationRecord(canonicalJp: '枝豆', nameEn: 'Edamame', readingHiragana: 'えだまめ', dbId: 1),
+          '枝': TranslationRecord(canonicalJp: '枝', nameEn: 'Branch', readingHiragana: 'えだ', dbId: 2),
+          '豆': TranslationRecord(canonicalJp: '豆', nameEn: 'Bean', readingHiragana: 'まめ', dbId: 3),
+          '焼鳥': TranslationRecord(canonicalJp: '焼鳥', nameEn: 'Yakitori', readingHiragana: 'やきとり', dbId: 4),
+          '獺祭': TranslationRecord(canonicalJp: '獺祭', nameEn: 'Dassai', readingHiragana: 'だっさい', dbId: 5),
+        },
+      );
+      final pipe = LexiconTranslationPipeline(index: idx, store: store);
+      final tr1 = await pipe.translateLine('枝 豆');
+      expect(tr1.primaryEnglish, 'Edamame');
+      expect(tr1.components.map((c) => c.text).toList(), ['枝豆']);
+
+      final tr2 = await pipe.translateLine('獺　祭 700円');
+      expect(tr2.primaryEnglish, 'Dassai ¥700');
+      expect(tr2.components.map((c) => c.text).toList(), ['獺祭', '700円']);
+    });
   });
 
   group('V5 OBB 1024 rotated NMS + IosCoreMLBackend E2E whole-page flow', () {
