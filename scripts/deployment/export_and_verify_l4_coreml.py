@@ -173,13 +173,13 @@ def verify_traced_parity(
                     if _greedy_decode(ref, i2c) != _greedy_decode(got, i2c):
                         mismatches += 1
                     cases += 1
-        # Also verify N=8 same-bucket batch parity on traced_feat
+        # Also verify N=8 same-bucket + same-orientation batch parity on traced_feat
         img8 = torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32)
-        ori8 = torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=torch.float32)
-        f8 = traced_feat(img8, ori8).numpy()
+        ori1 = torch.tensor([1.0], dtype=torch.float32)
+        f8 = traced_feat(img8, ori1).numpy()
         assert f8.shape == (8, 256, 32), f"Unexpected batch-8 feat shape {f8.shape}"
         for k in range(8):
-            f1 = traced_feat(img8[k : k + 1], ori8[k : k + 1]).numpy()
+            f1 = traced_feat(img8[k : k + 1], ori1).numpy()
             worst_abs = max(worst_abs, float(np.max(np.abs(f8[k : k + 1] - f1))))
     passed = worst_abs <= atol and mismatches == 0
     return {
@@ -207,8 +207,8 @@ def export_coreml(
     feat_path = out_fp32_dir / "RecognizerFeatureExtractor_fp32.mlpackage"
     head_path = out_fp32_dir / "RecognizerRecurrentHead_fp32.mlpackage"
 
-    # Support BOTH N=1 and true N=8 same-bucket mini-batching across all 5 buckets.
-    # Core ML allows at most one input with EnumeratedShapes, so `orientation` uses RangeDim(1..8).
+    # Support BOTH N=1 and true N=8 same-bucket, same-orientation mini-batching across all 5 buckets.
+    # Static orientation=(1,) broadcasts cleanly across N=1 and N=8 without violating Core ML shape rules.
     feat_shapes = ct.EnumeratedShapes(
         shapes=[(n, 3, 64, bw) for n in (1, 8) for bw in BUCKETS],
         default=(1, 3, 64, 128),
@@ -217,7 +217,7 @@ def export_coreml(
         traced_feat,
         inputs=[
             ct.TensorType(name="image", shape=feat_shapes, dtype=np.float32),
-            ct.TensorType(name="orientation", shape=(ct.RangeDim(lower_bound=1, upper_bound=8, default=1),), dtype=np.float32),
+            ct.TensorType(name="orientation", shape=(1,), dtype=np.float32),
         ],
         outputs=[ct.TensorType(name="temporal_features", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
@@ -313,12 +313,12 @@ def verify_coreml_predict_parity(
                             "greedy_match": ref_s == got_s,
                         }
                     )
-        # Verify N=8 Core ML mini-batch parity
+        # Verify N=8 Core ML mini-batch parity (same orientation broadcast)
         img8 = torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32).numpy()
-        ori8 = np.array([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=np.float32)
-        f8 = np.asarray(feat_ml.predict({"image": img8, "orientation": ori8})["temporal_features"], dtype=np.float32)
+        ori1 = np.array([1.0], dtype=np.float32)
+        f8 = np.asarray(feat_ml.predict({"image": img8, "orientation": ori1})["temporal_features"], dtype=np.float32)
         assert f8.shape == (8, 256, 32), f"Unexpected CoreML batch-8 shape {f8.shape}"
-        f1 = np.asarray(feat_ml.predict({"image": img8[:1], "orientation": ori8[:1]})["temporal_features"], dtype=np.float32)
+        f1 = np.asarray(feat_ml.predict({"image": img8[:1], "orientation": ori1})["temporal_features"], dtype=np.float32)
         batch8_diff = float(np.max(np.abs(f8[:1] - f1)))
 
     passed = worst_abs <= atol and mismatches == 0 and batch8_diff <= atol

@@ -444,11 +444,21 @@ final class Stage4CoreMLInference {
                 return sliced
             }
 
-            // Group singles by bucket width for true N=8 same-bucket ANE mini-batching
-            var byBucket: [Int: [SingleWork]] = [:]
+            // Group singles by (bucketW, orientation) for true N=8 same-bucket ANE mini-batching
+            // (Core ML static orientation=(1,) broadcasts across all 8 items in the batch)
+            struct BucketOriKey: Hashable, Comparable {
+                let bw: Int
+                let ori: Int
+                static func < (lhs: BucketOriKey, rhs: BucketOriKey) -> Bool {
+                    lhs.bw != rhs.bw ? lhs.bw < rhs.bw : lhs.ori < rhs.ori
+                }
+            }
+            var byBucketOri: [BucketOriKey: [SingleWork]] = [:]
             for sw in singles {
                 let bw = sw.featProvider.featureValue(for: "image")?.multiArrayValue?.shape[3].intValue ?? 128
-                byBucket[bw, default: []].append(sw)
+                let oriF = sw.featProvider.featureValue(for: "orientation")?.multiArrayValue?.dataPointer.bindMemory(to: Float.self, capacity: 1)[0] ?? 0.0
+                let key = BucketOriKey(bw: bw, ori: oriF >= 0.5 ? 1 : 0)
+                byBucketOri[key, default: []].append(sw)
             }
 
             var orderedWork: [SingleWork] = []
@@ -457,8 +467,9 @@ final class Stage4CoreMLInference {
             headProviders.reserveCapacity(singles.count)
 
             let miniBatchSize = 8
-            for bw in byBucket.keys.sorted() {
-                let group = byBucket[bw]!
+            for key in byBucketOri.keys.sorted() {
+                let bw = key.bw
+                let group = byBucketOri[key]!
                 var offset = 0
                 while offset < group.count {
                     let end = min(offset + miniBatchSize, group.count)
@@ -466,27 +477,22 @@ final class Stage4CoreMLInference {
                     offset = end
 
                     if chunk.count >= 4 {
-                        // Pack into true [8, 3, 64, bw] + [8] mini-batch for single ANE dispatch
+                        // Pack into true [8, 3, 64, bw] + static [1] orientation for single ANE dispatch
                         let imgSize = 3 * 64 * bw
                         let img8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize), 3, 64, NSNumber(value: bw)], dataType: .float32)
-                        let ori8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize)], dataType: .float32)
+                        let ori1 = try MLMultiArray(shape: [1], dataType: .float32)
+                        ori1.dataPointer.bindMemory(to: Float.self, capacity: 1)[0] = Float(key.ori)
                         let dstImg = img8.dataPointer.bindMemory(to: Float.self, capacity: miniBatchSize * imgSize)
-                        let dstOri = ori8.dataPointer.bindMemory(to: Float.self, capacity: miniBatchSize)
                         for b in 0..<miniBatchSize {
                             let sw = b < chunk.count ? chunk[b] : chunk[chunk.count - 1]
                             if let srcImgArr = sw.featProvider.featureValue(for: "image")?.multiArrayValue {
                                 let srcImg = srcImgArr.dataPointer.bindMemory(to: Float.self, capacity: imgSize)
                                 memcpy(dstImg.advanced(by: b * imgSize), srcImg, imgSize * MemoryLayout<Float>.stride)
                             }
-                            if let srcOriArr = sw.featProvider.featureValue(for: "orientation")?.multiArrayValue {
-                                dstOri[b] = srcOriArr.dataPointer.bindMemory(to: Float.self, capacity: 1)[0]
-                            } else {
-                                dstOri[b] = 0.0
-                            }
                         }
                         let prov8 = try MLDictionaryFeatureProvider(dictionary: [
                             "image": MLFeatureValue(multiArray: img8),
-                            "orientation": MLFeatureValue(multiArray: ori8),
+                            "orientation": MLFeatureValue(multiArray: ori1),
                         ])
                         let out8 = try featModel.prediction(from: prov8)
                         guard let tempFeats = out8.featureValue(for: "temporal_features")?.multiArrayValue,
