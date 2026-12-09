@@ -747,8 +747,8 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
             }
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
-                if let url = self.inference.bundledResourceURL("culinary_menu.db") {
-                    try? self.sqliteStore.openIfNeeded(url: url)
+                if let dbURL = self.inference.bundledResourceURL("culinary_menu.db") {
+                    try? self.sqliteStore.open(path: dbURL.path)
                 }
                 let rows = self.sqliteStore.lookupFishProfiles(names)
                 DispatchQueue.main.async { result(rows) }
