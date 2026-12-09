@@ -440,7 +440,7 @@ final class Stage4CoreMLInference {
                             for t in 0..<validT { dst[dstOff + t] = src[srcOff + t * s2] }
                         }
                     }
-                } else if arr.dataType == .float16 {
+                } else if #available(iOS 16.0, *), arr.dataType == .float16 {
                     let src = arr.dataPointer.bindMemory(to: UInt16.self, capacity: arr.count)
                     let baseB = batchIdx * s0
                     for c in 0..<256 {
@@ -1169,7 +1169,7 @@ final class Stage4CoreMLInference {
             return out
         }
 
-        if arr.dataType == .float16 {
+        if #available(iOS 16.0, *), arr.dataType == .float16 {
             var out = Data(count: byteCount)
             out.withUnsafeMutableBytes { outRaw in
                 let dst = outRaw.bindMemory(to: Float.self).baseAddress!
