@@ -251,10 +251,10 @@ void main() {
     });
 
     test('Ignores spurious OCR spaces inside Japanese terms while preserving ASCII word/number spaces', () async {
-      expect(LexiconTranslationPipeline.stripMenuSpaces('枝 豆'), '枝豆');
-      expect(LexiconTranslationPipeline.stripMenuSpaces('焼　鳥 500円'), '焼鳥500円');
-      expect(LexiconTranslationPipeline.stripMenuSpaces('500 600'), '500 600');
-      expect(LexiconTranslationPipeline.stripMenuSpaces('Hi Ball'), 'Hi Ball');
+      expect(LexiconV3Pipeline.stripMenuSpaces('枝 豆'), '枝豆');
+      expect(LexiconV3Pipeline.stripMenuSpaces('焼　鳥 500円'), '焼鳥500円');
+      expect(LexiconV3Pipeline.stripMenuSpaces('500 600'), '500 600');
+      expect(LexiconV3Pipeline.stripMenuSpaces('Hi Ball'), 'Hi Ball');
 
       final idx = LexiconV3Index.fromTerms(['枝豆', '枝', '豆', '焼鳥', '獺祭']);
       final store = InMemoryTranslationStore(
@@ -266,7 +266,7 @@ void main() {
           '獺祭': TranslationRecord(canonicalJp: '獺祭', nameEn: 'Dassai', readingHiragana: 'だっさい', dbId: 5),
         },
       );
-      final pipe = LexiconTranslationPipeline(index: idx, store: store);
+      final pipe = LexiconV3Pipeline(index: idx, store: store);
       final tr1 = await pipe.translateLine('枝 豆');
       expect(tr1.primaryEnglish, 'Edamame');
       expect(tr1.components.map((c) => c.text).toList(), ['枝豆']);
