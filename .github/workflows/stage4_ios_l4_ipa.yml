@@ -190,8 +190,12 @@ jobs:
             DET_PKG="$RUNNER_TEMP/ppv6_pkgs/fp32/PPOCRv6SmallDet960_fp32.mlpackage"
           fi
           xcrun coremlcompiler compile "$DET_PKG" "$STAGE_RES"
-          xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerFeatureExtractor_fp32.mlpackage" "$STAGE_RES"
-          xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerRecurrentHead_fp32.mlpackage" "$STAGE_RES"
+          if [ -d "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerUnified_fp32.mlpackage" ]; then
+            xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerUnified_fp32.mlpackage" "$STAGE_RES"
+          else
+            xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerFeatureExtractor_fp32.mlpackage" "$STAGE_RES"
+            xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerRecurrentHead_fp32.mlpackage" "$STAGE_RES"
+          fi
 
           cp "$RUNNER_TEMP/l4_assets/vocab.json" "$STAGE_RES/target_vocab_active.json"
           # Stage CharLM v3 under the exact filename expected by Stage4CoreMLInference.swift & Dart decoder

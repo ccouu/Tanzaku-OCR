@@ -204,6 +204,139 @@ class RecognizerRecurrentHeadWrapper(nn.Module):
         return logits
 
 
+class RecognizerUnifiedWrapper(nn.Module):
+    """Single unified Core ML recognizer: MNv4/ConvNeXt backbone + masked Conformer +
+    fused parenthesis folding + log_softmax + per-frame Top-K non-blank extraction.
+
+    Inputs:
+      - image: float32 `[B, 3, 64, W_bucket]` (`B in {1, 8}`, `W_bucket in {64, 128, 256, 384, 512}`)
+      - orientation: float32 `[1]` (`0.0` horizontal, `1.0` vertical, broadcast across batch)
+      - valid_lengths: float32 `[8]` (valid_T per batch slot `0..7`; slot `0` used for `B=1`)
+    Outputs:
+      - blank_logp: float32 `[B, T_bucket]` (exact CTC blank log-probability)
+      - topk_vals: float32 `[B, T_bucket, K]` (top-K non-blank log-probabilities, descending)
+      - topk_ids: int32 `[B, T_bucket, K]` (top-K non-blank vocab IDs in `1..num_classes-1`)
+    """
+
+    def __init__(
+        self,
+        source_model: MenuRecognizer,
+        *,
+        topk: int = 12,
+        fuse_log_softmax: bool = True,
+        paren_alias_pairs: tuple[tuple[int, int], ...] = (),
+        num_classes: int | None = None,
+    ) -> None:
+        super().__init__()
+        if source_model.height_pool != "conv2d_h4" or source_model.expected_h != 4:
+            raise ValueError(
+                f"Expected h4 conv2d_h4 recognizer, got height_pool={source_model.height_pool!r}, "
+                f"expected_h={source_model.expected_h}"
+            )
+        if getattr(source_model, "sequence_head", "bilstm") != "conformer" or source_model.recurrent is None:
+            raise ValueError("RecognizerUnifiedWrapper requires sequence_head='conformer'")
+        self.encoder = source_model.encoder
+        self.projection = source_model.projection
+        self.condition = source_model.condition
+        self.temporal = source_model.temporal
+        self.use_orientation = bool(source_model.use_orientation)
+        self.conformer = source_model.recurrent
+        self.classifier = source_model.classifier
+        self.topk = int(topk)
+        self.fuse_log_softmax = bool(fuse_log_softmax)
+        self.paren_alias_pairs = tuple((int(c), int(a)) for c, a in paren_alias_pairs)
+        n_cls = int(num_classes) if num_classes is not None else int(self.classifier.out_channels)
+        for idx, (cid, aid) in enumerate(self.paren_alias_pairs):
+            cm = torch.zeros((1, 1, n_cls), dtype=torch.float32)
+            cm[0, 0, cid] = 1.0
+            am = torch.zeros((1, 1, n_cls), dtype=torch.float32)
+            am[0, 0, aid] = 1.0
+            km = torch.ones((1, 1, n_cls), dtype=torch.float32)
+            km[0, 0, cid] = 0.0
+            km[0, 0, aid] = 0.0
+            self.register_buffer(f"_cm_{idx}", cm)
+            self.register_buffer(f"_am_{idx}", am)
+            self.register_buffer(f"_km_{idx}", km)
+
+    def forward(
+        self,
+        image: torch.Tensor,
+        orientation: torch.Tensor,
+        valid_lengths: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        # 1. Backbone + H4 Conv2d projection + orientation conditioning
+        feat_4d = self.encoder.forward_features(image)
+        features = self.projection(feat_4d).squeeze(2)  # [B, 256, T]
+        zeros_flag = torch.zeros_like(features[:, :1, :])
+        if self.use_orientation:
+            flag = zeros_flag + orientation.to(features.dtype).reshape(-1, 1, 1)
+        else:
+            flag = zeros_flag
+        features = self.condition(torch.cat((features, flag), dim=1))
+        features = self.temporal(features)
+
+        # 2. Dynamic-B, Dynamic-T padding masks (zero Python ints baked into trace!)
+        x = features.transpose(1, 2)  # [B, T, 256]
+        pos = torch.cumsum(torch.ones_like(x[:, :, 0]), dim=1) - 1.0  # [B, T]
+        b_idx = torch.cumsum(torch.ones_like(x[:, 0, 0]), dim=0).to(torch.int64) - 1  # [B]
+        lens = torch.index_select(valid_lengths.to(x.dtype), 0, b_idx).unsqueeze(1)  # [B, 1]
+        vm_2d = (pos < lens).to(x.dtype)  # [B, T]
+        vm = vm_2d.unsqueeze(2)  # [B, T, 1]
+        vm_ct = vm_2d.unsqueeze(1)  # [B, 1, T]
+        attn_mask = (1.0 - vm_2d).unsqueeze(1).unsqueeze(2) * (-1e4)  # [B, 1, 1, T]
+
+        # 3. Masked Conformer stack (exact parity with CompactConformerBlock)
+        B_dyn = x.shape[0]
+        T_dyn = x.shape[1]
+        for blk in self.conformer.blocks:
+            x = x + 0.5 * blk.ffn1(blk.ffn1_norm(x))
+            h = blk.attn_norm(x)
+            qkv = blk.qkv(h).reshape(B_dyn, T_dyn, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
+            q, k, v = qkv[0], qkv[1], qkv[2]
+            half = blk.head_dim // 2
+            inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, device=q.device, dtype=torch.float32) / float(half)))
+            freqs = pos.unsqueeze(-1) * inv_freq.reshape(1, 1, half)  # [B, T, half]
+            cos = freqs.cos().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
+            sin = freqs.sin().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
+            q = torch.cat((q[..., :half] * cos - q[..., half:] * sin, q[..., :half] * sin + q[..., half:] * cos), dim=-1)
+            k = torch.cat((k[..., :half] * cos - k[..., half:] * sin, k[..., :half] * sin + k[..., half:] * cos), dim=-1)
+            scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5) + attn_mask
+            attn = torch.matmul(torch.softmax(scores, dim=-1), v)
+            attn = attn.transpose(1, 2).reshape(B_dyn, T_dyn, blk.dim)
+            x = x + blk.attn_out(attn)
+
+            c_in = (blk.conv_norm(x) * vm).transpose(1, 2)  # [B, 256, T]
+            c_pw1 = blk.conv_pw1(c_in)
+            c_a, c_b = c_pw1.chunk(2, dim=1)
+            c_in = (c_a * torch.sigmoid(c_b)) * vm_ct
+            c_in = torch.nn.functional.silu(blk.conv_dw_norm(blk.conv_dw(c_in)))
+            x = x + blk.conv_pw2(c_in).transpose(1, 2) * vm
+
+            x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
+            x = blk.final_norm(x) * vm
+
+        # 4. Classifier + fused fold_parenthesis + log_softmax -> [B, T, C]
+        logits = self.classifier(x.transpose(1, 2)).transpose(1, 2)  # [B, T, C]
+        if self.fuse_log_softmax:
+            for idx, (cid, aid) in enumerate(self.paren_alias_pairs):
+                c_val = logits[:, :, cid : cid + 1]
+                a_val = logits[:, :, aid : aid + 1]
+                m_val = torch.maximum(c_val, a_val)
+                folded = m_val + torch.log(1.0 + torch.exp(-torch.abs(c_val - a_val)))
+                cm = getattr(self, f"_cm_{idx}").to(logits.dtype)
+                am = getattr(self, f"_am_{idx}").to(logits.dtype)
+                km = getattr(self, f"_km_{idx}").to(logits.dtype)
+                logits = logits * km + folded * cm + (-1e4) * am
+            logits = torch.log_softmax(logits, dim=-1)
+
+        # 5. Extract blank log-prob + top-K non-blank (values, vocab IDs 1..C-1)
+        blank_logp = logits[:, :, 0]
+        non_blank = logits[:, :, 1:]
+        topk_vals, topk_rel_ids = torch.topk(non_blank, k=self.topk, dim=-1, largest=True, sorted=True)
+        topk_ids = (topk_rel_ids + 1).to(torch.int32)
+        return blank_logp, topk_vals, topk_ids
+
+
 class DetectorOBBExportWrapper(nn.Module):
     """Fixed-1024 V5 YOLO11n-OBB raw prediction wrapper preserving class scores and radian angle.
 

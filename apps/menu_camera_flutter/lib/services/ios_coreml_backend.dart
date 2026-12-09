@@ -1129,7 +1129,9 @@ class IosCoreMLBackend implements MenuBackend {
               final cMs = ((bt['copy_ms'] as num?) ?? 0).round();
               final b8 = ((bt['b8_calls'] as num?) ?? 0).toInt();
               final b1 = ((bt['b1_calls'] as num?) ?? 0).toInt();
-              recBreakdown = 'rect=$rMs,feat=$fMs,head=$hMs,copy=$cMs,b8=$b8/b1=$b1';
+              recBreakdown = hMs > 0
+                  ? 'rect=$rMs,feat=$fMs,head=$hMs,copy=$cMs,b8=$b8/b1=$b1'
+                  : 'rect=$rMs,nn=$fMs,copy=$cMs,b8=$b8/b1=$b1';
             }
           }
 
@@ -1164,27 +1166,7 @@ class IosCoreMLBackend implements MenuBackend {
                 ),
               );
             } else {
-              final validT = (recOut['valid_T'] as num).toInt();
-              final lbBytes = recOut['logits_f32'] as Uint8List;
-              final floats = decodeNativeFloat32Bytes(lbBytes);
-              final classes = validT > 0 ? floats.length ~/ validT : 2331;
-              final isLogProbs = (recOut['is_log_probs'] as bool?) ??
-                  (validT > 0 && classes > 0 && _firstFrameIsLogProbs(floats, classes));
-              final List<List<double>> logpTC;
-              if (isLogProbs) {
-                logpTC = List<List<double>>.generate(
-                  validT,
-                  (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
-                  growable: false,
-                );
-              } else {
-                final rawTC = List<List<double>>.generate(
-                  validT,
-                  (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
-                  growable: false,
-                );
-                logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
-              }
+              final logpTC = _decodeLogpFramesFromNative(recOut, charToId);
               cropOcrList.add(
                 _CachedCropOcr(
                   detection: d,
@@ -1732,6 +1714,53 @@ class IosCoreMLBackend implements MenuBackend {
 
   int get spotlightSessionEpoch => _spotlightSessionEpoch;
 
+  /// Decode either compact unified Top-K payload (`is_topk == true`) into O(1)/O(K)
+  /// `SparseLogpFrame`s or legacy dense `logits_f32` into zero-copy `Float32List` views.
+  static List<List<double>> _decodeLogpFramesFromNative(
+    Map<String, dynamic> recOut,
+    Map<String, int> charToId,
+  ) {
+    final validT = (recOut['valid_T'] as num).toInt();
+    if (recOut['is_topk'] == true) {
+      final topk = (recOut['topk'] as num?)?.toInt() ?? 12;
+      final blanks = decodeNativeFloat32Bytes(recOut['blank_f32'] as Uint8List);
+      final vals = decodeNativeFloat32Bytes(recOut['topk_vals_f32'] as Uint8List);
+      final idsBytes = recOut['topk_ids_u16'] as Uint8List;
+      final ids = (idsBytes.offsetInBytes % 2 == 0)
+          ? idsBytes.buffer.asUint16List(idsBytes.offsetInBytes, idsBytes.lengthInBytes ~/ 2)
+          : Uint8List.fromList(idsBytes).buffer.asUint16List();
+      final numClasses = charToId.length + 1;
+      return List<List<double>>.generate(
+        validT,
+        (t) => SparseLogpFrame(
+          numClasses: numClasses,
+          blankLogp: blanks[t],
+          topIds: Uint16List.sublistView(ids, t * topk, (t + 1) * topk),
+          topVals: Float32List.sublistView(vals, t * topk, (t + 1) * topk),
+        ),
+        growable: false,
+      );
+    }
+    final lbBytes = recOut['logits_f32'] as Uint8List;
+    final floats = decodeNativeFloat32Bytes(lbBytes);
+    final classes = validT > 0 ? floats.length ~/ validT : (charToId.length + 1);
+    final isLogProbs = (recOut['is_log_probs'] as bool?) ??
+        (validT > 0 && classes > 0 && _firstFrameIsLogProbs(floats, classes));
+    if (isLogProbs) {
+      return List<List<double>>.generate(
+        validT,
+        (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+        growable: false,
+      );
+    }
+    final rawTC = List<List<double>>.generate(
+      validT,
+      (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+      growable: false,
+    );
+    return foldParenthesisAndLogSoftmax(rawTC, charToId);
+  }
+
   static bool _firstFrameIsLogProbs(Float32List floats, int classes) {
     final n = math.min(floats.length, classes);
     if (n <= 0) return false;
@@ -1895,27 +1924,7 @@ class IosCoreMLBackend implements MenuBackend {
         decodedMinMargins.add(null);
         decodedConfs.add(_spotlightKeyframeDets[selIdx].confidence);
       } else {
-        final validT = (recOut['valid_T'] as num).toInt();
-        final lbBytes = recOut['logits_f32'] as Uint8List;
-        final floats = decodeNativeFloat32Bytes(lbBytes);
-        final classes = validT > 0 ? floats.length ~/ validT : 2331;
-        final isLogProbs = (recOut['is_log_probs'] as bool?) ??
-            (validT > 0 && classes > 0 && _firstFrameIsLogProbs(floats, classes));
-        final List<List<double>> logpTC;
-        if (isLogProbs) {
-          logpTC = List<List<double>>.generate(
-            validT,
-            (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
-            growable: false,
-          );
-        } else {
-          final rawTC = List<List<double>>.generate(
-            validT,
-            (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
-            growable: false,
-          );
-          logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
-        }
+        final logpTC = _decodeLogpFramesFromNative(recOut, charToId);
         final dRes = decodeWithR1Routing(
           logpTC: logpTC,
           idToChar: idToChar,

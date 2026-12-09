@@ -6,10 +6,49 @@
 /// against frozen Python golden fixtures.
 library;
 
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 
 const double _negInf = double.negativeInfinity;
+
+/// Compact per-frame Top-K non-blank + blank log-probability view.
+/// Implements `List<double>` for seamless compatibility with all CTC/LM/Trie APIs
+/// while enabling O(1) greedy/margin and O(K) beam extraction (zero 2,331-class scans).
+class SparseLogpFrame extends ListBase<double> {
+  SparseLogpFrame({
+    required this.numClasses,
+    required this.blankLogp,
+    required this.topIds,
+    required this.topVals,
+  });
+
+  final int numClasses;
+  final double blankLogp;
+  final List<int> topIds; // length K, sorted descending by topVals, IDs in 1..numClasses-1
+  final List<double> topVals; // length K
+
+  double get _tailFloor => topVals.isNotEmpty ? (topVals.last - 1.0) : -20.0;
+
+  @override
+  int get length => numClasses;
+
+  @override
+  set length(int newLength) => throw UnsupportedError('SparseLogpFrame is immutable');
+
+  @override
+  double operator [](int index) {
+    if (index == 0) return blankLogp;
+    for (var i = 0; i < topIds.length; i++) {
+      if (topIds[i] == index) return topVals[i];
+    }
+    return _tailFloor;
+  }
+
+  @override
+  void operator []=(int index, double value) =>
+      throw UnsupportedError('SparseLogpFrame is immutable');
+}
 
 double _logSumExp2(double a, double b) {
   if (a == _negInf) return b;
@@ -94,12 +133,19 @@ String ctcGreedyDecode(
   final sb = StringBuffer();
   var prev = 0;
   for (final frame in logpTC) {
-    var bestIdx = 0;
-    var bestVal = frame[0];
-    for (var i = 1; i < frame.length; i++) {
-      if (frame[i] > bestVal) {
-        bestVal = frame[i];
-        bestIdx = i;
+    int bestIdx;
+    if (frame is SparseLogpFrame) {
+      bestIdx = (frame.topVals.isEmpty || frame.blankLogp >= frame.topVals[0])
+          ? 0
+          : frame.topIds[0];
+    } else {
+      bestIdx = 0;
+      var bestVal = frame[0];
+      for (var i = 1; i < frame.length; i++) {
+        if (frame[i] > bestVal) {
+          bestVal = frame[i];
+          bestIdx = i;
+        }
       }
     }
     if (bestIdx != 0 && bestIdx != prev) {
@@ -343,6 +389,21 @@ GreedyConfidenceResult ctcGreedyDecodeWithConfidence(
 
   for (var t = 0; t < logpTC.length; t++) {
     final row = logpTC[t];
+    if (row is SparseLogpFrame) {
+      final blk = row.blankLogp;
+      final n1 = row.topVals.isNotEmpty ? row.topVals[0] : _negInf;
+      final n2 = row.topVals.length > 1 ? row.topVals[1] : _negInf;
+      if (blk >= n1) {
+        bestIds[t] = 0;
+        bestLps[t] = blk;
+        secondLps[t] = n1;
+      } else {
+        bestIds[t] = row.topIds[0];
+        bestLps[t] = n1;
+        secondLps[t] = blk > n2 ? blk : n2;
+      }
+      continue;
+    }
     var b1 = _negInf;
     var i1 = 0;
     var b2 = _negInf;
@@ -418,6 +479,14 @@ int _extractTopKNonBlank(
   List<int> outIds,
   List<double> outVals,
 ) {
+  if (frame is SparseLogpFrame) {
+    final n = math.min(k, frame.topIds.length);
+    for (var i = 0; i < n; i++) {
+      outIds[i] = frame.topIds[i];
+      outVals[i] = frame.topVals[i];
+    }
+    return n;
+  }
   var count = 0;
   for (var c = 1; c < frame.length; c++) {
     final v = frame[c];
@@ -834,17 +903,35 @@ VisualConfidence computeVisualConfidence(List<List<double>> logpTC) {
   var prevBest = 0;
   for (final frame in logpTC) {
     if (frame.length < 2) continue;
-    var bestIdx = 0;
-    var bestVal = frame[0];
-    var secondVal = _negInf;
-    for (var i = 1; i < frame.length; i++) {
-      final v = frame[i];
-      if (v > bestVal) {
-        secondVal = bestVal;
-        bestVal = v;
-        bestIdx = i;
-      } else if (v > secondVal) {
-        secondVal = v;
+    int bestIdx;
+    double bestVal;
+    double secondVal;
+    if (frame is SparseLogpFrame) {
+      final blk = frame.blankLogp;
+      final n1 = frame.topVals.isNotEmpty ? frame.topVals[0] : _negInf;
+      final n2 = frame.topVals.length > 1 ? frame.topVals[1] : _negInf;
+      if (blk >= n1) {
+        bestIdx = 0;
+        bestVal = blk;
+        secondVal = n1;
+      } else {
+        bestIdx = frame.topIds[0];
+        bestVal = n1;
+        secondVal = blk > n2 ? blk : n2;
+      }
+    } else {
+      bestIdx = 0;
+      bestVal = frame[0];
+      secondVal = _negInf;
+      for (var i = 1; i < frame.length; i++) {
+        final v = frame[i];
+        if (v > bestVal) {
+          secondVal = bestVal;
+          bestVal = v;
+          bestIdx = i;
+        } else if (v > secondVal) {
+          secondVal = v;
+        }
       }
     }
     if (bestIdx != 0 && bestIdx != prevBest) {

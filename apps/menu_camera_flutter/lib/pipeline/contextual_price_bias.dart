@@ -104,7 +104,32 @@ BiasedDecodeOutcome decodeWithPriceBias({
   }
 
   // Re-normalize logp + bias with log_softmax per frame
-  final biasedLogp = logpTC.map((frame) {
+  final List<List<double>> biasedLogp = logpTC.map<List<double>>((frame) {
+    if (frame is SparseLogpFrame) {
+      final k = frame.topIds.length;
+      final rawBlk = frame.blankLogp + bias[0];
+      var maxV = rawBlk;
+      final rawVals = List<double>.filled(k, _negInf);
+      for (var i = 0; i < k; i++) {
+        final cid = frame.topIds[i];
+        final v = frame.topVals[i] + (cid < bias.length ? bias[cid] : 0.0);
+        rawVals[i] = v;
+        if (v > maxV) maxV = v;
+      }
+      var sumExp = rawBlk > _negInf ? math.exp(rawBlk - maxV) : 0.0;
+      for (var i = 0; i < k; i++) {
+        if (rawVals[i] > _negInf) sumExp += math.exp(rawVals[i] - maxV);
+      }
+      final lse = maxV + math.log(sumExp > 0.0 ? sumExp : 1e-12);
+      final order = List<int>.generate(k, (i) => i)
+        ..sort((a, b) => rawVals[b].compareTo(rawVals[a]));
+      return SparseLogpFrame(
+        numClasses: frame.numClasses,
+        blankLogp: rawBlk - lse,
+        topIds: [for (final i in order) frame.topIds[i]],
+        topVals: [for (final i in order) rawVals[i] - lse],
+      );
+    }
     final out = List<double>.filled(frame.length, _negInf);
     var maxV = _negInf;
     for (var i = 0; i < frame.length; i++) {

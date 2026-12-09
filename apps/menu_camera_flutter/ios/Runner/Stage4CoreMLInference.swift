@@ -24,6 +24,7 @@ final class Stage4CoreMLInference {
     private var detectorModel: MLModel?
     private var detectorCPUOnly = false
     private(set) var lastDetectorDiagnostics: [String: Any] = [:]
+    private var unifiedRecognizerModel: MLModel?
     private var featExtractorModel: MLModel?
     private var recurrentHeadModel: MLModel?
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
@@ -40,15 +41,17 @@ final class Stage4CoreMLInference {
     }
 
     func missingRequiredResources() -> [String] {
-        let required = [
+        var required = [
             "PPOCRv6SmallDet960_fp32.mlmodelc",
-            "RecognizerFeatureExtractor_fp32.mlmodelc",
-            "RecognizerRecurrentHead_fp32.mlmodelc",
             "target_vocab_active.json",
             "char_lm_4g_hp1010_v2.json.gz",
             "lexicon_index_v3_22112026.json.gz",
             "culinary_menu.db",
         ]
+        if bundledResourceURL("RecognizerUnified_fp32.mlmodelc") == nil {
+            required.append("RecognizerFeatureExtractor_fp32.mlmodelc")
+            required.append("RecognizerRecurrentHead_fp32.mlmodelc")
+        }
         return required.filter { bundledResourceURL($0) == nil }
     }
 
@@ -72,17 +75,20 @@ final class Stage4CoreMLInference {
         let cfg = MLModelConfiguration()
         cfg.computeUnits = .all
 
-        guard let featURL = bundledResourceURL("RecognizerFeatureExtractor_fp32.mlmodelc"),
-              let headURL = bundledResourceURL("RecognizerRecurrentHead_fp32.mlmodelc") else {
+        try loadDetectorIfNeeded()
+        if let unifiedURL = bundledResourceURL("RecognizerUnified_fp32.mlmodelc") {
+            unifiedRecognizerModel = try MLModel(contentsOf: unifiedURL, configuration: cfg)
+        } else if let featURL = bundledResourceURL("RecognizerFeatureExtractor_fp32.mlmodelc"),
+                  let headURL = bundledResourceURL("RecognizerRecurrentHead_fp32.mlmodelc") {
+            featExtractorModel = try MLModel(contentsOf: featURL, configuration: cfg)
+            recurrentHeadModel = try MLModel(contentsOf: headURL, configuration: cfg)
+        } else {
             throw Stage4PluginError.assetsNotBundled(missing: missingRequiredResources())
         }
-        try loadDetectorIfNeeded()
-        featExtractorModel = try MLModel(contentsOf: featURL, configuration: cfg)
-        recurrentHeadModel = try MLModel(contentsOf: headURL, configuration: cfg)
         modelsLoaded = true
     }
 
-    /// Background pre-warm: loads all 3 Core ML models and runs 1 tiny zero-tensor prediction
+    /// Background pre-warm: loads Core ML models and runs 1 tiny zero-tensor prediction
     /// per model so ANE/GPU execution plans are compiled before the user taps shutter.
     func warmupModelsIfNeeded() {
         do {
@@ -94,22 +100,36 @@ final class Stage4CoreMLInference {
                 ])
                 _ = try? det.prediction(from: detProv)
             }
-            if let feat = featExtractorModel {
+            if let unified = unifiedRecognizerModel {
                 let img = try MLMultiArray(shape: [1, 3, 64, 128], dataType: .float32)
                 let ori = try MLMultiArray(shape: [1], dataType: .float32)
                 ori[0] = 0.0
-                let featProv = try MLDictionaryFeatureProvider(dictionary: [
+                let lens = try MLMultiArray(shape: [8], dataType: .float32)
+                for i in 0..<8 { lens[i] = 32.0 }
+                let prov = try MLDictionaryFeatureProvider(dictionary: [
                     "image": MLFeatureValue(multiArray: img),
                     "orientation": MLFeatureValue(multiArray: ori),
+                    "valid_lengths": MLFeatureValue(multiArray: lens),
                 ])
-                _ = try? feat.prediction(from: featProv)
-            }
-            if let head = recurrentHeadModel {
-                let vf = try MLMultiArray(shape: [1, 256, 16], dataType: .float32)
-                let headProv = try MLDictionaryFeatureProvider(dictionary: [
-                    "valid_features": MLFeatureValue(multiArray: vf)
-                ])
-                _ = try? head.prediction(from: headProv)
+                _ = try? unified.prediction(from: prov)
+            } else {
+                if let feat = featExtractorModel {
+                    let img = try MLMultiArray(shape: [1, 3, 64, 128], dataType: .float32)
+                    let ori = try MLMultiArray(shape: [1], dataType: .float32)
+                    ori[0] = 0.0
+                    let featProv = try MLDictionaryFeatureProvider(dictionary: [
+                        "image": MLFeatureValue(multiArray: img),
+                        "orientation": MLFeatureValue(multiArray: ori),
+                    ])
+                    _ = try? feat.prediction(from: featProv)
+                }
+                if let head = recurrentHeadModel {
+                    let vf = try MLMultiArray(shape: [1, 256, 16], dataType: .float32)
+                    let headProv = try MLDictionaryFeatureProvider(dictionary: [
+                        "valid_features": MLFeatureValue(multiArray: vf)
+                    ])
+                    _ = try? head.prediction(from: headProv)
+                }
             }
         } catch {
             // Best-effort warmup; any real load error will still be surfaced on capture.
@@ -260,75 +280,150 @@ final class Stage4CoreMLInference {
         polygon: [[Double]],
         orientationFlag: Int
     ) throws -> [String: Any] {
-        try loadModelsIfNeeded()
-        guard let featModel = featExtractorModel,
-              let headModel = recurrentHeadModel,
-              let cg = sourceImage.cgImage,
-              polygon.count >= 4 else {
-            throw Stage4PluginError.inferenceFailure("Recognizer models or crop polygon invalid.")
-        }
-
-        let stripCG = try rectifyAndScaleToH64(cgImage: cg, polygon: polygon, orientationFlag: orientationFlag)
-        let previewPNG = UIImage(cgImage: stripCG).pngData() ?? Data()
-
-        if stripCG.width > 512 {
-            let ranges = computeWindowRanges(width: stripCG.width, maxWidth: 512, overlap: 100)
-            var windowPaths: [[Int]] = []
-            for r in ranges {
-                let left = r[0]
-                let right = r[1]
-                let rect = CGRect(x: left, y: 0, width: right - left, height: stripCG.height)
-                guard let winCG = stripCG.cropping(to: rect) else { continue }
-                let (logitsData, validT, numClasses) = try runSplitRecognizerOnStrip(
-                    stripCG: winCG,
-                    orientationFlag: orientationFlag,
-                    featModel: featModel,
-                    headModel: headModel
-                )
-                let path = argmaxPerFrame(logitsData: logitsData, validT: validT, classes: numClasses)
-                windowPaths.append(path)
-            }
-            return [
-                "multi_window": true,
-                "window_count": ranges.count,
-                "window_ranges": ranges,
-                "window_paths": windowPaths,
-                "valid_T": 0,
-                "logits_f32": FlutterStandardTypedData(bytes: Data()),
-                "crop_preview_png": FlutterStandardTypedData(bytes: previewPNG),
-            ]
-        }
-
-        let (logitsData, validT, _) = try runSplitRecognizerOnStrip(
-            stripCG: stripCG,
-            orientationFlag: orientationFlag,
-            featModel: featModel,
-            headModel: headModel
+        let batch = try recognizeCropBatch(
+            sourceImage: sourceImage,
+            crops: [(polygon: polygon, orientationFlag: orientationFlag)],
+            includePreviewPng: true
         )
-        return [
-            "multi_window": false,
-            "window_count": 1,
-            "window_ranges": [],
-            "window_paths": [],
-            "valid_T": validT,
-            "logits_f32": FlutterStandardTypedData(bytes: logitsData),
-            "crop_preview_png": FlutterStandardTypedData(bytes: previewPNG),
-        ]
+        guard let first = batch.first else {
+            throw Stage4PluginError.inferenceFailure("Empty crop recognition output.")
+        }
+        return first
     }
 
-    /// Batched page-level crop recognition: decodes source CGImage ONCE, rectifies all crops,
-    /// and executes single-window strips via Core ML `predictions(fromBatch:)` while preserving
-    /// exact stride-aware `valid_T` prefix slicing and multi-window (>512px) handling.
+    /// Extract compact per-frame Top-K payload for one batch element `batchIdx` across `0..<validT`.
+    private func extractUnifiedTopK(
+        blankArr: MLMultiArray,
+        valsArr: MLMultiArray,
+        idsArr: MLMultiArray,
+        batchIdx: Int,
+        validT: Int
+    ) -> (blankData: Data, valsData: Data, idsData: Data, topk: Int) {
+        let topk = valsArr.shape.count >= 3 ? valsArr.shape[2].intValue : 12
+        var blankOut = Data(count: validT * MemoryLayout<Float>.stride)
+        var valsOut = Data(count: validT * topk * MemoryLayout<Float>.stride)
+        var idsOut = Data(count: validT * topk * MemoryLayout<UInt16>.stride)
+
+        let bS0 = blankArr.strides[0].intValue
+        let bS1 = blankArr.strides[1].intValue
+        let vS0 = valsArr.strides[0].intValue
+        let vS1 = valsArr.strides[1].intValue
+        let vS2 = valsArr.strides[2].intValue
+        let iS0 = idsArr.strides[0].intValue
+        let iS1 = idsArr.strides[1].intValue
+        let iS2 = idsArr.strides[2].intValue
+
+        blankOut.withUnsafeMutableBytes { bRaw in
+            let dst = bRaw.bindMemory(to: Float.self).baseAddress!
+            let baseB = batchIdx * bS0
+            if blankArr.dataType == .float32 {
+                let src = blankArr.dataPointer.assumingMemoryBound(to: Float.self)
+                if bS1 == 1 {
+                    memcpy(dst, src.advanced(by: baseB), validT * MemoryLayout<Float>.stride)
+                } else {
+                    for t in 0..<validT { dst[t] = src[baseB + t * bS1] }
+                }
+            } else if #available(iOS 16.0, *), blankArr.dataType == .float16 {
+                let src = blankArr.dataPointer.assumingMemoryBound(to: UInt16.self)
+                for t in 0..<validT { dst[t] = Float(Float16(bitPattern: src[baseB + t * bS1])) }
+            } else {
+                for t in 0..<validT { dst[t] = blankArr[[NSNumber(value: batchIdx), NSNumber(value: t)]].floatValue }
+            }
+        }
+
+        valsOut.withUnsafeMutableBytes { vRaw in
+            let dst = vRaw.bindMemory(to: Float.self).baseAddress!
+            let baseV = batchIdx * vS0
+            if valsArr.dataType == .float32 {
+                let src = valsArr.dataPointer.assumingMemoryBound(to: Float.self)
+                if vS2 == 1 {
+                    let rowBytes = topk * MemoryLayout<Float>.stride
+                    for t in 0..<validT {
+                        memcpy(dst.advanced(by: t * topk), src.advanced(by: baseV + t * vS1), rowBytes)
+                    }
+                } else {
+                    for t in 0..<validT {
+                        let sRow = baseV + t * vS1
+                        let dRow = t * topk
+                        for k in 0..<topk { dst[dRow + k] = src[sRow + k * vS2] }
+                    }
+                }
+            } else if #available(iOS 16.0, *), valsArr.dataType == .float16 {
+                let src = valsArr.dataPointer.assumingMemoryBound(to: UInt16.self)
+                for t in 0..<validT {
+                    let sRow = baseV + t * vS1
+                    let dRow = t * topk
+                    for k in 0..<topk { dst[dRow + k] = Float(Float16(bitPattern: src[sRow + k * vS2])) }
+                }
+            } else {
+                for t in 0..<validT {
+                    let dRow = t * topk
+                    for k in 0..<topk {
+                        dst[dRow + k] = valsArr[[NSNumber(value: batchIdx), NSNumber(value: t), NSNumber(value: k)]].floatValue
+                    }
+                }
+            }
+        }
+
+        idsOut.withUnsafeMutableBytes { iRaw in
+            let dst = iRaw.bindMemory(to: UInt16.self).baseAddress!
+            let baseI = batchIdx * iS0
+            if idsArr.dataType == .int32 {
+                let src = idsArr.dataPointer.assumingMemoryBound(to: Int32.self)
+                for t in 0..<validT {
+                    let sRow = baseI + t * iS1
+                    let dRow = t * topk
+                    for k in 0..<topk {
+                        let v = src[sRow + k * iS2]
+                        dst[dRow + k] = UInt16(clamping: v)
+                    }
+                }
+            } else {
+                for t in 0..<validT {
+                    let dRow = t * topk
+                    for k in 0..<topk {
+                        let v = idsArr[[NSNumber(value: batchIdx), NSNumber(value: t), NSNumber(value: k)]].intValue
+                        dst[dRow + k] = UInt16(clamping: v)
+                    }
+                }
+            }
+        }
+        return (blankOut, valsOut, idsOut, topk)
+    }
+
+    private func argmaxPerFrameFromTopK(blankData: Data, valsData: Data, idsData: Data, validT: Int, topk: Int) -> [Int] {
+        var path = [Int](repeating: 0, count: validT)
+        blankData.withUnsafeBytes { bRaw in
+            valsData.withUnsafeBytes { vRaw in
+                idsData.withUnsafeBytes { iRaw in
+                    let bPtr = bRaw.bindMemory(to: Float.self)
+                    let vPtr = vRaw.bindMemory(to: Float.self)
+                    let iPtr = iRaw.bindMemory(to: UInt16.self)
+                    for t in 0..<validT {
+                        let bLp = bPtr[t]
+                        let topLp = vPtr[t * topk]
+                        path[t] = bLp >= topLp ? 0 : Int(iPtr[t * topk])
+                    }
+                }
+            }
+        }
+        return path
+    }
+
+    /// Batched page-level crop recognition: parallel CPU/CoreImage rectification +
+    /// unified N=8 Core ML inference (or split fallback) with compact Top-K output.
     func recognizeCropBatch(
         sourceImage: UIImage,
         crops: [(polygon: [[Double]], orientationFlag: Int)],
         includePreviewPng: Bool = false
     ) throws -> [[String: Any]] {
         try loadModelsIfNeeded()
-        guard let featModel = featExtractorModel,
-              let headModel = recurrentHeadModel,
-              let cg = sourceImage.cgImage else {
-            throw Stage4PluginError.inferenceFailure("Recognizer models or source CGImage unavailable.")
+        guard let cg = sourceImage.cgImage else {
+            throw Stage4PluginError.inferenceFailure("Source CGImage unavailable.")
+        }
+        let unifiedModel = unifiedRecognizerModel
+        if unifiedModel == nil && (featExtractorModel == nil || recurrentHeadModel == nil) {
+            throw Stage4PluginError.inferenceFailure("Recognizer Core ML model unavailable.")
         }
         if crops.isEmpty { return [] }
 
@@ -340,8 +435,18 @@ final class Stage4CoreMLInference {
             let previewPNG: Data
             let featProvider: MLDictionaryFeatureProvider
         }
-        var singles: [SingleWork] = []
-        singles.reserveCapacity(crops.count)
+        struct MultiWork {
+            let idx: Int
+            let stripCG: CGImage
+            let orientationFlag: Int
+            let previewPNG: Data
+        }
+        enum PrepItem {
+            case none
+            case single(SingleWork)
+            case multi(MultiWork)
+            case failure(Error)
+        }
 
         // Precompute expanded AABBs for fast neighbor overlap detection
         var expandedAABBs: [(minX: Double, minY: Double, maxX: Double, maxY: Double)] = []
@@ -358,66 +463,231 @@ final class Stage4CoreMLInference {
             expandedAABBs.append((minX - padX, minY - padY, maxX + padX, maxY + padY))
         }
 
-        for (i, item) in crops.enumerated() {
-            guard item.polygon.count >= 4 else {
-                throw Stage4PluginError.inferenceFailure("Invalid crop polygon at index \(i).")
-            }
-            let boxI = expandedAABBs[i]
-            var neighborPolys: [[[Double]]] = []
-            for j in 0..<crops.count where j != i {
-                let boxJ = expandedAABBs[j]
-                if boxI.minX <= boxJ.maxX && boxI.maxX >= boxJ.minX &&
-                   boxI.minY <= boxJ.maxY && boxI.maxY >= boxJ.minY {
-                    neighborPolys.append(crops[j].polygon)
+        // Parallelize crop perspective rectification + H64 scaling + normalization across CPU cores!
+        var prepared = Array<PrepItem>(repeating: .none, count: crops.count)
+        prepared.withUnsafeMutableBufferPointer { buf in
+            DispatchQueue.concurrentPerform(iterations: crops.count) { i in
+                let item = crops[i]
+                guard item.polygon.count >= 4 else {
+                    buf[i] = .failure(Stage4PluginError.inferenceFailure("Invalid crop polygon at index \(i)."))
+                    return
+                }
+                let boxI = expandedAABBs[i]
+                var neighborPolys: [[[Double]]] = []
+                for j in 0..<crops.count where j != i {
+                    let boxJ = expandedAABBs[j]
+                    if boxI.minX <= boxJ.maxX && boxI.maxX >= boxJ.minX &&
+                       boxI.minY <= boxJ.maxY && boxI.maxY >= boxJ.minY {
+                        neighborPolys.append(crops[j].polygon)
+                    }
+                }
+                do {
+                    let stripCG = try self.rectifyAndScaleToH64(
+                        cgImage: cg,
+                        polygon: item.polygon,
+                        orientationFlag: item.orientationFlag,
+                        neighborPolygons: neighborPolys
+                    )
+                    let previewPNG = includePreviewPng ? (UIImage(cgImage: stripCG).pngData() ?? Data()) : Data()
+                    if stripCG.width > 512 {
+                        buf[i] = .multi(MultiWork(idx: i, stripCG: stripCG, orientationFlag: item.orientationFlag, previewPNG: previewPNG))
+                    } else {
+                        let (featProvider, validT) = try self.buildFeatureExtractorInput(stripCG: stripCG, orientationFlag: item.orientationFlag)
+                        buf[i] = .single(SingleWork(idx: i, validT: validT, previewPNG: previewPNG, featProvider: featProvider))
+                    }
+                } catch {
+                    buf[i] = .failure(error)
                 }
             }
-            let stripCG = try rectifyAndScaleToH64(
-                cgImage: cg,
-                polygon: item.polygon,
-                orientationFlag: item.orientationFlag,
-                neighborPolygons: neighborPolys
-            )
-            let previewPNG = includePreviewPng ? (UIImage(cgImage: stripCG).pngData() ?? Data()) : Data()
+        }
 
-            if stripCG.width > 512 {
-                let ranges = computeWindowRanges(width: stripCG.width, maxWidth: 512, overlap: 100)
-                var windowPaths: [[Int]] = []
-                for r in ranges {
-                    let left = r[0]
-                    let right = r[1]
-                    let rect = CGRect(x: left, y: 0, width: right - left, height: stripCG.height)
-                    guard let winCG = stripCG.cropping(to: rect) else { continue }
+        var singles: [SingleWork] = []
+        singles.reserveCapacity(crops.count)
+        var multis: [MultiWork] = []
+        for p in prepared {
+            switch p {
+            case .single(let sw): singles.append(sw)
+            case .multi(let mw): multis.append(mw)
+            case .failure(let err): throw err
+            case .none: break
+            }
+        }
+        let rectMs = (CFAbsoluteTimeGetCurrent() - tRectStart) * 1000.0
+
+        // Handle rare >512px multi-window lines
+        for mw in multis {
+            let ranges = computeWindowRanges(width: mw.stripCG.width, maxWidth: 512, overlap: 100)
+            var windowPaths: [[Int]] = []
+            for r in ranges {
+                let left = r[0]
+                let right = r[1]
+                let rect = CGRect(x: left, y: 0, width: right - left, height: mw.stripCG.height)
+                guard let winCG = mw.stripCG.cropping(to: rect) else { continue }
+                if let uModel = unifiedModel {
+                    let (prov, validT) = try buildFeatureExtractorInput(stripCG: winCG, orientationFlag: mw.orientationFlag)
+                    let lens8 = try MLMultiArray(shape: [8], dataType: .float32)
+                    let lPtr = lens8.dataPointer.bindMemory(to: Float.self, capacity: 8)
+                    for k in 0..<8 { lPtr[k] = Float(validT) }
+                    let uProv = try MLDictionaryFeatureProvider(dictionary: [
+                        "image": prov.featureValue(for: "image")!,
+                        "orientation": prov.featureValue(for: "orientation")!,
+                        "valid_lengths": MLFeatureValue(multiArray: lens8),
+                    ])
+                    let out = try uModel.prediction(from: uProv)
+                    if let bArr = out.featureValue(for: "blank_logp")?.multiArrayValue,
+                       let vArr = out.featureValue(for: "topk_vals")?.multiArrayValue,
+                       let iArr = out.featureValue(for: "topk_ids")?.multiArrayValue {
+                        let (bD, vD, iD, topk) = extractUnifiedTopK(blankArr: bArr, valsArr: vArr, idsArr: iArr, batchIdx: 0, validT: validT)
+                        windowPaths.append(argmaxPerFrameFromTopK(blankData: bD, valsData: vD, idsData: iD, validT: validT, topk: topk))
+                    }
+                } else if let featModel = featExtractorModel, let headModel = recurrentHeadModel {
                     let (logitsData, validT, numClasses) = try runSplitRecognizerOnStrip(
                         stripCG: winCG,
-                        orientationFlag: item.orientationFlag,
+                        orientationFlag: mw.orientationFlag,
                         featModel: featModel,
                         headModel: headModel
                     )
                     windowPaths.append(argmaxPerFrame(logitsData: logitsData, validT: validT, classes: numClasses))
                 }
-                results[i] = [
-                    "multi_window": true,
-                    "window_count": ranges.count,
-                    "window_ranges": ranges,
-                    "window_paths": windowPaths,
-                    "valid_T": 0,
-                    "logits_f32": FlutterStandardTypedData(bytes: Data()),
-                    "crop_preview_png": FlutterStandardTypedData(bytes: previewPNG),
-                ]
-            } else {
-                let (featProvider, validT) = try buildFeatureExtractorInput(stripCG: stripCG, orientationFlag: item.orientationFlag)
-                singles.append(SingleWork(idx: i, validT: validT, previewPNG: previewPNG, featProvider: featProvider))
             }
+            results[mw.idx] = [
+                "multi_window": true,
+                "window_count": ranges.count,
+                "window_ranges": ranges,
+                "window_paths": windowPaths,
+                "valid_T": 0,
+                "logits_f32": FlutterStandardTypedData(bytes: Data()),
+                "crop_preview_png": FlutterStandardTypedData(bytes: mw.previewPNG),
+            ]
         }
 
-        let rectMs = (CFAbsoluteTimeGetCurrent() - tRectStart) * 1000.0
         var featMs = 0.0
         var headMs = 0.0
         var copyMs = 0.0
         var b8Calls = 0
         var b1Calls = 0
 
-        if !singles.isEmpty {
+        if !singles.isEmpty, let uModel = unifiedModel {
+            // UNIFIED SINGLE-MODEL N=8 PATH (Backbone + Masked Conformer + Fused LogSoftmax + Top-K)
+            struct BucketOriKey: Hashable, Comparable {
+                let bw: Int
+                let ori: Int
+                static func < (lhs: BucketOriKey, rhs: BucketOriKey) -> Bool {
+                    lhs.bw != rhs.bw ? lhs.bw < rhs.bw : lhs.ori < rhs.ori
+                }
+            }
+            var byBucketOri: [BucketOriKey: [SingleWork]] = [:]
+            for sw in singles {
+                let bw = sw.featProvider.featureValue(for: "image")?.multiArrayValue?.shape[3].intValue ?? 128
+                let oriF = sw.featProvider.featureValue(for: "orientation")?.multiArrayValue?.dataPointer.bindMemory(to: Float.self, capacity: 1)[0] ?? 0.0
+                let key = BucketOriKey(bw: bw, ori: oriF >= 0.5 ? 1 : 0)
+                byBucketOri[key, default: []].append(sw)
+            }
+
+            let miniBatchSize = 8
+            for key in byBucketOri.keys.sorted() {
+                let bw = key.bw
+                let group = byBucketOri[key]!
+                var offset = 0
+                while offset < group.count {
+                    let end = min(offset + miniBatchSize, group.count)
+                    let chunk = Array(group[offset..<end])
+                    offset = end
+
+                    if chunk.count >= 4 {
+                        b8Calls += 1
+                        let tInfStart = CFAbsoluteTimeGetCurrent()
+                        let imgSize = 3 * 64 * bw
+                        let img8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize), 3, 64, NSNumber(value: bw)], dataType: .float32)
+                        let ori1 = try MLMultiArray(shape: [1], dataType: .float32)
+                        ori1.dataPointer.bindMemory(to: Float.self, capacity: 1)[0] = Float(key.ori)
+                        let lens8 = try MLMultiArray(shape: [8], dataType: .float32)
+                        let lPtr = lens8.dataPointer.bindMemory(to: Float.self, capacity: 8)
+                        let dstImg = img8.dataPointer.bindMemory(to: Float.self, capacity: miniBatchSize * imgSize)
+                        for b in 0..<miniBatchSize {
+                            let sw = b < chunk.count ? chunk[b] : chunk[chunk.count - 1]
+                            lPtr[b] = Float(sw.validT)
+                            if let srcImgArr = sw.featProvider.featureValue(for: "image")?.multiArrayValue {
+                                let srcImg = srcImgArr.dataPointer.bindMemory(to: Float.self, capacity: imgSize)
+                                memcpy(dstImg.advanced(by: b * imgSize), srcImg, imgSize * MemoryLayout<Float>.stride)
+                            }
+                        }
+                        let prov8 = try MLDictionaryFeatureProvider(dictionary: [
+                            "image": MLFeatureValue(multiArray: img8),
+                            "orientation": MLFeatureValue(multiArray: ori1),
+                            "valid_lengths": MLFeatureValue(multiArray: lens8),
+                        ])
+                        let out8 = try uModel.prediction(from: prov8)
+                        featMs += (CFAbsoluteTimeGetCurrent() - tInfStart) * 1000.0
+
+                        let tCpStart = CFAbsoluteTimeGetCurrent()
+                        guard let bArr = out8.featureValue(for: "blank_logp")?.multiArrayValue,
+                              let vArr = out8.featureValue(for: "topk_vals")?.multiArrayValue,
+                              let iArr = out8.featureValue(for: "topk_ids")?.multiArrayValue else {
+                            throw Stage4PluginError.inferenceFailure("Missing unified Top-K outputs.")
+                        }
+                        for (b, sw) in chunk.enumerated() {
+                            let (bData, vData, iData, topk) = extractUnifiedTopK(
+                                blankArr: bArr, valsArr: vArr, idsArr: iArr, batchIdx: b, validT: sw.validT
+                            )
+                            results[sw.idx] = [
+                                "multi_window": false,
+                                "window_count": 1,
+                                "window_ranges": [],
+                                "window_paths": [],
+                                "valid_T": sw.validT,
+                                "is_topk": true,
+                                "topk": topk,
+                                "blank_f32": FlutterStandardTypedData(bytes: bData),
+                                "topk_vals_f32": FlutterStandardTypedData(bytes: vData),
+                                "topk_ids_u16": FlutterStandardTypedData(bytes: iData),
+                                "crop_preview_png": FlutterStandardTypedData(bytes: sw.previewPNG),
+                            ]
+                        }
+                        copyMs += (CFAbsoluteTimeGetCurrent() - tCpStart) * 1000.0
+                    } else {
+                        for sw in chunk {
+                            b1Calls += 1
+                            let tInfStart = CFAbsoluteTimeGetCurrent()
+                            let lens8 = try MLMultiArray(shape: [8], dataType: .float32)
+                            let lPtr = lens8.dataPointer.bindMemory(to: Float.self, capacity: 8)
+                            for k in 0..<8 { lPtr[k] = Float(sw.validT) }
+                            let prov1 = try MLDictionaryFeatureProvider(dictionary: [
+                                "image": sw.featProvider.featureValue(for: "image")!,
+                                "orientation": sw.featProvider.featureValue(for: "orientation")!,
+                                "valid_lengths": MLFeatureValue(multiArray: lens8),
+                            ])
+                            let out1 = try uModel.prediction(from: prov1)
+                            featMs += (CFAbsoluteTimeGetCurrent() - tInfStart) * 1000.0
+
+                            let tCpStart = CFAbsoluteTimeGetCurrent()
+                            guard let bArr = out1.featureValue(for: "blank_logp")?.multiArrayValue,
+                                  let vArr = out1.featureValue(for: "topk_vals")?.multiArrayValue,
+                                  let iArr = out1.featureValue(for: "topk_ids")?.multiArrayValue else {
+                                throw Stage4PluginError.inferenceFailure("Missing unified Top-K tail outputs.")
+                            }
+                            let (bData, vData, iData, topk) = extractUnifiedTopK(
+                                blankArr: bArr, valsArr: vArr, idsArr: iArr, batchIdx: 0, validT: sw.validT
+                            )
+                            results[sw.idx] = [
+                                "multi_window": false,
+                                "window_count": 1,
+                                "window_ranges": [],
+                                "window_paths": [],
+                                "valid_T": sw.validT,
+                                "is_topk": true,
+                                "topk": topk,
+                                "blank_f32": FlutterStandardTypedData(bytes: bData),
+                                "topk_vals_f32": FlutterStandardTypedData(bytes: vData),
+                                "topk_ids_u16": FlutterStandardTypedData(bytes: iData),
+                                "crop_preview_png": FlutterStandardTypedData(bytes: sw.previewPNG),
+                            ]
+                            copyMs += (CFAbsoluteTimeGetCurrent() - tCpStart) * 1000.0
+                        }
+                    }
+                }
+            }
+        } else if !singles.isEmpty, let featModel = featExtractorModel, let headModel = recurrentHeadModel {
             // Helper: fast stride-aware pointer slice of [B, 256, T_bucket] -> [1, 256, validT]
             func sliceTemporalFeature(_ arr: MLMultiArray, batchIdx: Int, validT: Int) throws -> MLMultiArray {
                 let sliced = try MLMultiArray(shape: [1, 256, NSNumber(value: validT)], dataType: .float32)
