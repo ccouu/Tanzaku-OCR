@@ -116,7 +116,14 @@ class RecognizerRecurrentHeadWrapper(nn.Module):
       - logits: float32 `[valid_T, 1, num_classes]`
     """
 
-    def __init__(self, source_model: MenuRecognizer) -> None:
+    def __init__(
+        self,
+        source_model: MenuRecognizer,
+        *,
+        fuse_log_softmax: bool = False,
+        paren_alias_pairs: tuple[tuple[int, int], ...] = (),
+        num_classes: int | None = None,
+    ) -> None:
         super().__init__()
         if source_model.recurrent is None:
             raise ValueError("Source MenuRecognizer has recurrent=None; expected ResidualBiLSTM or CompactConformerStack")
@@ -130,6 +137,20 @@ class RecognizerRecurrentHeadWrapper(nn.Module):
             self.lstm = source_model.recurrent.lstm
             self.output = source_model.recurrent.output
         self.classifier = source_model.classifier
+        self.fuse_log_softmax = bool(fuse_log_softmax)
+        self.paren_alias_pairs = tuple((int(c), int(a)) for c, a in paren_alias_pairs)
+        n_cls = int(num_classes) if num_classes is not None else int(self.classifier.out_channels)
+        for idx, (cid, aid) in enumerate(self.paren_alias_pairs):
+            cm = torch.zeros((1, 1, n_cls), dtype=torch.float32)
+            cm[0, 0, cid] = 1.0
+            am = torch.zeros((1, 1, n_cls), dtype=torch.float32)
+            am[0, 0, aid] = 1.0
+            km = torch.ones((1, 1, n_cls), dtype=torch.float32)
+            km[0, 0, cid] = 0.0
+            km[0, 0, aid] = 0.0
+            self.register_buffer(f"_cm_{idx}", cm)
+            self.register_buffer(f"_am_{idx}", am)
+            self.register_buffer(f"_km_{idx}", km)
 
     def forward(self, valid_features: torch.Tensor) -> torch.Tensor:
         if self.conformer is not None:
@@ -162,12 +183,25 @@ class RecognizerRecurrentHeadWrapper(nn.Module):
                 x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
                 x = blk.final_norm(x)
             fused = x.transpose(1, 2)
-            return self.classifier(fused).permute(2, 0, 1)
-        seq = valid_features.transpose(1, 2)  # [1, valid_T, 256]
-        encoded, _ = self.lstm(seq)           # [1, valid_T, 256]
-        residual = self.output(encoded).transpose(1, 2)  # [1, 256, valid_T]
-        fused = valid_features + residual
-        return self.classifier(fused).permute(2, 0, 1)   # [valid_T, 1, num_classes]
+            logits = self.classifier(fused).permute(2, 0, 1)
+        else:
+            seq = valid_features.transpose(1, 2)  # [1, valid_T, 256]
+            encoded, _ = self.lstm(seq)           # [1, valid_T, 256]
+            residual = self.output(encoded).transpose(1, 2)  # [1, 256, valid_T]
+            fused = valid_features + residual
+            logits = self.classifier(fused).permute(2, 0, 1)   # [valid_T, 1, num_classes]
+        if self.fuse_log_softmax:
+            for idx, (cid, aid) in enumerate(self.paren_alias_pairs):
+                c_val = logits[:, :, cid : cid + 1]
+                a_val = logits[:, :, aid : aid + 1]
+                m_val = torch.maximum(c_val, a_val)
+                folded = m_val + torch.log(1.0 + torch.exp(-torch.abs(c_val - a_val)))
+                cm = getattr(self, f"_cm_{idx}").to(logits.dtype)
+                am = getattr(self, f"_am_{idx}").to(logits.dtype)
+                km = getattr(self, f"_km_{idx}").to(logits.dtype)
+                logits = logits * km + folded * cm + (-1e4) * am
+            logits = torch.log_softmax(logits, dim=-1)
+        return logits
 
 
 class DetectorOBBExportWrapper(nn.Module):

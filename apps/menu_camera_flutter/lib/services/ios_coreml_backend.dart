@@ -597,8 +597,8 @@ class IosCoreMLBackend implements MenuBackend {
   int _spotlightSessionEpoch = 0;
   String? _spotlightSettingsKey;
   static const int spotlightStabilityDwellMs = 500;
-  static const int spotlightInterBatchGapMs = 150;
-  static const int spotlightMaxCrops = 60;
+  static const int spotlightInterBatchGapMs = 16;
+  static const int spotlightMaxCrops = 300;
 
   void _emitRunUpdate(String runId, PageRun run) {
     _runs[runId] = run;
@@ -1119,6 +1119,7 @@ class IosCoreMLBackend implements MenuBackend {
                       ]);
           recMs += rSw.elapsedMicroseconds / 1000.0;
 
+          final unpackSw = Stopwatch()..start();
           for (var i = 0; i < dets.length; i++) {
             final d = dets[i];
             final recOut = batchOut[i];
@@ -1152,15 +1153,24 @@ class IosCoreMLBackend implements MenuBackend {
               final validT = (recOut['valid_T'] as num).toInt();
               final lbBytes = recOut['logits_f32'] as Uint8List;
               final floats = decodeNativeFloat32Bytes(lbBytes);
-              final classes = validT > 0 ? floats.length ~/ validT : 2327;
-              final rawTC = List<List<double>>.generate(
-                validT,
-                (t) => List<double>.generate(
-                  classes,
-                  (c) => floats[t * classes + c],
-                ),
-              );
-              final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+              final classes = validT > 0 ? floats.length ~/ validT : 2331;
+              final isLogProbs = (recOut['is_log_probs'] as bool?) ??
+                  (validT > 0 && classes > 0 && _firstFrameIsLogProbs(floats, classes));
+              final List<List<double>> logpTC;
+              if (isLogProbs) {
+                logpTC = List<List<double>>.generate(
+                  validT,
+                  (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+                  growable: false,
+                );
+              } else {
+                final rawTC = List<List<double>>.generate(
+                  validT,
+                  (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+                  growable: false,
+                );
+                logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+              }
               cropOcrList.add(
                 _CachedCropOcr(
                   detection: d,
@@ -1174,6 +1184,7 @@ class IosCoreMLBackend implements MenuBackend {
               );
             }
           }
+          decMs += unpackSw.elapsedMicroseconds / 1000.0;
         }
         if (!_cancelledRunIds.contains(runId)) {
           cap.ocrCacheByConf[ck] = List.unmodifiable(cropOcrList);
@@ -1254,6 +1265,7 @@ class IosCoreMLBackend implements MenuBackend {
       final runLayout = settings.enableLayoutGroupingAndPriceBias ||
           settings.enableCategoryBiasDecoding;
       if (runLayout && cropOcrList.isNotEmpty) {
+        final laySw = Stopwatch()..start();
         final regions = <LayoutRegion>[];
         for (var i = 0; i < cropOcrList.length; i++) {
           if (pass1Err[i] != null) continue;
@@ -1272,6 +1284,7 @@ class IosCoreMLBackend implements MenuBackend {
           termCategories: _lexiconIndex?.termCategories ?? const {},
           computeSectionCategories: settings.enableCategoryBiasDecoding,
         );
+        postMs += laySw.elapsedMicroseconds / 1000.0;
       }
 
       // Pre-fetch all exact SQLite terms across the page in a single bridge call
@@ -1704,6 +1717,30 @@ class IosCoreMLBackend implements MenuBackend {
 
   int get spotlightSessionEpoch => _spotlightSessionEpoch;
 
+  static bool _firstFrameIsLogProbs(Float32List floats, int classes) {
+    final n = math.min(floats.length, classes);
+    if (n <= 0) return false;
+    var maxV = -double.infinity;
+    for (var i = 0; i < n; i++) {
+      final v = floats[i];
+      if (v > maxV) maxV = v;
+    }
+    return maxV <= 1e-3;
+  }
+
+  static int _estimateDetBucketWidth(ObbDetection d) {
+    final bw = d.xywhrSrc.length >= 3 ? d.xywhrSrc[2].abs() : 64.0;
+    final bh = d.xywhrSrc.length >= 4 ? d.xywhrSrc[3].abs() : 64.0;
+    final shortS = math.max(1.0, math.min(bw, bh));
+    final longS = math.max(bw, bh);
+    final estW = (longS / shortS) * 64.0;
+    if (estW <= 64) return 64;
+    if (estW <= 128) return 128;
+    if (estW <= 256) return 256;
+    if (estW <= 384) return 384;
+    return 512;
+  }
+
   /// Compute progressive (`3 -> 4 -> 4 -> ...`, draining all detected boxes) or `all_at_once` chunk sizes.
   static List<int> spotlightBatchChunkSizes(int totalCount, String mode) {
     final capped = totalCount.clamp(0, spotlightMaxCrops);
@@ -1846,15 +1883,24 @@ class IosCoreMLBackend implements MenuBackend {
         final validT = (recOut['valid_T'] as num).toInt();
         final lbBytes = recOut['logits_f32'] as Uint8List;
         final floats = decodeNativeFloat32Bytes(lbBytes);
-        final classes = validT > 0 ? floats.length ~/ validT : 2327;
-        final rawTC = List<List<double>>.generate(
-          validT,
-          (t) => List<double>.generate(
-            classes,
-            (c) => floats[t * classes + c],
-          ),
-        );
-        final logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+        final classes = validT > 0 ? floats.length ~/ validT : 2331;
+        final isLogProbs = (recOut['is_log_probs'] as bool?) ??
+            (validT > 0 && classes > 0 && _firstFrameIsLogProbs(floats, classes));
+        final List<List<double>> logpTC;
+        if (isLogProbs) {
+          logpTC = List<List<double>>.generate(
+            validT,
+            (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+            growable: false,
+          );
+        } else {
+          final rawTC = List<List<double>>.generate(
+            validT,
+            (t) => Float32List.sublistView(floats, t * classes, (t + 1) * classes),
+            growable: false,
+          );
+          logpTC = foldParenthesisAndLogSoftmax(rawTC, charToId);
+        }
         final dRes = decodeWithR1Routing(
           logpTC: logpTC,
           idToChar: idToChar,
@@ -2304,37 +2350,63 @@ class IosCoreMLBackend implements MenuBackend {
       );
     }
 
-    // Rank detections by distance to ROI center and keep up to 10 (or maxCrops).
+    // Get ALL detected boxes (up to spotlightMaxCrops=300), rank by distance to ROI center,
+    // then group into same-bucket batches of 8 ordered closest-to-center first so each batch
+    // executes in a single N=8 ANE dispatch and delivers immediately upon completion.
     final centerX = detRoiPxW * 0.5;
     final centerY = detRoiPxH * 0.5;
-    final ranked = List<ObbDetection>.from(dets)
-      ..sort((a, b) {
-        double dist2(ObbDetection d) {
-          var sx = 0.0;
-          var sy = 0.0;
-          for (final p in d.points) {
-            sx += p[0];
-            sy += p[1];
-          }
-          final n = d.points.isEmpty ? 1 : d.points.length;
-          final dx = (sx / n - centerX) / (detRoiPxW > 1 ? detRoiPxW : 1);
-          final dy = (sy / n - centerY) / (detRoiPxH > 1 ? detRoiPxH : 1);
-          return dx * dx + dy * dy;
-        }
+    double dist2(ObbDetection d) {
+      var sx = 0.0;
+      var sy = 0.0;
+      for (final p in d.points) {
+        sx += p[0];
+        sy += p[1];
+      }
+      final n = d.points.isEmpty ? 1 : d.points.length;
+      final dx = (sx / n - centerX) / (detRoiPxW > 1 ? detRoiPxW : 1);
+      final dy = (sy / n - centerY) / (detRoiPxH > 1 ? detRoiPxH : 1);
+      return dx * dx + dy * dy;
+    }
 
-        return dist2(a).compareTo(dist2(b));
-      });
+    final ranked = List<ObbDetection>.from(dets)
+      ..sort((a, b) => dist2(a).compareTo(dist2(b)));
     final cappedMax = maxCrops.clamp(1, spotlightMaxCrops);
-    final selected = ranked.take(cappedMax).toList(growable: false);
+    final cappedList = ranked.take(cappedMax).toList(growable: false);
+
+    // Group into same-bucket batches of 8, ordered by each batch's closest box to reticle center
+    final byBucket = <int, List<ObbDetection>>{};
+    for (final d in cappedList) {
+      byBucket.putIfAbsent(_estimateDetBucketWidth(d), () => <ObbDetection>[]).add(d);
+    }
+    final bucketBatches = <({double minDist, List<ObbDetection> items})>[];
+    const spotlightMiniBatch = 8;
+    for (final grp in byBucket.values) {
+      for (var off = 0; off < grp.length; off += spotlightMiniBatch) {
+        final sub = grp.sublist(off, math.min(off + spotlightMiniBatch, grp.length));
+        bucketBatches.add((minDist: dist2(sub.first), items: sub));
+      }
+    }
+    bucketBatches.sort((a, b) => a.minDist.compareTo(b.minDist));
+
+    final selected = <ObbDetection>[];
+    final batchPlan = <int>[];
+    if (settings.spotlightBatchMode == 'all_at_once') {
+      for (final b in bucketBatches) {
+        selected.addAll(b.items);
+      }
+      if (selected.isNotEmpty) batchPlan.add(selected.length);
+    } else {
+      for (final b in bucketBatches) {
+        selected.addAll(b.items);
+        batchPlan.add(b.items.length);
+      }
+    }
 
     _spotlightHasActiveKeyframe = true;
     _spotlightKeyframeDets = selected;
     _spotlightKeyframeItems = List<LiveSpotlightItem?>.filled(selected.length, null);
     _spotlightPendingIndices = List<int>.generate(selected.length, (i) => i);
-    _spotlightBatchPlan = spotlightBatchChunkSizes(
-      selected.length,
-      settings.spotlightBatchMode,
-    );
+    _spotlightBatchPlan = batchPlan;
     _spotlightTargetDrained = false;
 
     // Immediately dispatch the FIRST recognition batch (0 ms extra delay).

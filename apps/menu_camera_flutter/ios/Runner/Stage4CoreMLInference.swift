@@ -410,36 +410,118 @@ final class Stage4CoreMLInference {
         }
 
         if !singles.isEmpty {
-            let featBatchIn = MLArrayBatchProvider(array: singles.map { $0.featProvider })
-            let featBatchOut = try featModel.predictions(fromBatch: featBatchIn)
-
-            var headProviders: [MLFeatureProvider] = []
-            headProviders.reserveCapacity(singles.count)
-            for (k, sw) in singles.enumerated() {
-                let featOut = featBatchOut.features(at: k)
-                guard let tempFeats = featOut.featureValue(for: "temporal_features")?.multiArrayValue else {
-                    throw Stage4PluginError.inferenceFailure("Missing 'temporal_features' in batch output \(k).")
-                }
-                guard tempFeats.shape.count == 3, tempFeats.shape[1].intValue == 256, tempFeats.shape[2].intValue >= sw.validT else {
-                    throw Stage4PluginError.inferenceFailure("Invalid temporal feature shape \(tempFeats.shape) for validT=\(sw.validT)")
-                }
-                let sliced = try MLMultiArray(shape: [1, 256, NSNumber(value: sw.validT)], dataType: .float32)
-                let sPtr = sliced.dataPointer.bindMemory(to: Float.self, capacity: 256 * sw.validT)
-                for c in 0..<256 {
-                    let dstRow = c * sw.validT
-                    for t in 0..<sw.validT {
-                        sPtr[dstRow + t] = tempFeats[[NSNumber(value: 0), NSNumber(value: c), NSNumber(value: t)]].floatValue
+            // Helper: fast stride-aware pointer slice of [B, 256, T_bucket] -> [1, 256, validT]
+            func sliceTemporalFeature(_ arr: MLMultiArray, batchIdx: Int, validT: Int) throws -> MLMultiArray {
+                let sliced = try MLMultiArray(shape: [1, 256, NSNumber(value: validT)], dataType: .float32)
+                let dst = sliced.dataPointer.bindMemory(to: Float.self, capacity: 256 * validT)
+                let s0 = arr.strides[0].intValue
+                let s1 = arr.strides[1].intValue
+                let s2 = arr.strides[2].intValue
+                if arr.dataType == .float32 {
+                    let src = arr.dataPointer.bindMemory(to: Float.self, capacity: arr.count)
+                    let baseB = batchIdx * s0
+                    if s2 == 1 {
+                        for c in 0..<256 {
+                            let srcOff = baseB + c * s1
+                            let dstOff = c * validT
+                            for t in 0..<validT { dst[dstOff + t] = src[srcOff + t] }
+                        }
+                    } else {
+                        for c in 0..<256 {
+                            let srcOff = baseB + c * s1
+                            let dstOff = c * validT
+                            for t in 0..<validT { dst[dstOff + t] = src[srcOff + t * s2] }
+                        }
+                    }
+                } else {
+                    for c in 0..<256 {
+                        let dstOff = c * validT
+                        for t in 0..<validT {
+                            dst[dstOff + t] = arr[[NSNumber(value: batchIdx), NSNumber(value: c), NSNumber(value: t)]].floatValue
+                        }
                     }
                 }
-                let headIn = try MLDictionaryFeatureProvider(dictionary: [
-                    "valid_features": MLFeatureValue(multiArray: sliced)
-                ])
-                headProviders.append(headIn)
+                return sliced
+            }
+
+            // Group singles by bucket width for true N=8 same-bucket ANE mini-batching
+            var byBucket: [Int: [SingleWork]] = [:]
+            for sw in singles {
+                let bw = sw.featProvider.featureValue(for: "image")?.multiArrayValue?.shape[3].intValue ?? 128
+                byBucket[bw, default: []].append(sw)
+            }
+
+            var orderedWork: [SingleWork] = []
+            var headProviders: [MLFeatureProvider] = []
+            orderedWork.reserveCapacity(singles.count)
+            headProviders.reserveCapacity(singles.count)
+
+            let miniBatchSize = 8
+            for bw in byBucket.keys.sorted() {
+                let group = byBucket[bw]!
+                var offset = 0
+                while offset < group.count {
+                    let end = min(offset + miniBatchSize, group.count)
+                    let chunk = Array(group[offset..<end])
+                    offset = end
+
+                    if chunk.count >= 4 {
+                        // Pack into true [8, 3, 64, bw] + [8] mini-batch for single ANE dispatch
+                        let imgSize = 3 * 64 * bw
+                        let img8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize), 3, 64, NSNumber(value: bw)], dataType: .float32)
+                        let ori8 = try MLMultiArray(shape: [NSNumber(value: miniBatchSize)], dataType: .float32)
+                        let dstImg = img8.dataPointer.bindMemory(to: Float.self, capacity: miniBatchSize * imgSize)
+                        let dstOri = ori8.dataPointer.bindMemory(to: Float.self, capacity: miniBatchSize)
+                        for b in 0..<miniBatchSize {
+                            let sw = b < chunk.count ? chunk[b] : chunk[chunk.count - 1]
+                            if let srcImgArr = sw.featProvider.featureValue(for: "image")?.multiArrayValue {
+                                let srcImg = srcImgArr.dataPointer.bindMemory(to: Float.self, capacity: imgSize)
+                                memcpy(dstImg.advanced(by: b * imgSize), srcImg, imgSize * MemoryLayout<Float>.stride)
+                            }
+                            if let srcOriArr = sw.featProvider.featureValue(for: "orientation")?.multiArrayValue {
+                                dstOri[b] = srcOriArr.dataPointer.bindMemory(to: Float.self, capacity: 1)[0]
+                            } else {
+                                dstOri[b] = 0.0
+                            }
+                        }
+                        let prov8 = try MLDictionaryFeatureProvider(dictionary: [
+                            "image": MLFeatureValue(multiArray: img8),
+                            "orientation": MLFeatureValue(multiArray: ori8),
+                        ])
+                        let out8 = try featModel.prediction(from: prov8)
+                        guard let tempFeats = out8.featureValue(for: "temporal_features")?.multiArrayValue,
+                              tempFeats.shape.count == 3, tempFeats.shape[1].intValue == 256 else {
+                            throw Stage4PluginError.inferenceFailure("Invalid batch-8 temporal_features output.")
+                        }
+                        for (b, sw) in chunk.enumerated() {
+                            let sliced = try sliceTemporalFeature(tempFeats, batchIdx: b, validT: sw.validT)
+                            orderedWork.append(sw)
+                            headProviders.append(try MLDictionaryFeatureProvider(dictionary: [
+                                "valid_features": MLFeatureValue(multiArray: sliced)
+                            ]))
+                        }
+                    } else {
+                        // Small tail (1..3 crops): dispatch N=1 directly
+                        let featBatchIn = MLArrayBatchProvider(array: chunk.map { $0.featProvider })
+                        let featBatchOut = try featModel.predictions(fromBatch: featBatchIn)
+                        for (b, sw) in chunk.enumerated() {
+                            guard let tempFeats = featBatchOut.features(at: b).featureValue(for: "temporal_features")?.multiArrayValue,
+                                  tempFeats.shape.count == 3, tempFeats.shape[1].intValue == 256 else {
+                                throw Stage4PluginError.inferenceFailure("Missing temporal_features in tail output.")
+                            }
+                            let sliced = try sliceTemporalFeature(tempFeats, batchIdx: 0, validT: sw.validT)
+                            orderedWork.append(sw)
+                            headProviders.append(try MLDictionaryFeatureProvider(dictionary: [
+                                "valid_features": MLFeatureValue(multiArray: sliced)
+                            ]))
+                        }
+                    }
+                }
             }
 
             let headBatchIn = MLArrayBatchProvider(array: headProviders)
             let headBatchOut = try headModel.predictions(fromBatch: headBatchIn)
-            for (k, sw) in singles.enumerated() {
+            for (k, sw) in orderedWork.enumerated() {
                 let headOut = headBatchOut.features(at: k)
                 guard let logitsArr = headOut.featureValue(for: "logits")?.multiArrayValue else {
                     throw Stage4PluginError.inferenceFailure("Missing 'logits' in batch output \(k).")
@@ -452,6 +534,7 @@ final class Stage4CoreMLInference {
                     "window_ranges": [],
                     "window_paths": [],
                     "valid_T": sw.validT,
+                    "is_log_probs": true,
                     "logits_f32": FlutterStandardTypedData(bytes: logitsData),
                     "crop_preview_png": FlutterStandardTypedData(bytes: sw.previewPNG),
                 ]

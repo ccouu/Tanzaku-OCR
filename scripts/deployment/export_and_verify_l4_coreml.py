@@ -33,6 +33,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.recognition.bn_calibration import snapshot_bn_buffers, verify_bn_buffers_identical
+from src.recognition.canonical_ctc import fold_parenthesis_logits
 from src.recognition.checkpointing import resolve_checkpoint_state
 from src.recognition.model import ARCH_SPECS, MenuRecognizer, load_recognizer_state
 from src.deployment.coreml_export import (
@@ -87,9 +88,40 @@ def load_l4_recognizer(
     return model, i2c, bn_count, state_sha
 
 
-def trace_wrappers(model: MenuRecognizer) -> tuple[torch.jit.ScriptModule, torch.jit.ScriptModule]:
+def _paren_alias_pairs(i2c: dict[int, str]) -> tuple[tuple[int, int], ...]:
+    c2i = {c: i for i, c in i2c.items()}
+    pairs: list[tuple[int, int]] = []
+    for canon_ch, alias_ch in (("(", "（"), (")", "）")):
+        if canon_ch in c2i and alias_ch in c2i:
+            pairs.append((c2i[canon_ch], c2i[alias_ch]))
+    return tuple(pairs)
+
+
+def _ref_output(model: MenuRecognizer, img: torch.Tensor, ori_l: torch.Tensor, vt: int, i2c: dict[int, str], fuse_log_softmax: bool) -> np.ndarray:
+    raw = model(img, ori_l, torch.tensor([vt], dtype=torch.int64))[:vt]
+    if not fuse_log_softmax:
+        return raw.numpy()
+    c2i = {c: i for i, c in i2c.items()}
+    folded = fold_parenthesis_logits(raw, c2i, drop_aliases=False)
+    # Match finite -1e4 alias mask -> log_softmax
+    lp = torch.log_softmax(folded, dim=-1).numpy()
+    return lp
+
+
+def trace_wrappers(
+    model: MenuRecognizer,
+    i2c: dict[int, str],
+    *,
+    fuse_log_softmax: bool = True,
+) -> tuple[torch.jit.ScriptModule, torch.jit.ScriptModule]:
     feat_w = RecognizerFeatureExtractorWrapper(model).eval()
-    head_w = RecognizerRecurrentHeadWrapper(model).eval()
+    pairs = _paren_alias_pairs(i2c) if fuse_log_softmax else ()
+    head_w = RecognizerRecurrentHeadWrapper(
+        model,
+        fuse_log_softmax=fuse_log_softmax,
+        paren_alias_pairs=pairs,
+        num_classes=len(i2c) + 1,
+    ).eval()
     with torch.inference_mode():
         traced_feat = torch.jit.trace(
             feat_w,
@@ -112,12 +144,17 @@ def verify_traced_parity(
     i2c: dict[int, str],
     *,
     atol: float = 1e-4,
+    fuse_log_softmax: bool = True,
 ) -> dict[str, Any]:
     gen = torch.Generator(device="cpu").manual_seed(20261201)
     worst_abs = 0.0
     mismatches = 0
     cases = 0
     num_classes = len(i2c) + 1
+    alias_ids = {aid for _, aid in _paren_alias_pairs(i2c)} if fuse_log_softmax else set()
+    valid_mask = np.ones(num_classes, dtype=bool)
+    for aid in alias_ids:
+        valid_mask[aid] = False
     with torch.inference_mode():
         for bw, vws in BUCKET_VALID_WIDTHS.items():
             img = torch.randn((1, 3, 64, bw), generator=gen, dtype=torch.float32)
@@ -128,14 +165,22 @@ def verify_traced_parity(
                 assert tuple(feats.shape) == (1, 256, bw // 4), f"Unexpected feat shape {feats.shape}"
                 for vw in vws:
                     vt = (vw + 3) // 4
-                    ref = model(img, ori_l, torch.tensor([vt], dtype=torch.int64))[:vt].numpy()
+                    ref = _ref_output(model, img, ori_l, vt, i2c, fuse_log_softmax)
                     got = traced_head(feats[:, :, :vt].contiguous()).numpy()
                     assert ref.shape == got.shape == (vt, 1, num_classes)
-                    diff = float(np.max(np.abs(ref - got)))
+                    diff = float(np.max(np.abs(ref[:, :, valid_mask] - got[:, :, valid_mask])))
                     worst_abs = max(worst_abs, diff)
                     if _greedy_decode(ref, i2c) != _greedy_decode(got, i2c):
                         mismatches += 1
                     cases += 1
+        # Also verify N=8 same-bucket batch parity on traced_feat
+        img8 = torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32)
+        ori8 = torch.tensor([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=torch.float32)
+        f8 = traced_feat(img8, ori8).numpy()
+        assert f8.shape == (8, 256, 32), f"Unexpected batch-8 feat shape {f8.shape}"
+        for k in range(8):
+            f1 = traced_feat(img8[k : k + 1], ori8[k : k + 1]).numpy()
+            worst_abs = max(worst_abs, float(np.max(np.abs(f8[k : k + 1] - f1))))
     passed = worst_abs <= atol and mismatches == 0
     return {
         "passed": passed,
@@ -143,6 +188,8 @@ def verify_traced_parity(
         "worst_abs_diff": worst_abs,
         "greedy_mismatches": mismatches,
         "atol": atol,
+        "fuse_log_softmax": fuse_log_softmax,
+        "batch8_verified": True,
     }
 
 
@@ -160,15 +207,20 @@ def export_coreml(
     feat_path = out_fp32_dir / "RecognizerFeatureExtractor_fp32.mlpackage"
     head_path = out_fp32_dir / "RecognizerRecurrentHead_fp32.mlpackage"
 
+    # Support BOTH N=1 and true N=8 same-bucket mini-batching across all 5 buckets
     feat_shapes = ct.EnumeratedShapes(
-        shapes=[(1, 3, 64, bw) for bw in BUCKETS],
+        shapes=[(n, 3, 64, bw) for n in (1, 8) for bw in BUCKETS],
         default=(1, 3, 64, 128),
+    )
+    ori_shapes = ct.EnumeratedShapes(
+        shapes=[(1,), (8,)],
+        default=(1,),
     )
     ml_feat = ct.convert(
         traced_feat,
         inputs=[
             ct.TensorType(name="image", shape=feat_shapes, dtype=np.float32),
-            ct.TensorType(name="orientation", shape=(1,), dtype=np.float32),
+            ct.TensorType(name="orientation", shape=ori_shapes, dtype=np.float32),
         ],
         outputs=[ct.TensorType(name="temporal_features", dtype=np.float32)],
         minimum_deployment_target=ct.target.iOS17,
@@ -205,6 +257,7 @@ def verify_coreml_predict_parity(
     i2c: dict[int, str],
     *,
     atol: float = 1e-2,
+    fuse_log_softmax: bool = True,
 ) -> dict[str, Any]:
     import coremltools as ct  # type: ignore
 
@@ -216,6 +269,10 @@ def verify_coreml_predict_parity(
     mismatches = 0
     cases = 0
     num_classes = len(i2c) + 1
+    alias_ids = {aid for _, aid in _paren_alias_pairs(i2c)} if fuse_log_softmax else set()
+    valid_mask = np.ones(num_classes, dtype=bool)
+    for aid in alias_ids:
+        valid_mask[aid] = False
     details: list[dict[str, Any]] = []
 
     with torch.inference_mode():
@@ -232,11 +289,7 @@ def verify_coreml_predict_parity(
                 assert feat_np.shape == (1, 256, bw // 4), f"Unexpected CoreML feat shape {feat_np.shape}"
                 for vw in vws:
                     vt = (vw + 3) // 4
-                    ref = model(
-                        img_t,
-                        torch.tensor([ori], dtype=torch.int64),
-                        torch.tensor([vt], dtype=torch.int64),
-                    )[:vt].numpy()
+                    ref = _ref_output(model, img_t, torch.tensor([ori], dtype=torch.int64), vt, i2c, fuse_log_softmax)
                     got = np.asarray(
                         head_ml.predict(
                             {"valid_features": np.ascontiguousarray(feat_np[:, :, :vt])}
@@ -246,7 +299,7 @@ def verify_coreml_predict_parity(
                     assert ref.shape == got.shape == (vt, 1, num_classes), (
                         f"Shape mismatch ref={ref.shape} got={got.shape}"
                     )
-                    diff = float(np.max(np.abs(ref - got)))
+                    diff = float(np.max(np.abs(ref[:, :, valid_mask] - got[:, :, valid_mask])))
                     worst_abs = max(worst_abs, diff)
                     ref_s = _greedy_decode(ref, i2c)
                     got_s = _greedy_decode(got, i2c)
@@ -263,15 +316,24 @@ def verify_coreml_predict_parity(
                             "greedy_match": ref_s == got_s,
                         }
                     )
+        # Verify N=8 Core ML mini-batch parity
+        img8 = torch.randn((8, 3, 64, 128), generator=gen, dtype=torch.float32).numpy()
+        ori8 = np.array([0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0], dtype=np.float32)
+        f8 = np.asarray(feat_ml.predict({"image": img8, "orientation": ori8})["temporal_features"], dtype=np.float32)
+        assert f8.shape == (8, 256, 32), f"Unexpected CoreML batch-8 shape {f8.shape}"
+        f1 = np.asarray(feat_ml.predict({"image": img8[:1], "orientation": ori8[:1]})["temporal_features"], dtype=np.float32)
+        batch8_diff = float(np.max(np.abs(f8[:1] - f1)))
 
-    passed = worst_abs <= atol and mismatches == 0
+    passed = worst_abs <= atol and mismatches == 0 and batch8_diff <= atol
     return {
         "passed": passed,
         "cases": cases,
         "buckets": list(BUCKETS),
         "worst_abs_diff": worst_abs,
+        "batch8_max_abs_diff": batch8_diff,
         "greedy_mismatches": mismatches,
         "atol": atol,
+        "fuse_log_softmax": fuse_log_softmax,
         "details": details,
     }
 
@@ -298,8 +360,8 @@ def main() -> int:
     bn_ref = snapshot_bn_buffers(model)
     print(f"[INFO] Loaded {args.arch} ({args.arm}), classes={len(i2c)+1}, bn_buffers={bn_count}, state_sha={state_sha[:16]}")
 
-    traced_feat, traced_head = trace_wrappers(model)
-    trace_rep = verify_traced_parity(model, traced_feat, traced_head, i2c)
+    traced_feat, traced_head = trace_wrappers(model, i2c, fuse_log_softmax=True)
+    trace_rep = verify_traced_parity(model, traced_feat, traced_head, i2c, fuse_log_softmax=True)
     print(f"[TRACE] passed={trace_rep['passed']} cases={trace_rep['cases']} worst_abs={trace_rep['worst_abs_diff']:.3e} mismatches={trace_rep['greedy_mismatches']}")
     if not trace_rep["passed"]:
         raise RuntimeError(f"Traced TorchScript parity failed: {trace_rep}")
@@ -332,7 +394,7 @@ def main() -> int:
     print(f"[EXPORT] Saved {feat_path.name} and {head_path.name} (compute_precision={args.precision})")
 
     parity_atol = 0.25 if args.precision == "fp16" else 1e-2
-    coreml_rep = verify_coreml_predict_parity(model, feat_path, head_path, i2c, atol=parity_atol)
+    coreml_rep = verify_coreml_predict_parity(model, feat_path, head_path, i2c, atol=parity_atol, fuse_log_softmax=True)
     report["compute_precision"] = args.precision
     report["coreml_fp32_parity"] = coreml_rep
     out_json = args.out_dir / "l4_v8_coreml_parity_fp32.json"
