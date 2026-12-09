@@ -480,7 +480,7 @@ void main() {
       expect(bridge.byteDetectorCalls, 0);
 
       // 2. Stability dwell: 0ms, +500ms, +900ms with slow-pan break resets dwell -> 0 detector calls
-      bridge.boxCount = 5;
+      bridge.boxCount = 10;
       bridge.stabilityStable = true;
       bridge.keyframeValid = false;
       final d0 = await backend.runLiveSpotlightStep(
@@ -514,51 +514,51 @@ void main() {
       expect(d400.phase, 'dwelling');
       expect(bridge.fullDetectCalls, 0);
 
-      // +100ms more (500ms continuous stability) -> ONE PP-OCRv6 pass + IMMEDIATE first Progressive batch of 3
+      // +100ms more (500ms continuous stability) -> ONE detect pass + IMMEDIATE first bucket batch of 8
       fakeNow = fakeNow.add(const Duration(milliseconds: 100));
       final p1 = await backend.runLiveSpotlightStep(
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
       expect(bridge.fullDetectCalls, 1);
-      expect(bridge.recBatchSizes, [3]);
+      expect(bridge.recBatchSizes, [8]);
       expect(p1.phase, 'progressive_batch');
-      expect(p1.items, hasLength(3));
+      expect(p1.items, hasLength(8));
       expect(p1.remainingCrops, 2);
       expect(p1.items.first.english, 'Pan-fried Gyoza');
 
-      // 3. +100ms after first batch (< 150ms inter-batch gap) -> waits without running batch 2
-      fakeNow = fakeNow.add(const Duration(milliseconds: 100));
+      // 3. +8ms after first batch (< 16ms inter-batch gap) -> waits without running batch 2
+      fakeNow = fakeNow.add(const Duration(milliseconds: 8));
       bridge.keyframeValid = true;
       final pWait = await backend.runLiveSpotlightStep(
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
       expect(pWait.phase, 'progressive_waiting');
-      expect(bridge.recBatchSizes, [3]);
+      expect(bridge.recBatchSizes, [8]);
 
-      // 4. Meaningful motion while keyframe still valid -> suspends batch 2 & shifts 3 polygons smoothly
-      fakeNow = fakeNow.add(const Duration(milliseconds: 100));
+      // 4. Meaningful motion while keyframe still valid -> suspends batch 2 & shifts 8 polygons smoothly
+      fakeNow = fakeNow.add(const Duration(milliseconds: 20));
       bridge.stabilityStable = false;
       bridge.motionDxPx = 6.0;
       final pSusp = await backend.runLiveSpotlightStep(
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
       expect(pSusp.phase, 'suspended_motion');
-      expect(bridge.recBatchSizes, [3]);
+      expect(bridge.recBatchSizes, [8]);
       expect(
         pSusp.items.first.normalizedPolygon.first[0],
         greaterThan(p1.items.first.normalizedPolygon.first[0]),
       );
 
-      // 5. Same keyframe settles (>= 150ms since batch 1) -> resumes and drains remaining 2 crops
-      fakeNow = fakeNow.add(const Duration(milliseconds: 60));
+      // 5. Same keyframe settles (>= 16ms since batch 1) -> resumes and drains remaining 2 crops
+      fakeNow = fakeNow.add(const Duration(milliseconds: 20));
       bridge.stabilityStable = true;
       final p2 = await backend.runLiveSpotlightStep(
         roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
       );
       expect(bridge.fullDetectCalls, 1); // still only ONE detector pass!
-      expect(bridge.recBatchSizes, [3, 2]);
+      expect(bridge.recBatchSizes, [8, 2]);
       expect(p2.phase, 'locked');
-      expect(p2.items, hasLength(5));
+      expect(p2.items, hasLength(10));
       expect(p2.remainingCrops, 0);
 
       // 6. Stable drained target: 3 more steps over +5000ms -> ZERO repeated detector or recognizer calls!
@@ -568,10 +568,10 @@ void main() {
           roiX: 0.14, roiY: 0.22, roiW: 0.72, roiH: 0.34, settings: AppSettings.defaults,
         );
         expect(pLock.phase, 'locked');
-        expect(pLock.items, hasLength(5));
+        expect(pLock.items, hasLength(10));
       }
       expect(bridge.fullDetectCalls, 1);
-      expect(bridge.recBatchSizes, [3, 2]);
+      expect(bridge.recBatchSizes, [8, 2]);
 
       // 7. Tracking loss / safety threshold exceeded -> invalidates immediately & requires fresh 1s dwell
       bridge.keyframeValid = false;
