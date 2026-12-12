@@ -15,6 +15,7 @@ class SettingsStore {
   static const _kSpotlightStillThreshold = 'stage4_spotlight_still_threshold';
   static const _kTargetLanguage = 'stage4_target_language';
   static const _kAppleTranslationMode = 'stage4_apple_translation_mode';
+  static const _kDiagBridgeSplit = 'stage4_enable_diagonal_bridge_split';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -35,6 +36,8 @@ class SettingsStore {
         AppSettings.defaults.targetLanguage;
     final appleMode = prefs.getString(_kAppleTranslationMode) ??
         AppSettings.defaults.appleTranslationMode;
+    final diagBridgeSplit = prefs.getBool(_kDiagBridgeSplit) ??
+        AppSettings.defaults.enableDiagonalBridgeSplit;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.95),
       detPixelThresh: pixThresh.clamp(0.10, 0.75),
@@ -54,6 +57,7 @@ class SettingsStore {
           (appleMode == 'off' || appleMode == 'fallback' || appleMode == 'always')
               ? appleMode
               : 'off',
+      enableDiagonalBridgeSplit: diagBridgeSplit,
     );
   }
 
@@ -70,6 +74,7 @@ class SettingsStore {
         _kSpotlightStillThreshold, settings.spotlightStillThreshold);
     await prefs.setString(_kTargetLanguage, settings.targetLanguage);
     await prefs.setString(_kAppleTranslationMode, settings.appleTranslationMode);
+    await prefs.setBool(_kDiagBridgeSplit, settings.enableDiagonalBridgeSplit);
   }
 
   Future<AppSettings> reset() async {

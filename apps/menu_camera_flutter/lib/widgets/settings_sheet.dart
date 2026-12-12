@@ -32,6 +32,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late double _spotlightStillThreshold;
   late String _targetLanguage;
   late String _appleTranslationMode;
+  late bool _enableDiagonalBridgeSplit;
 
   @override
   void initState() {
@@ -46,6 +47,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _spotlightStillThreshold = widget.initial.spotlightStillThreshold;
     _targetLanguage = widget.initial.targetLanguage;
     _appleTranslationMode = widget.initial.appleTranslationMode;
+    _enableDiagonalBridgeSplit = widget.initial.enableDiagonalBridgeSplit;
   }
 
   @override
@@ -90,6 +92,8 @@ class _SettingsSheetState extends State<SettingsSheet> {
                       _targetLanguage = AppSettings.defaults.targetLanguage;
                       _appleTranslationMode =
                           AppSettings.defaults.appleTranslationMode;
+                      _enableDiagonalBridgeSplit =
+                          AppSettings.defaults.enableDiagonalBridgeSplit;
                     });
                     widget.onReset();
                   },
@@ -171,6 +175,17 @@ class _SettingsSheetState extends State<SettingsSheet> {
               label: _detPixelThresh.toStringAsFixed(2),
               onChanged: (v) =>
                   setState(() => _detPixelThresh = (v * 20).round() / 20.0),
+            ),
+            SwitchListTile(
+              key: const Key('settings_diag_bridge_split_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Diagonal Bridge Splitter (Touching Lines)'),
+              subtitle: const Text(
+                'Splits touching parallel lines along diagonal gap seams (+0.87 pp gold F1). Toggle off to compare detection latency.',
+                style: TextStyle(fontSize: 12),
+              ),
+              value: _enableDiagonalBridgeSplit,
+              onChanged: (v) => setState(() => _enableDiagonalBridgeSplit = v),
             ),
             const SizedBox(height: 8),
             const Text(
@@ -321,6 +336,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     spotlightStillThreshold: _spotlightStillThreshold,
                     targetLanguage: _targetLanguage,
                     appleTranslationMode: _appleTranslationMode,
+                    enableDiagonalBridgeSplit: _enableDiagonalBridgeSplit,
                   ));
                   Navigator.of(context).pop();
                 },

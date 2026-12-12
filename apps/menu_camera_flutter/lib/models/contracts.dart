@@ -37,6 +37,7 @@ class AppSettings {
     this.spotlightStillThreshold = 0.06,
     this.targetLanguage = 'en',
     this.appleTranslationMode = 'off',
+    this.enableDiagonalBridgeSplit = true,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -51,6 +52,7 @@ class AppSettings {
   final double spotlightStillThreshold; // max ROI drift fraction (0.02..0.15) considered "still"
   final String targetLanguage; // 'en' | 'zh-Hans' | 'zh-Hant' | 'ko' | 'de'
   final String appleTranslationMode; // 'off' | 'fallback' | 'always'
+  final bool enableDiagonalBridgeSplit; // Diagonal gap-line splitter for touching parallel DBNet lines
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -63,6 +65,7 @@ class AppSettings {
     double? spotlightStillThreshold,
     String? targetLanguage,
     String? appleTranslationMode,
+    bool? enableDiagonalBridgeSplit,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -78,6 +81,8 @@ class AppSettings {
           spotlightStillThreshold ?? this.spotlightStillThreshold,
       targetLanguage: targetLanguage ?? this.targetLanguage,
       appleTranslationMode: appleTranslationMode ?? this.appleTranslationMode,
+      enableDiagonalBridgeSplit:
+          enableDiagonalBridgeSplit ?? this.enableDiagonalBridgeSplit,
     );
   }
 
@@ -93,7 +98,8 @@ class AppSettings {
       other.spotlightBatchMode == spotlightBatchMode &&
       (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6 &&
       other.targetLanguage == targetLanguage &&
-      other.appleTranslationMode == appleTranslationMode;
+      other.appleTranslationMode == appleTranslationMode &&
+      other.enableDiagonalBridgeSplit == enableDiagonalBridgeSplit;
 
   @override
   int get hashCode => Object.hash(
@@ -107,6 +113,7 @@ class AppSettings {
         (spotlightStillThreshold * 1000).round(),
         targetLanguage,
         appleTranslationMode,
+        enableDiagonalBridgeSplit,
       );
 }
 

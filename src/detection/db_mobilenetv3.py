@@ -1022,6 +1022,111 @@ def split_merged_vertical_slabs(
     return out
 
 
+def cut_touching_bridges_mask(
+    mask: np.ndarray,
+    *,
+    is_vertical: bool,
+    min_run_px: int = 4,
+    min_gap_rows: int = 10,
+    min_leg_px: int = 20,
+    min_leg_frac: float = 0.28,
+    max_connect_ratio: float = 0.62,
+    max_connect_px: int = 72,
+    min_along_overlap: float = 0.25,
+    max_slope: float = 0.45,
+    max_depth: int = 2,
+) -> np.ndarray:
+    """Cut touching bridges ('H', 'n', 'h', slanted arch shapes) between parallel lines on a binary mask.
+
+    Operates in the component's local frame where axis 0 = reading axis (length L) and
+    axis 1 = cross-axis (width C). Finds all rows with >=2 separate runs (width >= min_run_px),
+    fits a clamped diagonal seam x(y) = slope*y + intercept through the gap midpoints, and cuts
+    a 3-px seam when both flanking legs are long enough, overlap along the reading axis
+    (guarding single slanted lines), and the connecting pixel count along the diagonal passes
+    the ratio and absolute-pixel gates.
+    """
+    out = mask.copy()
+    for _ in range(max_depth):
+        changed = False
+        num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(out, connectivity=8)
+        for lbl in range(1, num_labels):
+            x0 = int(stats[lbl, cv2.CC_STAT_LEFT])
+            y0 = int(stats[lbl, cv2.CC_STAT_TOP])
+            bw = int(stats[lbl, cv2.CC_STAT_WIDTH])
+            bh = int(stats[lbl, cv2.CC_STAT_HEIGHT])
+            L, C = (bh, bw) if is_vertical else (bw, bh)
+            if L < 28 or C < 14:
+                continue
+
+            comp = (labels[y0 : y0 + bh, x0 : x0 + bw] == lbl)
+            work = comp if is_vertical else comp.T  # shape [L, C]
+
+            gap_ys: list[int] = []
+            gap_xs: list[float] = []
+            for r in range(L):
+                row = work[r].astype(np.int8)
+                diff = np.diff(np.concatenate(([0], row, [0])))
+                starts = np.flatnonzero(diff == 1)
+                ends = np.flatnonzero(diff == -1) - 1
+                runs = [(int(s0), int(e0)) for s0, e0 in zip(starts, ends) if (e0 - s0 + 1) >= min_run_px]
+                if len(runs) >= 2:
+                    best_k = max(range(len(runs) - 1), key=lambda k: runs[k + 1][0] - runs[k][1])
+                    gap_ys.append(r)
+                    gap_xs.append(0.5 * (runs[best_k][1] + runs[best_k + 1][0]))
+
+            if len(gap_ys) < min_gap_rows:
+                continue
+
+            ys = np.asarray(gap_ys, dtype=np.float32)
+            xs = np.asarray(gap_xs, dtype=np.float32)
+            if float(ys.max() - ys.min()) < 4.0:
+                slope = 0.0
+            else:
+                slope = float(np.polyfit(ys, xs, 1)[0])
+            slope = float(np.clip(slope, -max_slope, max_slope))
+            intercept = float(xs.mean() - slope * ys.mean())
+
+            on_diag = 0
+            left_ys: list[int] = []
+            right_ys: list[int] = []
+            seam_xs = np.empty(L, dtype=np.int32)
+            for r in range(L):
+                cx = int(round(slope * r + intercept))
+                seam_xs[r] = cx
+                if 0 <= cx < C:
+                    if work[r, cx]:
+                        on_diag += 1
+                    if cx > 0 and work[r, :cx].any():
+                        left_ys.append(r)
+                    if cx + 1 < C and work[r, cx + 1 :].any():
+                        right_ys.append(r)
+
+            if on_diag <= 0 or not left_ys or not right_ys:
+                continue
+            min_leg = min(len(left_ys), len(right_ys))
+            if min_leg < max(min_leg_px, int(round(min_leg_frac * L))):
+                continue
+            ov = min(left_ys[-1], right_ys[-1]) - max(left_ys[0], right_ys[0]) + 1
+            min_span = max(1, min(left_ys[-1] - left_ys[0] + 1, right_ys[-1] - right_ys[0] + 1))
+            if float(ov) / float(min_span) < min_along_overlap:
+                continue
+            if on_diag > max_connect_ratio * float(min_leg) or on_diag > max_connect_px:
+                continue
+
+            cut_work = work.copy()
+            for r in range(L):
+                cx = int(seam_xs[r])
+                if 0 <= cx < C:
+                    cut_work[r, max(0, cx - 1) : min(C, cx + 2)] = False
+            cut_comp = cut_work if is_vertical else cut_work.T
+            roi_out = out[y0 : y0 + bh, x0 : x0 + bw]
+            roi_out[comp & (~cut_comp)] = 0
+            changed = True
+        if not changed:
+            break
+    return out
+
+
 def decode_2ch_dbnet(
     prob_2hw: np.ndarray,
     src_w: int,
@@ -1036,6 +1141,7 @@ def decode_2ch_dbnet(
     min_area_px: float = 48.0,
     split_v_tail_h_price: bool = False,
     split_merged_v_slabs: bool = False,
+    cut_touching_bridges: bool = True,
     v_tail_peak_thresh: float = 0.25,
     v_tail_blob_thresh: float = 0.15,
     v_tail_body_max_p95: float = 0.10,
@@ -1048,6 +1154,8 @@ def decode_2ch_dbnet(
     for ch in (0, 1):
         pm = prob_2hw[ch, :new_h, :new_w]
         mask = (pm > thresh).astype(np.uint8)
+        if cut_touching_bridges:
+            mask = cut_touching_bridges_mask(mask, is_vertical=(ch == 1))
         contours, _ = cv2.findContours(mask, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
         for cnt in contours:
             if len(cnt) < 3:

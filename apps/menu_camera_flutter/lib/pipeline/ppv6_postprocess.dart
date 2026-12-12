@@ -765,6 +765,222 @@ double _aabbIou(List<double> a, List<double> b) {
   return inter / math.max(ua, 1e-6);
 }
 
+/// Cut touching parallel lines ('H', 'n', 'h', slanted arches) on a binary mask (`w * h`)
+/// by fitting a clamped diagonal seam `x(y) = slope * y + intercept` through gap-row midpoints.
+/// Exact Dart port of `cut_touching_bridges_mask` (`P_diag_r62_p72`) in `db_mobilenetv3.py`.
+void cutDiagonalGapMask(
+  Uint8List mask,
+  int w,
+  int h, {
+  required bool isVertical,
+  int minRunPx = 4,
+  int minGapRows = 10,
+  int minLegPx = 20,
+  double minLegFrac = 0.28,
+  double maxConnectRatio = 0.62,
+  int maxConnectPx = 72,
+  double minAlongOverlap = 0.25,
+  double maxSlope = 0.45,
+  int maxDepth = 2,
+}) {
+  final nPix = w * h;
+  if (nPix <= 0) return;
+  final labels = Int32List(nPix);
+  final bfsQueue = Int32List(nPix);
+  const dx8 = [-1, 0, 1, -1, 1, -1, 0, 1];
+  const dy8 = [-1, -1, -1, 0, 0, 1, 1, 1];
+
+  for (var depth = 0; depth < maxDepth; depth++) {
+    var changed = false;
+    labels.fillRange(0, nPix, 0);
+    var nextLabel = 0;
+
+    for (var sy = 0; sy < h; sy++) {
+      final sRow = sy * w;
+      for (var sx = 0; sx < w; sx++) {
+        final sIdx = sRow + sx;
+        if (mask[sIdx] == 0 || labels[sIdx] != 0) continue;
+
+        final lbl = ++nextLabel;
+        var qHead = 0;
+        var qTail = 0;
+        labels[sIdx] = lbl;
+        bfsQueue[qTail++] = sIdx;
+
+        var minX = sx, maxX = sx, minY = sy, maxY = sy;
+        while (qHead < qTail) {
+          final cur = bfsQueue[qHead++];
+          final cy = cur ~/ w;
+          final cx = cur - cy * w;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+          for (var d = 0; d < 8; d++) {
+            final nx = cx + dx8[d];
+            final ny = cy + dy8[d];
+            if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+            final nIdx = ny * w + nx;
+            if (mask[nIdx] != 0 && labels[nIdx] == 0) {
+              labels[nIdx] = lbl;
+              bfsQueue[qTail++] = nIdx;
+            }
+          }
+        }
+
+        final bw = maxX - minX + 1;
+        final bh = maxY - minY + 1;
+        final L = isVertical ? bh : bw;
+        final C = isVertical ? bw : bh;
+        if (L < 28 || C < 14) continue;
+
+        // Accessor in local reading-axis (r in 0..L-1) x cross-axis (c in 0..C-1) frame
+        bool isOn(int r, int c) {
+          final gx = isVertical ? (minX + c) : (minX + r);
+          final gy = isVertical ? (minY + r) : (minY + c);
+          return labels[gy * w + gx] == lbl;
+        }
+
+        // 1. Collect gap-row midpoints (rows with >=2 runs of width >= minRunPx)
+        var gapCount = 0;
+        var minGapY = L;
+        var maxGapY = -1;
+        var sumY = 0.0;
+        var sumX = 0.0;
+        final gapYs = <int>[];
+        final gapXs = <double>[];
+
+        for (var r = 0; r < L; r++) {
+          var prevEnd = -1;
+          var bestGapW = -1;
+          var bestMid = 0.0;
+          var runStart = -1;
+          var validRuns = 0;
+
+          for (var c = 0; c <= C; c++) {
+            final on = c < C && isOn(r, c);
+            if (on) {
+              if (runStart < 0) runStart = c;
+            } else if (runStart >= 0) {
+              final runEnd = c - 1;
+              if (runEnd - runStart + 1 >= minRunPx) {
+                if (validRuns > 0) {
+                  final gw = runStart - prevEnd;
+                  if (gw > bestGapW) {
+                    bestGapW = gw;
+                    bestMid = 0.5 * (prevEnd + runStart);
+                  }
+                }
+                prevEnd = runEnd;
+                validRuns++;
+              }
+              runStart = -1;
+            }
+          }
+          if (validRuns >= 2 && bestGapW > 0) {
+            gapCount++;
+            if (r < minGapY) minGapY = r;
+            if (r > maxGapY) maxGapY = r;
+            sumY += r;
+            sumX += bestMid;
+            gapYs.add(r);
+            gapXs.add(bestMid);
+          }
+        }
+
+        if (gapCount < minGapRows) continue;
+
+        // 2. OLS linear fit x(y) = slope * y + intercept, clamped to [-maxSlope, +maxSlope]
+        final meanY = sumY / gapCount;
+        final meanX = sumX / gapCount;
+        var slope = 0.0;
+        if (maxGapY - minGapY >= 4) {
+          var num = 0.0;
+          var den = 0.0;
+          for (var i = 0; i < gapCount; i++) {
+            final dy = gapYs[i] - meanY;
+            num += dy * (gapXs[i] - meanX);
+            den += dy * dy;
+          }
+          if (den > 1e-6) {
+            slope = (num / den).clamp(-maxSlope, maxSlope);
+          }
+        }
+        final intercept = meanX - slope * meanY;
+
+        // 3. Measure exact connecting pixels along diagonal + left/right leg spans
+        var onDiag = 0;
+        var leftCount = 0, leftFirst = -1, leftLast = -1;
+        var rightCount = 0, rightFirst = -1, rightLast = -1;
+        final seamXs = Int32List(L);
+
+        for (var r = 0; r < L; r++) {
+          final cx = (slope * r + intercept).round();
+          seamXs[r] = cx;
+          if (cx >= 0 && cx < C) {
+            if (isOn(r, cx)) onDiag++;
+            var hasL = false;
+            for (var c = 0; c < cx; c++) {
+              if (isOn(r, c)) {
+                hasL = true;
+                break;
+              }
+            }
+            if (hasL) {
+              leftCount++;
+              if (leftFirst < 0) leftFirst = r;
+              leftLast = r;
+            }
+            var hasR = false;
+            for (var c = cx + 1; c < C; c++) {
+              if (isOn(r, c)) {
+                hasR = true;
+                break;
+              }
+            }
+            if (hasR) {
+              rightCount++;
+              if (rightFirst < 0) rightFirst = r;
+              rightLast = r;
+            }
+          }
+        }
+
+        if (onDiag <= 0 || leftCount == 0 || rightCount == 0) continue;
+        final minLeg = math.min(leftCount, rightCount);
+        final legReq = math.max(minLegPx, (minLegFrac * L).round());
+        if (minLeg < legReq) continue;
+
+        final ov = math.min(leftLast, rightLast) - math.max(leftFirst, rightFirst) + 1;
+        final minSpan = math.max(
+          1,
+          math.min(leftLast - leftFirst + 1, rightLast - rightFirst + 1),
+        );
+        if (ov / minSpan < minAlongOverlap) continue;
+        if (onDiag > maxConnectRatio * minLeg || onDiag > maxConnectPx) continue;
+
+        // 4. Carve 3-px seam along x(y) on this component's pixels
+        for (var r = 0; r < L; r++) {
+          final cx = seamXs[r];
+          if (cx < 0 || cx >= C) continue;
+          final c0 = math.max(0, cx - 1);
+          final c1 = math.min(C - 1, cx + 1);
+          for (var c = c0; c <= c1; c++) {
+            final gx = isVertical ? (minX + c) : (minX + r);
+            final gy = isVertical ? (minY + r) : (minY + c);
+            final idx = gy * w + gx;
+            if (labels[idx] == lbl) {
+              mask[idx] = 0;
+            }
+          }
+        }
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+}
+
 /// Decode PP-OCRv6_small_det `[1, 1, 960, 960]` probability map into filtered, oriented `ObbDetection`s.
 List<ObbDetection> decodePPv6ProbMap(
   Float32List probMap,
@@ -775,6 +991,7 @@ List<ObbDetection> decodePPv6ProbMap(
   int maxCandidates = 3000,
   bool anisotropicSplit = true,
   bool splitFontSizeJump = true,
+  bool cutTouchingBridges = false,
   double minShortPx = 10.0,
   double minLongPx = 16.0,
   double minAreaPx = 48.0,
@@ -794,6 +1011,20 @@ List<ObbDetection> decodePPv6ProbMap(
     final chMap = isTwoChannel
         ? Float32List.sublistView(probMap, ch * planeSize, (ch + 1) * planeSize)
         : probMap;
+    Uint8List? cutMask;
+    if (cutTouchingBridges && isTwoChannel) {
+      cutMask = Uint8List(w * h);
+      for (var y = 0; y < h; y++) {
+        final rowOff = y * stride;
+        final mRow = y * w;
+        for (var x = 0; x < w; x++) {
+          if (chMap[rowOff + x] >= effThresh) {
+            cutMask[mRow + x] = 1;
+          }
+        }
+      }
+      cutDiagonalGapMask(cutMask, w, h, isVertical: ch == 1);
+    }
     final visited = Uint8List(w * h);
     final queue = Queue<int>();
 
@@ -802,7 +1033,8 @@ List<ObbDetection> decodePPv6ProbMap(
       final visRow = y * w;
       for (var x = 0; x < w; x++) {
         final vIdx = visRow + x;
-        if (visited[vIdx] != 0 || chMap[rowOff + x] < effThresh) continue;
+        final isFg = cutMask != null ? cutMask[vIdx] != 0 : chMap[rowOff + x] >= effThresh;
+        if (visited[vIdx] != 0 || !isFg) continue;
 
         visited[vIdx] = 1;
         queue.add(vIdx);
@@ -832,7 +1064,8 @@ List<ObbDetection> decodePPv6ProbMap(
             final ny = cy + dy4[d];
             if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
             final nIdx = ny * w + nx;
-            if (chMap[ny * stride + nx] >= effThresh) {
+            final nFg = cutMask != null ? cutMask[nIdx] != 0 : chMap[ny * stride + nx] >= effThresh;
+            if (nFg) {
               if (visited[nIdx] == 0) {
                 visited[nIdx] = 1;
                 queue.add(nIdx);

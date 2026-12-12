@@ -1076,6 +1076,7 @@ class IosCoreMLBackend implements MenuBackend {
             ),
             thresh: settings.detPixelThresh,
             boxThresh: settings.yoloConfidence,
+            cutTouchingBridges: settings.enableDiagonalBridgeSplit,
           );
         } else {
           final rawBytes = detRaw['raw_obb_f32'] as Uint8List;
@@ -2381,6 +2382,7 @@ class IosCoreMLBackend implements MenuBackend {
       ),
       thresh: settings.detPixelThresh,
       boxThresh: settings.yoloConfidence,
+      cutTouchingBridges: settings.enableDiagonalBridgeSplit,
     );
 
     if (dets.isEmpty || detStreamW <= 0 || detStreamH <= 0) {
