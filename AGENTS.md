@@ -4,7 +4,7 @@
 
 Save checkpoint-producing runs to `outputs/recognition/training_runs/<run>/` and keep each run's own evaluation with it. Save standalone evaluations to `outputs/recognition/evaluation/` and one-off studies to its `ad_hoc/` subdirectory. Use `outputs/deployment/` for generated export and app build artifacts. For older artifact paths, refer to `workspace_paths.json`.
 
-Use PP-OCRv6 mobile for new menu training crops. The shared canvas and transcription code lives in `src/data/crop_canvas.py`. YOLO crop tooling lives under `archive/yolo_legacy/` for historical reproduction and legacy compatibility.
+Use our polished `MNv4-Med` 2-ch DBNet (`outputs/detection/db_mnv4_medium_960_hardprice_polish_20261209/best_val_f1.pt`, or `best_embed_l2_v5.pt`) for new menu crop prefiltering (`>= 8` crops) and training crops (`PP-OCRv6` mobile remains an explicit fallback). The shared canvas and transcription code lives in `src/data/crop_canvas.py`. YOLO crop tooling lives under `archive/yolo_legacy/` for historical reproduction and legacy compatibility.
 
 New recognition experiments must use `src.recognition.pipeline`, the single `trainer_v2.run_training()` loop, and `src.recognition.colab_runner --config`. Supply JSON recipes, manifests, vocabulary/font assets and module policies. Do not create per-experiment copies of renderers, CTC/blank/KL losses, EMA, training loops or Colab controllers. If a shared path fails, repair it and add a regression test; do not bypass it with a new worker.
 

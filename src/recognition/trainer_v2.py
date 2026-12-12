@@ -127,6 +127,9 @@ class RenderedLineDataset(Dataset):
         input_norm_std_floor: float = 1e-3,
         input_norm_valid_only: bool = False,
         teacher_input_norm_mode: str | None = None,
+        in_channels: int = 3,
+        mask_dropout_prob: float = 0.20,
+        aux_spatial_head: bool = False,
     ):
         self.records = records
         self.images_dir = Path(images_dir)
@@ -137,6 +140,9 @@ class RenderedLineDataset(Dataset):
         self.input_norm_std_floor = float(input_norm_std_floor)
         self.input_norm_valid_only = bool(input_norm_valid_only)
         self.teacher_input_norm_mode = str(teacher_input_norm_mode) if teacher_input_norm_mode else self.input_norm_mode
+        self.in_channels = int(in_channels)
+        self.mask_dropout_prob = float(mask_dropout_prob)
+        self.aux_spatial_head = bool(aux_spatial_head)
         self.mean = torch.tensor(IMAGENET_MEAN, dtype=torch.float32).view(3, 1, 1)
         self.std = torch.tensor(IMAGENET_STD, dtype=torch.float32).view(3, 1, 1)
 
@@ -162,6 +168,25 @@ class RenderedLineDataset(Dataset):
             std_floor=self.input_norm_std_floor,
             valid_width=valid_width if self.input_norm_valid_only else None,
         )
+        if self.in_channels == 4:
+            H_i, W_i = img.shape[-2], img.shape[-1]
+            m_rel = r.get("mask_rel")
+            m_ch = None
+            if m_rel and not is_neg and (self.mask_dropout_prob <= 0.0 or random.random() >= self.mask_dropout_prob):
+                mp = _resolve_record_image(self.base_dir, self.images_dir, str(m_rel))
+                if mp.is_file():
+                    with Image.open(mp) as mim:
+                        if mim.size != (W_i, H_i):
+                            mim = mim.resize((W_i, H_i), Image.BILINEAR)
+                        m_arr = np.asarray(mim.convert("L"), dtype=np.float32) / 255.0
+                    m_ch = torch.from_numpy(m_arr).unsqueeze(0)
+            if m_ch is None:
+                m_ch = torch.zeros((1, H_i, W_i), dtype=torch.float32)
+                m_ch[:, :, : min(valid_width, W_i)] = 1.0
+            else:
+                if valid_width < W_i:
+                    m_ch[:, :, valid_width:] = 0.0
+            img = torch.cat((img, m_ch), dim=0)
         text = "" if is_neg else str(r["canonical_text"])
         target_ids = [] if is_neg else [int(self.char_to_id[c]) for c in text]
         out = {
@@ -185,6 +210,24 @@ class RenderedLineDataset(Dataset):
                 std_floor=self.input_norm_std_floor,
                 valid_width=valid_width if self.input_norm_valid_only else None,
             )
+        if self.aux_spatial_head:
+            H_i, W_i = img.shape[-2], img.shape[-1]
+            am_rel = r.get("aux_mask_rel")
+            am_t = torch.zeros((H_i, W_i), dtype=torch.uint8)
+            has_am = False
+            if am_rel and not is_neg:
+                amp = _resolve_record_image(self.base_dir, self.images_dir, str(am_rel))
+                if amp.is_file():
+                    with Image.open(amp) as aim:
+                        if aim.size != (W_i, H_i):
+                            aim = aim.resize((W_i, H_i), Image.NEAREST)
+                        am_arr = np.asarray(aim.convert("L"), dtype=np.uint8)
+                    am_t = torch.from_numpy(am_arr)
+                    if valid_width < W_i:
+                        am_t[:, valid_width:] = 0
+                    has_am = True
+            out["aux_mask"] = am_t
+            out["has_aux_mask"] = has_am
         return out
 
 
@@ -193,6 +236,8 @@ def _collate_unified(samples: list[dict[str, Any]]) -> dict[str, Any]:
     images = []
     t_images = []
     has_t = "teacher_image" in samples[0]
+    has_am = "aux_mask" in samples[0]
+    aux_masks = []
     for s in samples:
         im = s["image"]
         if im.shape[-1] < max_w:
@@ -203,10 +248,17 @@ def _collate_unified(samples: list[dict[str, Any]]) -> dict[str, Any]:
             if tim.shape[-1] < max_w:
                 tim = torch.cat((tim, tim[:, :, -1:].expand(-1, -1, max_w - tim.shape[-1])), dim=2)
             t_images.append(tim)
+        if has_am:
+            am = s["aux_mask"]
+            if am.shape[-1] < max_w:
+                pad_am = torch.zeros((am.shape[0], max_w - am.shape[-1]), dtype=am.dtype)
+                am = torch.cat((am, pad_am), dim=1)
+            aux_masks.append(am)
     batch = {
         "images": torch.stack(images, dim=0),
         "targets_list": [s["target_ids"] for s in samples],
         "orientation": torch.tensor([s["orientation"] for s in samples], dtype=torch.float32),
+        "valid_widths": torch.tensor([s["valid_width"] for s in samples], dtype=torch.long),
         "input_lengths": torch.tensor([s["input_length"] for s in samples], dtype=torch.long),
         "texts": [s["text"] for s in samples],
         "kl_mask": torch.tensor([s["kl_mask"] for s in samples], dtype=torch.bool),
@@ -216,6 +268,9 @@ def _collate_unified(samples: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if has_t:
         batch["teacher_images"] = torch.stack(t_images, dim=0)
+    if has_am:
+        batch["aux_masks"] = torch.stack(aux_masks, dim=0)
+        batch["has_aux_mask"] = torch.tensor([s["has_aux_mask"] for s in samples], dtype=torch.bool)
     return batch
 
 
@@ -376,7 +431,66 @@ def _build_recognizer(num_classes: int, config: TrainConfig) -> MenuRecognizer:
         column_attention=config.column_attention,
         backbone=config.backbone,
         drop_path_rate=config.drop_path_rate,
+        in_channels=config.in_channels,
+        aux_spatial_head=config.aux_spatial_head,
+        aux_spatial_gate=config.aux_spatial_gate,
     )
+
+
+def _compute_aux_spatial_loss(
+    aux_logits: torch.Tensor | None,
+    aux_masks: torch.Tensor | None,
+    has_aux_mask: torch.Tensor | None,
+    valid_widths: torch.Tensor,
+) -> torch.Tensor:
+    """2-ch BCE + Dice loss for crop-level AuxSpatialStrokeHead (ch0=target stroke, ch1=foreign/distractor)."""
+    if aux_logits is None or aux_masks is None or has_aux_mask is None:
+        return torch.zeros((), dtype=torch.float32, device=valid_widths.device)
+    sel = has_aux_mask.bool()
+    if not bool(sel.any().item()):
+        return aux_logits.sum() * 0.0
+    lg = aux_logits[sel].float()  # [Bs, 2, 16, W/2]
+    am = aux_masks[sel]           # [Bs, 64, W]
+    vws = valid_widths[sel]       # [Bs]
+    Bs, _, Hs, Ws = lg.shape
+    gt_fg = (am == 1).float().unsqueeze(1)
+    gt_bg = (am == 2).float().unsqueeze(1)
+    # Max-pool from (64, W) -> (16, W/2) so thin 1-2px strokes never vanish
+    gt_fg_s = torch.nn.functional.max_pool2d(gt_fg, kernel_size=(4, 2), stride=(4, 2))[:, :, :Hs, :Ws]
+    gt_bg_s = torch.nn.functional.max_pool2d(gt_bg, kernel_size=(4, 2), stride=(4, 2))[:, :, :Hs, :Ws]
+    gt_2ch = torch.cat((gt_fg_s, gt_bg_s), dim=1)  # [Bs, 2, Hs, Ws]
+    # Valid spatial mask (zero out right-padded tail)
+    vw_s = torch.clamp((vws + 1) // 2, min=1, max=Ws)
+    w_mask = (torch.arange(Ws, device=lg.device)[None, :] < vw_s[:, None]).float()[:, None, None, :]  # [Bs, 1, 1, Ws]
+    pos_w = torch.tensor([3.0, 4.0], device=lg.device, dtype=torch.float32).view(1, 2, 1, 1)
+    bce_raw = torch.nn.functional.binary_cross_entropy_with_logits(lg, gt_2ch, pos_weight=pos_w, reduction="none")
+    bce = (bce_raw * w_mask).sum() / torch.clamp(w_mask.sum() * 2.0 * Hs, min=1.0)
+    probs = torch.sigmoid(lg) * w_mask
+    gt_m = gt_2ch * w_mask
+    inter = (probs * gt_m).sum(dim=(0, 2, 3))
+    denom = probs.sum(dim=(0, 2, 3)) + gt_m.sum(dim=(0, 2, 3)) + 1.0
+    dice = (1.0 - (2.0 * inter + 1.0) / denom).mean()
+    return 0.5 * bce + 0.5 * dice
+
+
+def _maybe_expand_stem_state(
+    source_state: dict[str, torch.Tensor],
+    model: MenuRecognizer,
+) -> dict[str, torch.Tensor]:
+    """Zero-init 4th input channel (M affinity) and/or fresh aux_spatial weights when warm-starting from a base checkpoint."""
+    out_sd = dict(source_state)
+    stem_key = "encoder.conv_stem.weight"
+    if stem_key in out_sd and stem_key in model.state_dict():
+        src_w = out_sd[stem_key]
+        dst_w = model.state_dict()[stem_key]
+        if src_w.ndim == 4 and dst_w.ndim == 4 and src_w.shape[1] == 3 and dst_w.shape[1] == 4:
+            expanded = torch.zeros_like(dst_w, dtype=src_w.dtype, device=src_w.device)
+            expanded[:, :3, :, :] = src_w
+            out_sd[stem_key] = expanded
+    for k, v in model.state_dict().items():
+        if (k.startswith("aux_spatial.") or k == "spatial_gate_alpha") and k not in out_sd:
+            out_sd[k] = v.detach().clone()
+    return out_sd
 
 
 def _configure_model_and_optimizer(
@@ -513,7 +627,7 @@ def _configure_model_and_optimizer(
         model.load_state_dict(fused, strict=True)
     elif src_num_classes == target_num_classes:
         model = _build_recognizer(target_num_classes, config)
-        model.load_state_dict(source_state, strict=True)
+        model.load_state_dict(_maybe_expand_stem_state(source_state, model), strict=True)
     else:
         raise ValueError(f"Source checkpoint classes ({src_num_classes}) > target classes ({target_num_classes})")
 
@@ -644,11 +758,29 @@ def _eval_val_cer(
                     std_floor=config.input_norm_std_floor,
                     valid_width=vw if config.input_norm_valid_only else None,
                 )
+                if config.in_channels == 4:
+                    H_i, W_i = t_img.shape[-2], t_img.shape[-1]
+                    m_rel = rec.get("mask_rel")
+                    m_ch = None
+                    if m_rel:
+                        mp = _resolve_record_image(config.base_dir, images_dir, str(m_rel))
+                        if mp.is_file():
+                            with Image.open(mp) as mim:
+                                if mim.size != (W_i, H_i):
+                                    mim = mim.resize((W_i, H_i), Image.BILINEAR)
+                                m_arr = np.asarray(mim.convert("L"), dtype=np.float32) / 255.0
+                            m_ch = torch.from_numpy(m_arr).unsqueeze(0)
+                    if m_ch is None:
+                        m_ch = torch.zeros((1, H_i, W_i), dtype=torch.float32)
+                        m_ch[:, :, : min(vw, W_i)] = 1.0
+                    elif vw < W_i:
+                        m_ch[:, :, vw:] = 0.0
+                    t_img = torch.cat((t_img, m_ch), dim=0)
                 imgs.append(t_img)
                 max_w = max(max_w, int(t_img.shape[-1]))
                 valid_ws.append(vw)
                 orients.append(float(rec.get("orientation_flag", 0)))
-            x = torch.zeros((len(imgs), 3, 64, max_w), dtype=torch.float32, device=device)
+            x = torch.zeros((len(imgs), config.in_channels, 64, max_w), dtype=torch.float32, device=device)
             for bi, t_img in enumerate(imgs):
                 x[bi, :, :, : t_img.shape[-1]] = t_img.to(device)
             orient_t = torch.tensor(orients, dtype=torch.float32, device=device)
@@ -909,6 +1041,9 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
         input_norm_std_floor=config.input_norm_std_floor,
         input_norm_valid_only=config.input_norm_valid_only,
         teacher_input_norm_mode=config.teacher_input_norm_mode,
+        in_channels=config.in_channels,
+        mask_dropout_prob=config.mask_dropout_prob,
+        aux_spatial_head=config.aux_spatial_head,
     )
 
     checksums: dict[str, str] = {}
@@ -1150,6 +1285,14 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
                 strict_finite=config.strict_finite_loss,
             )
             total_loss = sup_loss + float(config.teacher_kl_weight) * kl_loss
+            if config.aux_spatial_head and float(config.aux_spatial_loss_weight) > 0.0:
+                aux_loss = _compute_aux_spatial_loss(
+                    getattr(model, "last_aux_spatial_logits", None),
+                    batch.get("aux_masks").to(device, non_blocking=True) if "aux_masks" in batch else None,
+                    batch.get("has_aux_mask").to(device, non_blocking=True) if "has_aux_mask" in batch else None,
+                    batch["valid_widths"].to(device, non_blocking=True),
+                )
+                total_loss = total_loss + float(config.aux_spatial_loss_weight) * aux_loss
             if config.strict_finite_loss and not torch.isfinite(total_loss).item():
                 raise RuntimeError(f"Non-finite total loss at step {global_step}: {total_loss.item()}")
 

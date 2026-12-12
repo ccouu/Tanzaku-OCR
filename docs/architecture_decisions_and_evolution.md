@@ -7,27 +7,27 @@
 
 ## 1. End-to-End Mobile System Architecture
 
-The production iPhone app (`38.37 MB` IPA, **zero** cloud APIs, **zero** Python/JS runtime on device) executes a fully offline, shutter-triggered pipeline using **Swift + Core ML** for vision inference/SQLite and **AOT-compiled Dart** for postprocessing, decoding, and dictionary lookup:
+The production iPhone app (**zero** cloud APIs, **zero** Python/JS runtime on device) executes a fully offline shutter-triggered **and** Live Spotlight pipeline using **Swift + Core ML** for vision inference/SQLite and **AOT-compiled Dart** for postprocessing, decoding, semantic slot-tagged translation, and layout grouping:
 
 ```mermaid
 flowchart LR
-    A["iPhone Camera (AVFoundation Multi-Camera Macro)"] --> B["PP-OCRv6_small_det 960 (Core ML FP32)"]
-    B --> C["DBNet Poly + ProbMap Font-Size Splitter (Dart)"]
-    C --> D["Single-Pass CGImage Rectify + Split Conformer-2 (Core ML FP16 Batch)"]
-    D --> E["Confidence-Gated Adaptive CharLM v4 Beam (Dart)"]
-    E --> F["3-Stage Lookup: Exact DP -> Top-10 Logit Trie + Pitch Rescue -> ed=1 (Dart)"]
-    F --> G["Page-Batched SQLite Translation + Interactive Overlay (Swift + Flutter)"]
+    A["iPhone Camera (AVFoundation Macro + Live Spotlight ROI)"] --> B["Detector @960 (Shipped: PP-OCRv6 | Next: MNv4-Med 2-ch DBNet + EmbedHead v3)"]
+    B --> C["DBNet Poly + V-Tail H-Price / Slab / Font-Size Splitters"]
+    C --> D["Single-Pass CGImage Rectify + Unified FP16 Conformer-2 (N=8 Batch + Top-K=12)"]
+    D --> E["Confidence-Gated Adaptive CharLM v6-strict Beam (Dart)"]
+    E --> F["Space-Insensitive 3-Stage Lexicon + Semantic Slot-Tagging Parser (5 Langs)"]
+    F --> G["Dish-to-Price Matcher v2 + Page-Batched SQLite + Interactive Overlay"]
 ```
 
-| Metric / Milestone | Baseline (`L2_v14` / Early Mobile) | Current (`L4_v15` FP16 + Adaptive Pipeline) | Improvement |
+| Metric / Milestone | Baseline (`L2_v14` / Early Mobile) | Current (`L5_v09` Unified FP16 + `D_outer=4px` All-169 MNv4-Med DBNet) | Improvement |
 |---|---:|---:|---:|
-| **Clean Held-Out v2 CER** (`13,269` real menu crops) | `26.87%` (legacy) / `18.12%` (`L4_v13`) | **`17.02%`** (`56.33%` exact) | **`-9.85 pp`** vs L2 / **`-1.10 pp`** vs `L4_v13` |
-| **Rank-5 Printed Menus (`R5_std`, `5,033` crops)** | `16.12%` (`L2_v14`) / `10.38%` (`L4_v13`) | **`9.12%`** (`68.73%` exact) | **Sub-10% real-world menu CER** |
-| **Rank-5 Handwritten (`R5_hw`, `1,299` crops)** | `30.52%` (`L4_v13` overall HW) | **`26.16%`** (`R5_hw`) / `29.14%` (all HW) | **`-1.38 pp`** HW CER gain |
-| **GenAI 101–130 / HFR / Blank FPR** | `0.927%` / `2.677%` / `8%` border | **`0.443%` (`98.0%` ex) / `1.932%` / `0.0%` `Blk25`** | Zero catastrophic menu collapses (`0/594` menus `>=100%` CER) |
-| **CharLM Beam Decoding Speed (`13,269` crops)** | `52.01 s` (`8.85M` LM calls) | **`16.72 s` (`3.06M` LM calls)** | **`3.11×` faster** (`-84.5%` frames) **and `-0.072 pp` better CER** |
-| **Fuzzy Lexicon Lookup (`275` wrong R5 crops)** | `22,074` Trie nodes (`23.8 ms/crop`) | **`17.5` Trie nodes (`0.25 ms/crop`)** | **`1,261×` fewer nodes** / **`93.1×` faster** |
-| **iOS IPA Package Size (with `Lexicon v5` + `CharLM v4`)** | `44.24 MB` (FP32, `1.5.0`) | **`38.37 MB` (FP16, `1.6.0`)** | **`-5.87 MB`** smaller with `+1,725` more terms |
+| **Detector (Human Gold Test / Rank-5 Test)** | `PP-OCRv6` / `3teacher_15ep` (`76.59%` Gold Val) | **`MNv4-Med 2-ch DBNet` (`D_outer=4px` + 169 Gold):** **`88.47%` HW1 Test F1** (`99.42%` Ori) · **`72.01%` R5 Test F1** (`99.79%` Ori) | **`+1.05 pp`** R5 Test F1 over All-86 (`70.96%`); caps giant-box `D_outer` at `4.0 px` |
+| **Crop-Level Stroke Supervision (`AuxSpatialStrokeHead`, `16.5K` params)** | Page-level `4-ch RGB+M` (`L5_v06`: `20.36%` HW) | **Crop-level `16×W/2` 2D Stroke/Distractor Head + Residual Gate** (`L5_v08`/`L5_v09`, `0.0 ms` when dropped) | Cuts messy HW CER by **`-0.65 pp`** (`17.17% → 16.52%`) with zero DBNet risk |
+| **Recognizer (`L4` → `L5_v08` → `L5_v09` 100%-DBNet Rebase)** | `26.87%` (`L2_v14`) / `11.32%` DBNet (`L5_v08`) | **`L5_v09` (`2,362` chars, 165K DBNet/Gold):** **`9.94%` Held-Out DBNet CER** (`53.34%` exact; `>512 px` **`8.37%`**) · **`16.52%` Old Golden HW** | **Sub-10% DBNet CER (`-1.37 pp` / `+2.98 pp` exact vs `L5_v08`)** |
+| **On-Device Core ML Recognition (`160` lines)** | Split FP16 + Dart `log_softmax` (`~6.79 s`, `sumCrop 4,170 ms`) | **Unified FP16 `MenuRecUnified`** (`N=8` batch + fused `log_softmax` + Top-K=`12`) | Eliminated `~2.2 s` Dart unpack/`log_softmax` + `N=1` conformer bottleneck |
+| **CharLM Beam Decoding Speed (`13,269` crops)** | `52.01 s` (`8.85M` LM calls) | **`16.72 s` (`3.06M` LM calls)** | **`3.11×` faster** (`-84.5%` frames) |
+| **Fuzzy Lexicon Lookup (`275` wrong R5 crops)** | `22,074` Trie nodes (`23.8 ms/crop`) | **`17.5` Trie nodes (`0.25 ms/crop`)**, space-insensitive | **`1,261×` fewer nodes** / **`93.1×` faster** |
+| **Dish-to-Price Matching (`37045053` real menu)** | `17.6%` dish match rate (pre-polish) | **`72.0%`** dish match rate (`36/50` dishes, `34/34` prices) + `18/18` unit tests | Handles V-dish→H-price, inline, multi-price & `D+P+D` splits |
 
 ---
 
@@ -173,6 +173,93 @@ flowchart LR
   - **Bounded Price-Column Decoding Bias:** When `priceLayoutConfidence >= 0.65`, applies a bounded numeric/price contextual bias in Pass-2 decoding with strict rollback guards so non-price lines are never corrupted.
   - **12-Category Section Clustering & Prefix-Trie Bias:** Votes across neighboring dishes via `term_categories` (`31,408` tags in `culinary_menu_v5.db`) to infer each spatial cluster's menu sector (`sectionCategory`) and optionally boosts matching category prefixes (`CategoryPrefixTrie`) in Pass-2 beam search.
 - **Outcome:** Passed the `>= 5:1` repair-to-regression gate on `Clean Held-Out v2` (`2,199` true price crops + `500` adversarial non-price crops) with **`22:0` repairs/regressions** (**`-0.237 pp` CER**, **`+0.591 pp` exact match** on prices) and **`0/500` (`0.00%`)** false conversions on adversarial non-price crops. Shipped in iOS `1.5.0+` with independent Settings toggles for **Layout Grouping + Price Bias** and **Category-Biased Decoding + Section Voting**.
+
+---
+
+### Decision 14 — Live Spotlight Mode, Progressive Reticle Batching & Native Shutter Frame Cache (`1.7.1 → 1.7.4-fp16`)
+- **Problem:** Shutter-only OCR requires taking a photo and waiting for full-page detection; meanwhile, naive live camera polling burns battery, triggers redundant full-frame PNG encode/decode overhead, resets on minor hand tremor, and stalls after translating the first batch of lines.
+- **Change:** Implemented a zero-PNG native live pipeline in `Stage4NativeCamera.swift`, `CoreMLMenuPlugin.swift`, `Stage4CoreMLInference.swift`, and `ios_coreml_backend.dart`:
+  - **Native Shutter Frame Cache & Push `watchRun(runId)`:** Cached shutter `CGImage`s natively in Swift (hardware JPEG display, zero Dart PNG round-trip) and replaced 250 ms polling with push `Stream<PageRun>` callbacks.
+  - **Live Spotlight Motion & Stability Gating:** Samples `64×64` grayscale ROI directly from `32BGRA` `CVPixelBuffer` (`sampleRoiGrayFromBuffer`), deduplicates frames via `latestFrameGeneration`, tracks hand motion with `128×128` Vision `VNTranslationalImageRegistrationRequest` + scaled MAD tolerance (`14 + thresh * 200`), and exposes a persisted **Stillness Tolerance slider (`2%–15%`, default `6%`)** with `500 ms` hold-still dwell.
+  - **Progressive vs. All-at-Once Reticle Draining:** Runs single-shot PP-OCRv6 detection on the ROI (up to `60` boxes) and either drains all boxes in one batch (`All at Once`) or progressively (`3 → 4 → 4 → …` every `150 ms` while held still) with `ValueNotifier` repaint isolation so camera preview stays locked at smooth frame rate.
+- **Outcome:** Shipped in `1.7.4-fp16` (`36.70 MB` IPA, `36/36` Flutter parity/widget tests passing, `0` analyzer issues).
+
+---
+
+### Decision 15 — High-CER Crop Triage (`Clean Held-Out v3` / `L4_v16`), Text-Only Retty `CharLM v5`, and Dynamic Neighbor-Contour Overlap Masking (`L4_v17`)
+- **Problem:**
+  1. Residual `>80% CER` crops in both held-out and `TRAIN` contained rotated crops (`180°`/`270°`) and noisy/misaligned labels.
+  2. Menu vocabulary coverage still showed `~53%` unseen dish novelty across new restaurants, but image-scraping + VLM labeling is slow and costly.
+  3. On tightly packed or diagonal menu lines, wrapping a DBNet contour in a 4-corner OBB pulls intruding strokes from adjacent lines into the crop.
+- **Change:**
+  - **Interactive Grid Triage & Rotation Correction:** Built local selector/rotator tools (`serve_high_cer_crop_selector.py`, `serve_crop_rotation_corrector.py`) to curate `Clean Held-Out v3` (`13,033` rows: `236` noisy rows quarantined, `47` rotated crops fixed) and `L4_v16` cleaned `TRAIN` (`233,200` rows: `476` noisy base crops / `1,207` rows quarantined).
+  - **Zero-Image Retty Menu Text Scraping (`retty_menu_text_scraper.py`):** Scraped `1,000 / 1,000` Retty restaurants' `__NUXT_DATA__` menu text (`0` blocks, `0` images), strictly excluded all `151` overlapping held-out restaurant IDs (`9,985` rows), and built candidate **`lexicon_index_v6_20261204.json.gz`** (`26,376 → 56,117`, `+29,741` new menu items) and **`char_lm_4g_v5_2326.json.gz`** (`+32,524` unique in-vocab menu items, cap-5 weighted).
+  - **Dynamic Neighbor-Contour Overlap Masking (`src/data/overlap_mask.py`):** Evaluated 4 masking/normalization variants on `Batch 7 Held-Out` (`L4_v16` + `CharLM v5`): masking `neighbor_OBB & ~self_contour` clipped own margins (`+0.08 pp` CER regression), and excluding masked pixels from `per_crop_std` drifted from training stats (`+0.37 pp` vs standard norm), whereas **`neighbor_contour & ~self_contour` + Hard Mask + Head/Tail Mean Fill + Standard `per_crop_std`** cut CER by **`-0.34 pp`** across all `716` overlapping crops and **`-0.82 pp`** on heavy (`>=5%`) overlaps. Applied to `4,074` overlapping Batch 6/7 `TRAIN` crops to train **`L4_v17`** (`233,200` rows, 100% label-aligned with `L4_v16`) and queued for iOS `1.8.0-fp16`.
+- **Outcome:**
+  - **`CharLM v5`** beat **`CharLM v4` 4-for-4** across both `L4_v15` and `L4_v16` on `Clean Held-Out v3` and `Batch 7 Held-Out` with zero held-out restaurant leakage.
+  - **`L4_v17` + `CharLM v5`** set new all-time bests on **both unmasked and overlap-masked held-out benchmarks**: `Clean Held-Out v3` **`15.791%` CER / `57.646%` exact**, `Batch 7 Held-Out` (raw) **`15.562%` CER / `58.366%` exact**, `GenAI 101–130` **`0.443%` / `98.27%` exact**, and on the `716` overlapping Batch 7 held-out crops cut Greedy CER by **`-0.30 pp`** (`23.20% → 22.91%`, `0.00 pp` exact drop) and heavy-overlap (`>=5%`) `CharLM v5` CER by **`-0.89 pp`** (`21.86% → 20.97%`, `54.08%` exact — closing the `+2.15 pp` exact-match gap seen before overlap-masked training).
+
+---
+
+### Decision 16 — Custom MobileNetV4-Conv-Medium 2-Channel DBNet (`P_h / P_v`), Synthetic Stressor Diagnosis & Hard-Price Polish (2026-12-09)
+- **Problem:** Single-channel `PP-OCRv6_small_det` relies on post-hoc box aspect ratio for orientation, merges packed vertical price columns (`33867763` with `1–2 px` gaps + dark `税込` sub-columns), misses micro-scale low-contrast coral-red prices (`≤ 8 px` + blur/JPEG), and absorbs horizontal price tags sitting at the tail of vertical dish columns (`37045053`).
+- **Change (`src/detection/db_mobilenetv3.py`):**
+  - Built **2-Channel DBNet (`DBMobileNetV4ConvMedium`)**: `MobileNetV4-Conv-Medium` backbone (`timm`) → `LightweightFPN` (`128 ch`) → `TwoChannelDBHead` outputting native **Horizontal (`P_h`) and Vertical (`P_v`)** probability maps (`2×960×960`).
+  - **Controlled Synthetic Stressor Audit (`eval_mnv4_detector_stressors*.py`):** Proved misses were driven by the interaction of **micro-scale (`≤ 8 px`) × low-contrast coral-red × blur/JPEG** (not low contrast alone), and merges were driven by `1–2 px` packed gaps (`税込` sub-columns) and `≤ 12 px` horizontal price spacing.
+  - **Hard-Price Polish on Colab L4 (`6 epochs`, `629.8 s`, warm-started from `3teacher_15ep`):** Mixed `600` Rank-5 3-teacher pages + `450` Human Gold (`6×`) + `400` hard-price synthetic pages (`63,467` GT polygons).
+  - **Targeted Post-Processing Splitters (`decode_2ch_dbnet`):** Added toggleable `split_vertical_tail_horizontal_prices()` (`prob_h` peak `> 0.25` at the tail of vertical crops, `pad_x = max(8, 0.32·w)`) and `split_merged_vertical_slabs()` (1D `prob_v` valley-splitter carving merged vertical price slabs into individual columns).
+- **Outcome (`outputs/detection/db_mnv4_medium_960_hardprice_polish_20261209/best_val_f1.pt`):**
+  - **Human Gold Val / Test:** Val F1 **`76.59% → 83.20% (+6.61 pp)`** · **Test F1 `88.54%`** (`P 92.00%`, `R 85.33%`, **`Ori 99.51%`**).
+  - **Rank-5 Test (`165` pages):** F1 **`70.41% → 71.24% (+0.83 pp)`**, Recall **`80.92% → 82.69% (+1.77 pp)`**.
+  - **Hard Stressors:** `D4 Red338 8px Light + Blur + JPEG` **`41.7% → 100.0%`**; `P4 Black 9px + TaxSub gap=2px` **`4.2% → 100.0%`**; `C7 H-Prices gap=12px` **`0.0% → 100.0%`**.
+  - **Real `37045053`:** Detected horizontal prices jumped **`17 → 46`**; dish-to-price match rate jumped **`17.6% → 72.0%`**.
+
+---
+
+### Decision 17 — Level-2 `StrokeSimilarityEmbedHead` (PAN-Style Pixel Similarity Embeddings for Packed Handwritten Menus)
+- **Problem:** Even with 2-channel DBNet, tightly packed handwritten brush menus (`a.jpg`, `37045053`) have crossing black/red strokes and colored brush highlights behind text that rigid polygons cannot cleanly isolate for the recognizer.
+- **Change (`src/detection/db_mobilenetv3.py`, `scripts/detection/generate_embed_stroke_synth.py`):**
+  - Added a lightweight **`StrokeSimilarityEmbedHead`** (`77,560` params, `< 1%` of detector) alongside `PHead` and `THead`:
+    - **Stride-4 (`240×240`):** Concatenates `FPN (128)` + detached bilinearly downsampled `P (2)` & `T (2)` + `CoordConv (x, y) (2)` (`134 ch`) → `3×3` proj (`48 ch`) → residual directional **`1×11` + `11×1` depthwise strip convs + `3×3 (d=2)`** (`~88 px` line receptive field).
+    - **Stride-2 (`480×480`):** Upsamples context (`48 ch`) + raw `RGB (3)` + `CoordConv (2)` → `3×3 → 1×1` → `D=8` pixel-level stroke similarity vectors.
+  - **Evolution:**
+    - **v1 (`D=4`, frozen FPN, no CoordConv):** `sep_ratio 4.76×`, `stroke_nn_acc 67.7%` (color drifted along long lines).
+    - **v2 (`D=8`, CoordConv + StripConv + joint FPN `lr=5e-5`, `15 ep` on Colab L4):** **`intra_dist 0.347`**, **`near_inter_dist 4.194`**, **`sep_ratio 12.01×`**, **`99.0%`** 60-way page-wide `stroke_nn_acc` (`best_embed_l2_v2.pt`).
+    - **v3 (Distractor Prototype Separation):** Adds `DISTRACTOR_INST_ID = 65535` synthetic orange/coral brush highlights, top recommendation circles, and borders behind text + dedicated `μ_bg` pull & prototype/pixel push loss in `DiscriminativeEmbedLoss` so decorative highlights peel cleanly off black text.
+  - Interactive diagram: [detector_architecture.html](../outputs/detection/db_mnv4_embed_head_l2_20261210/detector_architecture.html).
+
+---
+
+### Decision 18 — Unified FP16 Core ML Recognizer (`MenuRecUnified`), True `N=8` Batching, Per-Frame Top-K (`K=12`) & `L5_v03`/`L5_v05` Polishes
+- **Problem:**
+  1. On dense 160-line iPhone menus, wall time was `6.79 s` while `detectMs (200 ms)` + `sumCrop (4,170 ms)` left `~2,000+ ms` unaccounted for: Dart was allocating `16.8M` boxed `List<List<double>>` logits and running `foldParenthesisAndLogSoftmax` on the main isolate, while the split Core ML head ran the Conformer at `N=1`.
+  2. Single-character fish kanji (`魚`-radical varieties like `鯵`, `鰯`, `鮭`, `鯖`, `鰹`) were disproportionately confused with high-frequency `鯛`; rare blank/border false positives persisted.
+- **Change:**
+  - **Unified FP16 Core ML (`MenuRecUnified`):** Fused `RecognizerFeatureExtractor` + `Conformer-2` body into a single unified `mlpackage` with shared `EnumeratedShapes` (`N ∈ {1, 8}`, `W ∈ {64, 128, 256, 384, 512}`), eliminating `N=1` Conformer loops.
+  - **Fused `log_softmax` + Per-Frame Top-K (`K=12`):** Moved parenthesis folding + `log_softmax` + Top-K extraction into Core ML / native flat buffers (keeping full compatibility with Top-10 Logit-Constrained Trie + CTC Pitch Deletion Rescue while eliminating `~2.2 s` of Dart boxing/`exp`/`log` overhead).
+  - **Targeted `L5` Polishes & `CharLM v6-strict`:** Ran blank-focused polish (`L5_v03`: `8%` synth blank + `7%` real menu background + `50%` Rank 4–5 + `35%` synth replay) and fish-variety hard-negative polish (`L5_v05`: synthetic confusion-matrix hard-negative pairs placed on the same line to break `鯛` dominance).
+
+---
+
+### Decision 19 — Semantic Slot-Tagging Rule-Based Translation (`v1.15.1+`), Space-Insensitive Lookup & Fish/Offal Enrichment
+- **Problem:**
+  1. Dynamic horizontal spacing on menus broke 2-character lexicon lookups into single characters.
+  2. Left-to-right word-by-word compositional assembly produced unnatural English word order on multi-modifier dishes (e.g., `マッシュポテトのスモークチーズ焼き` → `"Mashed potatoes grilled smoked cheese"`, `燻製刺身2種盛り` → `"smoked sashimi 2 varieties assorted platter"`, `冷製ローストビーフの燻製` → `"chilled preparation smoked Roast Beef"`).
+  3. Several common fish varieties (`オジサン`, etc.) and offal terms (`肝`) were missing from the lexicon.
+- **Change (`apps/menu_camera_flutter/lib/pipeline/lexicon_lookup.dart`, `docs/stage4_translation/multilingual_translation_and_rules.md`):**
+  - **Space-Insensitive Lexicon Lookup:** Strips spurious OCR inter-character spaces before prefix-Trie / DP segmentation so dynamic menu spacing never fragments multi-character culinary terms.
+  - **6-Role Semantic Slot-Tagging Parser (`[HEAD]`, `[PREP]`, `[MOD]`, `[TOPPING]`, `[COUNT]`, `[PARTICLE]`):** Tags each matched token and reorders English compositional assembly naturally (e.g., `[MOD] [PREP] [HEAD] with [TOPPING] ([COUNT])`), plus dedicated rules for `〆` attached to fish (`〆鯖` → cured/vinegared mackerel vs. standalone finishing dish).
+  - **Lexicon Gap-Fill Pipeline:** Ran DeepSeek 2-stage extraction & 5-language translation (`$0.56` total → `1,023` `high_conf_ready` terms + `2,085` local `sake_brands` overlaps + `240` genuinely uncertain items queued for a single atomic DB merge after Gemini `fish_profiles` enrichment).
+
+---
+
+### Decision 20 — Dish-to-Price Matching Engine v2 (`src/layout/dish_price_matcher.py`) & GPU-Batched Live Inspector (`8776`)
+- **Problem:** Real menus frequently pair vertical dishes with horizontal tail prices (`37045053`), embed prices inline (`生ビール 550円`, `1,280円(税込1,408円)`), merge adjacent price tags into one box (`500 500 450`), or merge `Dish + Price + Dish` on one line; meanwhile, geometric `heading`/`description` pre-filtering falsely dropped bold *tanzaku* dishes (`金目鯛煮付け`) and smaller dishes (`沖縄パイン`, `世界一の烏龍茶`), and loose matching forced unaligned far prices onto unrelated dishes.
+- **Change (`src/layout/dish_price_matcher.py`, `scripts/layout/serve_dish_price_inspector.py`):**
+  - **Pre-Matching Box Splitters:** `_split_multi_price_regions` splits merged multi-price boxes before assignment; `_split_dish_price_dish_regions` splits `Dish + Price + Dish` lines at the embedded price boundary.
+  - **Expanded Pattern Coverage:** Handles vertical dish → horizontal price (`v_below_h_price` with exact projected half-extents), inline/embedded prices (Kanji numerals, `時価`, trailing-dash `¥700-`, unit guards against `3種盛り`/`300g`/`180ml`), exact JP 8%/10% (±2 yen) tax-pair fusion, and standalone `各XXX円` (`is_each=True`, tightened `3.5×s` same-orientation radius).
+  - **Simplified Role Logic & Precision-First Gates:** Removed fragile geometric `heading` & `description` pre-filtering before Hungarian matching (retaining only pure notices + `PURE_SECTION_HEADINGS` pre-match, moving small-font description attachment post-match) and enforced strict alignment/proximity + line-of-sight gates (`max_cost=2.05`) so unaligned prices stay isolated rather than wrongly attached.
+  - **In-Process GPU-Batched Live Inspector (`http://127.0.0.1:8776`):** Runs `MNv4-Med @960` (polished `best_val_f1.pt`) + `L5_v05` in-process on local RTX 3070 (`~1.0–1.5 s`/page, `~3 ms` cached) with `Split V-Tail H-Prices` toggle and `18/18` passing unit tests (`tests/test_dish_price_matcher.py`, `tests/test_dbnet_v_tail_split.py`).
 
 ---
 

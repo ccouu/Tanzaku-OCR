@@ -192,17 +192,318 @@ class MobileNetV4ConvMediumBackbone(nn.Module):
         return c2, c3, c4, c5
 
 
+class StrokeSimilarityEmbedHead(nn.Module):
+    """Lightweight PAN-style pixel similarity embedding head at stride=2 with CoordConv/Fourier + directional strip convs.
+
+    Fuses FPN (128) + PHead (2) + THead (2) + Coord/Fourier at stride=4, aggregates along
+    horizontal (1x11) and vertical (11x1) text-line spans, then refines at stride=2 with
+    raw RGB (3) + Coord/Fourier -> [B, embed_dim, H/2, W/2] (and optional 1-ch distractor_logits).
+    """
+
+    def __init__(
+        self,
+        fpn_ch: int = 128,
+        out_ch: int = 2,
+        embed_dim: int = 8,
+        mid_ch: int = 48,
+        use_fourier_coord: bool = False,
+        predict_distractor: bool = False,
+        deep_refine: bool = False,
+    ) -> None:
+        super().__init__()
+        self.embed_dim = int(embed_dim)
+        self.use_fourier_coord = bool(use_fourier_coord)
+        self.predict_distractor = bool(predict_distractor)
+        self.deep_refine = bool(deep_refine)
+        coord_ch = 10 if self.use_fourier_coord else 2
+
+        # Stride-4 fusion: FPN (128) + PHead (2) + THead (2) + Coord/Fourier -> mid_ch
+        self.proj_s4 = nn.Sequential(
+            nn.Conv2d(fpn_ch + 2 * out_ch + coord_ch, mid_ch, kernel_size=3, padding=1, bias=False),
+            nn.BatchNorm2d(mid_ch),
+            nn.ReLU(inplace=True),
+        )
+        # Directional strip-conv context (long H & V line receptive field, depthwise = tiny params!)
+        self.strip_h = nn.Conv2d(mid_ch, mid_ch, kernel_size=(1, 11), padding=(0, 5), groups=mid_ch, bias=False)
+        self.strip_v = nn.Conv2d(mid_ch, mid_ch, kernel_size=(11, 1), padding=(5, 0), groups=mid_ch, bias=False)
+        self.dilated = nn.Conv2d(mid_ch, mid_ch, kernel_size=3, padding=2, dilation=2, groups=mid_ch, bias=False)
+        self.ctx_fuse = nn.Sequential(
+            nn.BatchNorm2d(mid_ch),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(mid_ch, mid_ch, kernel_size=1, bias=False),
+            nn.BatchNorm2d(mid_ch),
+            nn.ReLU(inplace=True),
+        )
+        # Stride-2 refinement: upsampled context (mid_ch) + RGB (3) + Coord/Fourier
+        s2_in = mid_ch + 3 + coord_ch
+        if self.predict_distractor or self.deep_refine:
+            self.refine_s2_feat = nn.Sequential(
+                nn.Conv2d(s2_in, 48, kernel_size=3, padding=1, bias=False),
+                nn.BatchNorm2d(48),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(48, 32, kernel_size=3, padding=1, bias=False),
+                nn.BatchNorm2d(32),
+                nn.ReLU(inplace=True),
+            )
+            self.embed_out = nn.Conv2d(32, self.embed_dim, kernel_size=1, bias=True)
+            self.distractor_out: nn.Module | None = (
+                nn.Conv2d(32, 1, kernel_size=1, bias=True) if self.predict_distractor else None
+            )
+            self.refine_s2 = None
+        else:
+            self.refine_s2 = nn.Sequential(
+                nn.Conv2d(s2_in, 32, kernel_size=3, padding=1, bias=False),
+                nn.BatchNorm2d(32),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(32, self.embed_dim, kernel_size=1, bias=True),
+            )
+            self.refine_s2_feat = None
+            self.embed_out = None
+            self.distractor_out = None
+
+    def _coord_grid(self, b: int, h: int, w: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        ys = torch.linspace(-1.0, 1.0, h, device=device, dtype=dtype)[None, None, :, None].expand(b, 1, h, w)
+        xs = torch.linspace(-1.0, 1.0, w, device=device, dtype=dtype)[None, None, None, :].expand(b, 1, h, w)
+        if not self.use_fourier_coord:
+            return torch.cat([xs, ys], dim=1)
+        # Hybrid Linear (global uniqueness) + 2-band Fourier (sharp local phase contrast for parallel lines!)
+        f1x, f1y = 4.0 * 3.14159265 * xs, 4.0 * 3.14159265 * ys
+        f2x, f2y = 12.0 * 3.14159265 * xs, 12.0 * 3.14159265 * ys
+        return torch.cat(
+            [
+                xs, ys,
+                torch.sin(f1x), torch.cos(f1x), torch.sin(f1y), torch.cos(f1y),
+                torch.sin(f2x), torch.cos(f2x), torch.sin(f2y), torch.cos(f2y),
+            ],
+            dim=1,
+        )
+
+    def forward(
+        self,
+        fuse_s4: torch.Tensor,
+        prob_s1: torch.Tensor,
+        thresh_s1: torch.Tensor,
+        img_s1: torch.Tensor,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        b = fuse_s4.shape[0]
+        h4, w4 = fuse_s4.shape[-2:]
+        p4 = F.interpolate(prob_s1.detach(), size=(h4, w4), mode="bilinear", align_corners=False)
+        t4 = F.interpolate(thresh_s1.detach(), size=(h4, w4), mode="bilinear", align_corners=False)
+        c4 = self._coord_grid(b, h4, w4, fuse_s4.device, fuse_s4.dtype)
+        x4 = self.proj_s4(torch.cat([fuse_s4, p4, t4, c4], dim=1))
+        # Residual directional strip aggregation (spans ~88px along H & V lines!)
+        x4 = x4 + self.ctx_fuse(self.strip_h(x4) + self.strip_v(x4) + self.dilated(x4))
+
+        h2, w2 = img_s1.shape[-2] // 2, img_s1.shape[-1] // 2
+        x2 = F.interpolate(x4, size=(h2, w2), mode="bilinear", align_corners=False)
+        rgb2 = F.interpolate(img_s1, size=(h2, w2), mode="bilinear", align_corners=False)
+        c2 = self._coord_grid(b, h2, w2, x2.device, x2.dtype)
+        s2_in = torch.cat([x2, rgb2, c2], dim=1)
+        if self.refine_s2 is not None:
+            return self.refine_s2(s2_in)
+        feat2 = self.refine_s2_feat(s2_in)
+        emb = self.embed_out(feat2)
+        if self.distractor_out is not None:
+            return emb, self.distractor_out(feat2)
+        return emb
+
+
+class DistractorBCEDiceLoss(nn.Module):
+    """Dedicated binary loss for non-text decorations (highlighters, underlines, dividers, filled illustrations).
+
+    Applies extra weight on actual foreground text strokes so distractor_prob never fires on real text!
+    """
+
+    def __init__(self, distractor_id: int = 65535, pos_weight: float = 4.0, fg_fp_weight: float = 3.0) -> None:
+        super().__init__()
+        self.distractor_id = int(distractor_id)
+        self.pos_weight = float(pos_weight)
+        self.fg_fp_weight = float(fg_fp_weight)
+
+    def forward(self, logits: torch.Tensor, inst_map: torch.Tensor, has_distractor_gt: torch.Tensor | None = None) -> torch.Tensor:
+        """logits: [B, 1, H, W], inst_map: [B, H, W], has_distractor_gt: [B] bool (True for synth pages)."""
+        if has_distractor_gt is not None:
+            if not has_distractor_gt.any():
+                return logits.sum() * 0.0
+            logits = logits[has_distractor_gt]
+            inst_map = inst_map[has_distractor_gt]
+        target = (inst_map == self.distractor_id).float()  # [B', H, W]
+        fg_text = ((inst_map > 0) & (inst_map != self.distractor_id)).float()
+        # Pixel weights: pos_weight on distractors, fg_fp_weight on real text strokes, 0.5 on plain paper
+        w = torch.where(target > 0.5, self.pos_weight, torch.where(fg_text > 0.5, self.fg_fp_weight, 0.5))
+        bce = F.binary_cross_entropy_with_logits(logits.squeeze(1), target, weight=w, reduction="mean")
+        prob = torch.sigmoid(logits.squeeze(1))
+        inter = (prob * target).sum(dim=(1, 2))
+        denom = prob.sum(dim=(1, 2)) + target.sum(dim=(1, 2)) + 1.0
+        dice = (1.0 - (2.0 * inter + 1.0) / denom).mean()
+        return bce + 0.5 * dice
+
+
+DISTRACTOR_INST_ID = 65535
+
+
+class DiscriminativeEmbedLoss(nn.Module):
+    """Vectorized De Brabandere / PAN pull-push loss with 3x extra weight on spatially adjacent lines
+    and optional dedicated background/distractor prototype separation (for highlighters, circles, stamps)."""
+
+    def __init__(
+        self,
+        delta_v: float = 0.5,
+        delta_d: float = 1.5,
+        reg_weight: float = 0.001,
+        near_px_s2: float = 80.0,
+        near_weight: float = 3.0,
+        distractor_id: int = DISTRACTOR_INST_ID,
+        bg_weight: float = 2.0,
+    ) -> None:
+        super().__init__()
+        self.delta_v = float(delta_v)
+        self.delta_d = float(delta_d)
+        self.reg_weight = float(reg_weight)
+        self.near_px_s2 = float(near_px_s2)
+        self.near_weight = float(near_weight)
+        self.distractor_id = int(distractor_id)
+        self.bg_weight = float(bg_weight)
+
+    def forward(self, embed: torch.Tensor, inst_map: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Compute pull-push discriminative loss over batch.
+
+        Args:
+            embed: [B, D, H2, W2] float32 stroke embeddings.
+            inst_map: [B, H2, W2] int64 instance IDs (0 = plain paper, 1..K = text lines, distractor_id = highlights/circles/borders).
+        """
+        B, D, H, W = embed.shape
+        device = embed.device
+        zero = embed.sum() * 0.0
+        l_var_list: list[torch.Tensor] = []
+        l_dist_list: list[torch.Tensor] = []
+        l_reg_list: list[torch.Tensor] = []
+        l_bg_list: list[torch.Tensor] = []
+
+        # Precompute y, x grids for spatial proximity weighting between instance centroids
+        ys = torch.arange(H, device=device, dtype=torch.float32)[:, None].expand(H, W)
+        xs = torch.arange(W, device=device, dtype=torch.float32)[None, :].expand(H, W)
+
+        for b in range(B):
+            imap = inst_map[b]  # [H, W]
+            emb = embed[b]      # [D, H, W]
+            ids = torch.unique(imap)
+            ids = ids[(ids > 0) & (ids != self.distractor_id)]
+            k = int(ids.numel())
+            if k == 0:
+                continue
+
+            means = []
+            centroids = []
+            var_terms = []
+            for iid in ids:
+                m = imap == iid
+                pts = emb[:, m]  # [D, N]
+                if pts.shape[1] == 0:
+                    continue
+                mu = pts.mean(dim=1)  # [D]
+                means.append(mu)
+                cy = ys[m].mean()
+                cx = xs[m].mean()
+                centroids.append(torch.stack([cx, cy]))
+                dist_to_mu = torch.norm(pts - mu[:, None], dim=0)
+                var_terms.append(F.relu(dist_to_mu - self.delta_v).pow(2).mean())
+
+            if not means:
+                continue
+            mu_mat = torch.stack(means, dim=0)         # [K, D]
+            c_mat = torch.stack(centroids, dim=0)      # [K, 2]
+            l_var_list.append(torch.stack(var_terms).mean())
+            l_reg_list.append(torch.norm(mu_mat, dim=1).mean())
+
+            if mu_mat.shape[0] >= 2:
+                # Pairwise L2 distances in embedding space & spatial space
+                diff_e = mu_mat[:, None, :] - mu_mat[None, :, :]  # [K, K, D]
+                dist_e = torch.sqrt((diff_e * diff_e).sum(dim=-1) + 1e-6)
+                diff_c = c_mat[:, None, :] - c_mat[None, :, :]
+                dist_c = torch.sqrt((diff_c * diff_c).sum(dim=-1) + 1e-6)
+
+                eye_mask = ~torch.eye(mu_mat.shape[0], dtype=torch.bool, device=device)
+                push = F.relu(2.0 * self.delta_d - dist_e).pow(2)
+                weights = torch.where(dist_c <= self.near_px_s2, self.near_weight, 1.0)
+                l_dist_list.append((push[eye_mask] * weights[eye_mask]).sum() / weights[eye_mask].sum().clamp_min(1.0))
+
+            # Dedicated distractor / highlighter / circle / border background prototype separation
+            if self.bg_weight > 0.0:
+                bg_m = imap == self.distractor_id
+                if bg_m.any():
+                    bg_pts = emb[:, bg_m]  # [D, N_bg]
+                    mu_bg = bg_pts.mean(dim=1)  # [D]
+                    # 1) Pull distractor pixels tightly to mu_bg
+                    dist_bg = torch.norm(bg_pts - mu_bg[:, None], dim=0)
+                    l_bg_var = F.relu(dist_bg - self.delta_v).pow(2).mean()
+                    # 2) Push mu_bg away from every text line prototype mu_k
+                    diff_bg_fg = mu_mat - mu_bg[None, :]
+                    dist_bg_fg = torch.sqrt((diff_bg_fg * diff_bg_fg).sum(dim=-1) + 1e-6)
+                    l_bg_proto = F.relu(2.0 * self.delta_d - dist_bg_fg).pow(2).mean()
+                    # 3) Direct pixel-level push so co-located orange highlighters peel off black text on top
+                    n_bg = bg_pts.shape[1]
+                    if n_bg > 2048:
+                        perm = torch.randperm(n_bg, device=device)[:2048]
+                        bg_sub = bg_pts[:, perm].T  # [2048, D]
+                    else:
+                        bg_sub = bg_pts.T
+                    min_d_fg = torch.cdist(bg_sub, mu_mat).min(dim=1).values
+                    l_bg_px = F.relu(1.5 * self.delta_d - min_d_fg).pow(2).mean()
+                    l_bg_list.append(l_bg_var + l_bg_proto + l_bg_px)
+
+        l_var = torch.stack(l_var_list).mean() if l_var_list else zero
+        l_dist = torch.stack(l_dist_list).mean() if l_dist_list else zero
+        l_reg = torch.stack(l_reg_list).mean() if l_reg_list else zero
+        l_bg = torch.stack(l_bg_list).mean() if l_bg_list else zero
+        total = l_var + l_dist + self.bg_weight * l_bg + self.reg_weight * l_reg
+        return {"loss": total, "l_var": l_var, "l_dist": l_dist, "l_bg": l_bg, "l_reg": l_reg}
+
+
 class DBMobileNetV4ConvMedium(nn.Module):
-    def __init__(self, pretrained: bool = True, inner_ch: int = 128, out_ch: int = 2) -> None:
+    def __init__(
+        self,
+        pretrained: bool = True,
+        inner_ch: int = 128,
+        out_ch: int = 2,
+        enable_embed: bool = False,
+        embed_dim: int = 4,
+        use_fourier_coord: bool = False,
+        predict_distractor: bool = False,
+        deep_refine: bool = False,
+    ) -> None:
         super().__init__()
         self.backbone = MobileNetV4ConvMediumBackbone(pretrained=pretrained)
         self.neck = LightweightFPN(self.backbone.out_channels, inner_ch=inner_ch)
         self.head = TwoChannelDBHead(in_ch=inner_ch, out_ch=out_ch)
+        self.embed_head: StrokeSimilarityEmbedHead | None = (
+            StrokeSimilarityEmbedHead(
+                fpn_ch=inner_ch,
+                out_ch=out_ch,
+                embed_dim=embed_dim,
+                use_fourier_coord=use_fourier_coord,
+                predict_distractor=predict_distractor,
+                deep_refine=deep_refine,
+            )
+            if enable_embed
+            else None
+        )
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
         feats = self.backbone(x)
         fuse = self.neck(feats)
-        return self.head(fuse)
+        out = self.head(fuse)
+        if self.embed_head is not None:
+            thresh_s1 = out.get("thresh")
+            if thresh_s1 is None:
+                thresh_s1 = torch.sigmoid(self.head.thresh(fuse))
+            emb_res = self.embed_head(fuse, out["prob"], thresh_s1, x)
+            if isinstance(emb_res, tuple):
+                out["embed"], out["distractor_logits"] = emb_res
+                out["distractor_prob"] = torch.sigmoid(out["distractor_logits"])
+            else:
+                out["embed"] = emb_res
+        return out
 
 
 def _oriented_box_axes(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
@@ -261,6 +562,8 @@ def anisotropic_offset_polygon(
     cross_scale: float,
     along_scale: float,
     min_cross_px: float = 3.0,
+    max_cross_offset_px: float | None = None,
+    max_along_offset_px: float | None = None,
 ) -> np.ndarray:
     """Anisotropically shrink (<1) or expand (>1) a multi-point polygon while preserving curves.
 
@@ -282,6 +585,10 @@ def anisotropic_offset_polygon(
     # Signed radial offset per axis (positive = expand, negative = shrink)
     d_cross = 0.5 * l_cross * (float(cross_scale) - 1.0)
     d_along = 0.5 * l_along * (float(along_scale) - 1.0)
+    if d_cross > 0.0 and max_cross_offset_px is not None:
+        d_cross = min(d_cross, float(max_cross_offset_px))
+    if d_along > 0.0 and max_along_offset_px is not None:
+        d_along = min(d_along, float(max_along_offset_px))
     if cross_scale < 1.0:
         max_shrink = max(0.0, 0.5 * (l_cross - min_cross_px))
         d_cross = -min(abs(d_cross), max_shrink)
@@ -331,6 +638,9 @@ def build_anisotropic_db_targets(
     along_shrink: float = 0.90,
     thresh_min: float = 0.3,
     thresh_max: float = 0.7,
+    outer_scale_factor: float = 0.7,
+    max_outer_cross_px: float = 4.0,
+    max_outer_along_px: float = 4.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Build 2-channel anisotropic DBNet training targets.
 
@@ -345,6 +655,10 @@ def build_anisotropic_db_targets(
     gt_thresh = np.full((2, h, w), thresh_min, dtype=np.float32)
     thresh_mask = np.zeros((2, h, w), dtype=np.float32)
 
+    # Precompute union of all non-ignore polygons per channel so a large box's outward
+    # D_outer halo never overwrites an adjacent small box's interior gt_thresh.
+    all_poly_mask = np.zeros((2, h, w), dtype=np.uint8)
+    valid_polys: list[tuple[np.ndarray, int]] = []
     for poly_rec in polygons:
         pts = np.asarray(poly_rec["points"], dtype=np.float32).reshape(-1, 2)
         if len(pts) < 3:
@@ -355,13 +669,28 @@ def build_anisotropic_db_targets(
             cv2.fillPoly(loss_mask[0], [ip], 0.0)
             cv2.fillPoly(loss_mask[1], [ip], 0.0)
             continue
-
         ch = 1 if int(poly_rec.get("orientation_flag", 0)) == 1 else 0
+        cv2.fillPoly(all_poly_mask[ch], [np.rint(pts).astype(np.int32)], 1)
+        valid_polys.append((pts, ch))
+
+    exp_cross_scale = 1.0 + 0.18 * float(outer_scale_factor)
+    exp_along_scale = 1.0 + 0.06 * float(outer_scale_factor)
+    max_outer_decay = max(2.0, float(max(max_outer_cross_px, max_outer_along_px)))
+
+    for pts, ch in valid_polys:
         shrunk = anisotropic_offset_polygon(pts, ch, cross_scale=cross_shrink, along_scale=along_shrink, min_cross_px=3.0)
         cv2.fillPoly(gt_prob[ch], [np.rint(shrunk).astype(np.int32)], 1.0)
 
-        # Soft border / threshold target around the polygon
-        expanded = anisotropic_offset_polygon(pts, ch, cross_scale=1.18, along_scale=1.06, min_cross_px=5.0)
+        # Capped outward border / threshold target around the polygon (prevents big/long boxes from swallowing small neighbors)
+        expanded = anisotropic_offset_polygon(
+            pts,
+            ch,
+            cross_scale=exp_cross_scale,
+            along_scale=exp_along_scale,
+            min_cross_px=5.0,
+            max_cross_offset_px=max_outer_cross_px,
+            max_along_offset_px=max_outer_along_px,
+        )
         x0 = max(0, int(math.floor(expanded[:, 0].min())))
         y0 = max(0, int(math.floor(expanded[:, 1].min())))
         x1 = min(w, int(math.ceil(expanded[:, 0].max())) + 1)
@@ -375,14 +704,18 @@ def build_anisotropic_db_targets(
         exp_bin = np.zeros((roi_h, roi_w), dtype=np.uint8)
         cv2.fillPoly(exp_bin, [np.rint(expanded - shift).astype(np.int32)], 1)
 
-        # Distance to polygon boundary -> peaks at 1.0 on boundary, decays outward & inward
+        # Distance to polygon boundary -> peaks at 1.0 on boundary; separate inner/outer decay scales
         dist_in = cv2.distanceTransform(poly_bin, cv2.DIST_L2, 3)
         dist_out = cv2.distanceTransform(1 - poly_bin, cv2.DIST_L2, 3)
-        dist = np.where(poly_bin > 0, dist_in, dist_out)
-        max_d = max(2.0, float(dist_in.max()) * 1.1)
-        norm_d = np.clip(1.0 - dist / max_d, 0.0, 1.0)
+        max_d_in = max(2.0, float(dist_in.max()) * 1.1)
+        norm_in = np.clip(1.0 - dist_in / max_d_in, 0.0, 1.0)
+        norm_out = np.clip(1.0 - dist_out / max_outer_decay, 0.0, 1.0)
+        norm_d = np.where(poly_bin > 0, norm_in, norm_out)
         t_val = thresh_min + norm_d * (thresh_max - thresh_min)
-        valid = exp_bin > 0
+
+        # Neighbor-interior guard: outward halo never writes inside another same-channel polygon
+        other_poly = (all_poly_mask[ch, y0:y1, x0:x1] > 0) & (poly_bin == 0)
+        valid = (exp_bin > 0) & (~other_poly)
         gt_thresh[ch, y0:y1, x0:x1] = np.where(valid, np.maximum(gt_thresh[ch, y0:y1, x0:x1], t_val), gt_thresh[ch, y0:y1, x0:x1])
         thresh_mask[ch, y0:y1, x0:x1] = np.where(valid, 1.0, thresh_mask[ch, y0:y1, x0:x1])
 
@@ -433,6 +766,262 @@ class TwoChannelDBLoss(nn.Module):
         return {"loss": total, "bce": l_bce.detach(), "dice": l_dice.detach(), "thresh": l_thresh.detach()}
 
 
+def split_vertical_tail_horizontal_prices(
+    results: list[dict[str, Any]],
+    prob_2hw: np.ndarray,
+    src_w: int,
+    src_h: int,
+    new_w: int,
+    new_h: int,
+    *,
+    tail_peak_thresh: float = 0.25,
+    tail_blob_thresh: float = 0.15,
+    body_max_p95: float = 0.10,
+    dedup_overlap_thresh: float = 0.15,
+) -> list[dict[str, Any]]:
+    """Split horizontal price tags trapped at the bottom tail of vertical polygons using `prob_h`.
+
+    For each decoded vertical polygon `V` (aspect >= 2.0):
+      1. Guard: upper body (~68%) must be silent in `prob_h` (`p95 <= body_max_p95`).
+      2. Trigger: bottom tail band (`min(32% H, 2.2 * W)`) has `max(prob_h) >= tail_peak_thresh`
+         and a contiguous `prob_h >= tail_blob_thresh` blob anchored near the bottom edge.
+      3. Action: trim `V` right above the tail blob; spawn a new horizontal box around the
+         tail blob unless an existing horizontal box already covers it.
+    """
+    prob_h = prob_2hw[0, :new_h, :new_w]
+    sx = float(new_w) / max(1.0, float(src_w))
+    sy = float(new_h) / max(1.0, float(src_h))
+
+    h_boxes = [p for p in results if int(p["orientation_flag"]) == 0]
+    v_boxes = [p for p in results if int(p["orientation_flag"]) == 1]
+    if not v_boxes:
+        return results
+
+    def _aabb(poly: list[list[float]]) -> tuple[float, float, float, float]:
+        arr = np.asarray(poly, dtype=np.float32)
+        return float(arr[:, 0].min()), float(arr[:, 1].min()), float(arr[:, 0].max()), float(arr[:, 1].max())
+
+    def _min_area_overlap(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+        ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+        ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+        if ix1 <= ix0 or iy1 <= iy0:
+            return 0.0
+        inter = (ix1 - ix0) * (iy1 - iy0)
+        area_a = max(1.0, (a[2] - a[0]) * (a[3] - a[1]))
+        area_b = max(1.0, (b[2] - b[0]) * (b[3] - b[1]))
+        return inter / min(area_a, area_b)
+
+    h_aabbs = [_aabb(p["polygon"]) for p in h_boxes]
+    new_v_boxes: list[dict[str, Any]] = []
+    spawned_h_boxes: list[dict[str, Any]] = []
+
+    for vp in v_boxes:
+        pts = np.asarray(vp["polygon"], dtype=np.float32)
+        x0, y0, x1, y1 = _aabb(vp["polygon"])
+        bw, bh = x1 - x0, y1 - y0
+        if bh < 2.0 * max(1.0, bw):
+            new_v_boxes.append(vp)
+            continue
+
+        px0 = max(0, int(np.floor(x0 * sx)))
+        px1 = min(new_w, int(np.ceil(x1 * sx)))
+        py0 = max(0, int(np.floor(y0 * sy)))
+        py1 = min(new_h, int(np.ceil(y1 * sy)))
+        if py1 - py0 < 10 or px1 - px0 < 3:
+            new_v_boxes.append(vp)
+            continue
+
+        tail_h_px = min(int(round((py1 - py0) * 0.32)), max(4, int(round(2.2 * bw * sy))))
+        body_end = py1 - tail_h_px
+        body_ph = prob_h[py0:body_end, px0:px1]
+        if body_ph.size == 0 or float(np.percentile(body_ph, 95)) > body_max_p95:
+            new_v_boxes.append(vp)
+            continue
+
+        tail_ph = prob_h[body_end:py1, px0:px1]
+        peak_h = float(tail_ph.max()) if tail_ph.size else 0.0
+        if peak_h < tail_peak_thresh:
+            new_v_boxes.append(vp)
+            continue
+
+        row_max_h = tail_ph.max(axis=1)
+        hot_rows = np.where(row_max_h >= tail_blob_thresh)[0]
+        if len(hot_rows) == 0:
+            new_v_boxes.append(vp)
+            continue
+
+        # Bottom-most contiguous hot run in tail
+        run_end = int(hot_rows[-1])
+        run_start = run_end
+        while run_start > 0 and row_max_h[run_start - 1] >= tail_blob_thresh:
+            run_start -= 1
+
+        if (tail_h_px - 1 - run_end) > max(3, int(round(0.25 * tail_h_px))):
+            new_v_boxes.append(vp)
+            continue
+
+        cut_py = body_end + max(0, run_start - 1)
+        cut_y_orig = float(cut_py) / sy
+        if (y1 - cut_y_orig) > 0.28 * bh or (cut_y_orig - y0) < 1.5 * bw:
+            new_v_boxes.append(vp)
+            continue
+
+        # Trim vertical polygon at cut_y_orig
+        trimmed_pts = pts.copy()
+        trimmed_pts[:, 1] = np.minimum(trimmed_pts[:, 1], cut_y_orig)
+        trimmed_vp = dict(vp)
+        trimmed_vp["polygon"] = [[round(float(x), 1), round(float(y), 1)] for x, y in trimmed_pts]
+        trimmed_vp["tail_split"] = True
+        new_v_boxes.append(trimmed_vp)
+
+        # Build candidate horizontal box around tail blob
+        blob_slice = tail_ph[run_start:run_end + 1, :]
+        hot_cols = np.where(blob_slice.max(axis=0) >= tail_blob_thresh)[0]
+        if len(hot_cols) == 0:
+            continue
+        bx0 = float(px0 + int(hot_cols[0])) / sx
+        bx1 = float(px0 + int(hot_cols[-1]) + 1) / sx
+        by0 = float(body_end + run_start) / sy
+        by1 = float(body_end + run_end + 1) / sy
+        pad_x = max(8.0, 0.32 * (bx1 - bx0))
+        pad_y = max(5.0, 0.32 * (by1 - by0))
+        cand_aabb = (
+            max(0.0, bx0 - pad_x),
+            max(0.0, by0 - pad_y),
+            min(float(src_w - 1), bx1 + pad_x),
+            min(float(src_h - 1), by1 + pad_y),
+        )
+        ccx = 0.5 * (cand_aabb[0] + cand_aabb[2])
+        ccy = 0.5 * (cand_aabb[1] + cand_aabb[3])
+
+        already_has_h = any(
+            _min_area_overlap(cand_aabb, ha) >= dedup_overlap_thresh
+            or (
+                abs(0.5 * (ha[0] + ha[2]) - ccx) <= max(0.65 * bw, 14.0)
+                and abs(0.5 * (ha[1] + ha[3]) - ccy) <= max(0.55 * bw, 12.0)
+            )
+            for ha in h_aabbs
+        )
+        if not already_has_h:
+            cx0, cy0, cx1, cy1 = (round(v, 1) for v in cand_aabb)
+            spawned_h_boxes.append({
+                "polygon": [[cx0, cy0], [cx1, cy0], [cx1, cy1], [cx0, cy1]],
+                "score": round(peak_h, 4),
+                "is_vertical": False,
+                "orientation_flag": 0,
+                "spawned_from_v_tail": True,
+            })
+            h_aabbs.append(cand_aabb)
+
+    merged = h_boxes + spawned_h_boxes + new_v_boxes
+    merged.sort(key=lambda r: r["score"], reverse=True)
+    return merged
+
+
+def split_merged_vertical_slabs(
+    results: list[dict[str, Any]],
+    prob_2hw: np.ndarray,
+    src_w: int,
+    src_h: int,
+    new_w: int,
+    new_h: int,
+    *,
+    peak_thresh: float = 0.50,
+    valley_ratio: float = 0.85,
+) -> list[dict[str, Any]]:
+    """Split abnormally wide merged vertical-channel slabs (e.g. packed vertical prices) along prob_v valleys."""
+    prob_v = prob_2hw[1, :new_h, :new_w]
+    sx = float(new_w) / max(1.0, float(src_w))
+    sy = float(new_h) / max(1.0, float(src_h))
+
+    v_boxes = [p for p in results if int(p["orientation_flag"]) == 1]
+    if len(v_boxes) < 3:
+        return results
+
+    v_widths = []
+    for vp in v_boxes:
+        arr = np.asarray(vp["polygon"], dtype=np.float32)
+        v_widths.append(float(arr[:, 0].max() - arr[:, 0].min()))
+    med_v_w = float(np.median(v_widths))
+
+    out: list[dict[str, Any]] = []
+    for p in results:
+        if int(p["orientation_flag"]) != 1:
+            out.append(p)
+            continue
+        arr = np.asarray(p["polygon"], dtype=np.float32)
+        x0, y0 = float(arr[:, 0].min()), float(arr[:, 1].min())
+        x1, y1 = float(arr[:, 0].max()), float(arr[:, 1].max())
+        bw, bh = x1 - x0, y1 - y0
+        # Trigger only on abnormally wide vertical slabs (multiple fused vertical columns)
+        if bw < max(1.85 * med_v_w, 28.0) or bw < 0.55 * bh:
+            out.append(p)
+            continue
+
+        px0 = max(0, int(np.floor(x0 * sx)))
+        px1 = min(new_w, int(np.ceil(x1 * sx)))
+        py0 = max(0, int(np.floor(y0 * sy)))
+        py1 = min(new_h, int(np.ceil(y1 * sy)))
+        if px1 - px0 < 10 or py1 - py0 < 8:
+            out.append(p)
+            continue
+
+        roi = prob_v[py0:py1, px0:px1]
+        prof = np.percentile(roi, 75, axis=0).astype(np.float32)
+        if len(prof) >= 3:
+            prof = np.convolve(prof, np.array([0.25, 0.5, 0.25], dtype=np.float32), mode="same")
+
+        # Find local maxima above peak_thresh
+        min_sep = max(4, int(round(0.45 * med_v_w * sx)))
+        raw_peaks = [
+            i for i in range(1, len(prof) - 1)
+            if prof[i] >= peak_thresh and prof[i] >= prof[i - 1] and prof[i] >= prof[i + 1]
+        ]
+        # Greedy NMS on peaks (highest first)
+        peaks: list[int] = []
+        for idx in sorted(raw_peaks, key=lambda i: float(prof[i]), reverse=True):
+            if all(abs(idx - kept) >= min_sep for kept in peaks):
+                peaks.append(idx)
+        peaks.sort()
+
+        if len(peaks) < 2:
+            out.append(p)
+            continue
+
+        # Find valid valleys between consecutive peaks
+        cuts_px: list[int] = []
+        for a, b in zip(peaks[:-1], peaks[1:]):
+            seg = prof[a:b + 1]
+            v_rel = int(np.argmin(seg))
+            v_val = float(seg[v_rel])
+            if v_val <= valley_ratio * min(float(prof[a]), float(prof[b])):
+                cuts_px.append(a + v_rel)
+
+        if not cuts_px:
+            out.append(p)
+            continue
+
+        bounds = [0] + cuts_px + [px1 - px0]
+        for b0, b1 in zip(bounds[:-1], bounds[1:]):
+            if b1 - b0 < 3:
+                continue
+            sx0 = round(float(px0 + b0) / sx, 1)
+            sx1 = round(float(px0 + b1) / sx, 1)
+            sy0 = round(y0, 1)
+            sy1 = round(y1, 1)
+            sub_score = float(roi[:, b0:b1].mean())
+            out.append({
+                "polygon": [[sx0, sy0], [sx1, sy0], [sx1, sy1], [sx0, sy1]],
+                "score": round(max(sub_score, 0.45), 4),
+                "is_vertical": True,
+                "orientation_flag": 1,
+                "slab_split": True,
+            })
+
+    out.sort(key=lambda r: r["score"], reverse=True)
+    return out
+
+
 def decode_2ch_dbnet(
     prob_2hw: np.ndarray,
     src_w: int,
@@ -445,6 +1034,11 @@ def decode_2ch_dbnet(
     unclip_cross: float = 2.10,
     unclip_along: float = 1.10,
     min_area_px: float = 48.0,
+    split_v_tail_h_price: bool = False,
+    split_merged_v_slabs: bool = False,
+    v_tail_peak_thresh: float = 0.25,
+    v_tail_blob_thresh: float = 0.15,
+    v_tail_body_max_p95: float = 0.10,
 ) -> list[dict[str, Any]]:
     """Decode [2, canvas_H, canvas_W] probability maps into H (ch0) and V (ch1) polygons in source coords."""
     gain_x = float(src_w) / max(1.0, float(new_w))
@@ -487,6 +1081,22 @@ def decode_2ch_dbnet(
                 "is_vertical": bool(ch == 1),
                 "orientation_flag": int(ch),
             })
+
+    if split_merged_v_slabs:
+        results = split_merged_vertical_slabs(results, prob_2hw, src_w, src_h, new_w, new_h)
+
+    if split_v_tail_h_price:
+        results = split_vertical_tail_horizontal_prices(
+            results,
+            prob_2hw,
+            src_w,
+            src_h,
+            new_w,
+            new_h,
+            tail_peak_thresh=v_tail_peak_thresh,
+            tail_blob_thresh=v_tail_blob_thresh,
+            body_max_p95=v_tail_body_max_p95,
+        )
 
     results.sort(key=lambda r: r["score"], reverse=True)
     return results

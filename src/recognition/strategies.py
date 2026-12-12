@@ -34,6 +34,11 @@ class TrainConfig:
     arch_name: str | None = None
     backbone: str = "mobilenetv4_conv_small.e2400_r224_in1k"
     drop_path_rate: float = 0.0
+    in_channels: int = 3
+    mask_dropout_prob: float = 0.20
+    aux_spatial_head: bool = False
+    aux_spatial_gate: bool = False
+    aux_spatial_loss_weight: float = 0.0
     height_pool: str = "conv2d"
     stage_strides: tuple[tuple[int, int], ...] = ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1))
     expected_h: int = 2
@@ -175,6 +180,12 @@ class TrainConfig:
                 self.backbone = str(spec["backbone"])
             if "drop_path_rate" in spec:
                 self.drop_path_rate = float(spec["drop_path_rate"])
+            if "in_channels" in spec:
+                self.in_channels = int(spec["in_channels"])
+            if "aux_spatial_head" in spec:
+                self.aux_spatial_head = bool(spec["aux_spatial_head"])
+            if "aux_spatial_gate" in spec:
+                self.aux_spatial_gate = bool(spec["aux_spatial_gate"])
         if self.row_policy not in ("all", "new_rows_only", "selected_rows"):
             raise ValueError(f"Unknown row_policy={self.row_policy!r}")
         if self.row_policy in ("new_rows_only", "selected_rows"):

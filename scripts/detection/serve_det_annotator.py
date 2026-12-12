@@ -11,6 +11,8 @@ Workflow:
 """
 from __future__ import annotations
 
+import argparse
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -22,11 +24,19 @@ from urllib.parse import unquote, urlparse
 
 import cv2
 import numpy as np
+from PIL import Image, ImageOps
+import torch
 
 ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.detection.db_mobilenetv3 import DBMobileNetV4ConvMedium, decode_2ch_dbnet
+
 BENCH_DIR = ROOT / "outputs/recognition/evaluation/ad_hoc/hw100_detector_benchmark_20261207"
 FUSION_DIR = ROOT / "outputs/recognition/evaluation/ad_hoc/hw100_3teacher_fusion_20261207"
 SAVE_PATH = ROOT / "reviews/det_gold_hw100_annotations.json"
+DEFAULT_MNV4_CKPT = ROOT / "checkpoints/det_mnv4_med_douter4_all169/best_val_f1.pt"
 SAVE_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 
@@ -827,45 +837,163 @@ fetch('/api/meta').then(r=>r.json()).then(d=>{
 """
 
 
+def _run_mnv4_proposals_for_dir(
+    images_dir: Path,
+    det_ckpt: Path,
+    cache_path: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Path], dict[str, dict[str, Any]]]:
+    """Deduplicate images by SHA-256 and pre-populate initial polygons using our polished MNv4-Med 2-ch DBNet."""
+    exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+    raw_files = sorted(
+        [p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in exts],
+        key=lambda p: (" (1)" in p.stem, p.name),
+    )
+    seen_sha: set[str] = set()
+    menus: list[dict[str, Any]] = []
+    img_map: dict[str, Path] = {}
+    dup_count = 0
+    for p in raw_files:
+        h = hashlib.sha256(p.read_bytes()).hexdigest()
+        if h in seen_sha:
+            dup_count += 1
+            continue
+        seen_sha.add(h)
+        pid = p.stem
+        img_map[pid] = p.resolve()
+        menus.append({"page_id": pid, "rating": "HW2", "batch": images_dir.name, "sha256": h[:16]})
+
+    print(f"[ANNOTATOR] Found {len(menus)} unique images in {images_dir} (skipped {dup_count} exact SHA duplicates)", flush=True)
+
+    cached_pages: dict[str, dict[str, Any]] = {}
+    if cache_path.is_file():
+        try:
+            obj = json.loads(cache_path.read_text(encoding="utf-8"))
+            if obj.get("det_ckpt") == str(det_ckpt.resolve()):
+                cached_pages = obj.get("pages", {})
+        except Exception:
+            cached_pages = {}
+
+    missing = [m["page_id"] for m in menus if m["page_id"] not in cached_pages]
+    if missing:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        ck = torch.load(str(det_ckpt), map_location="cpu", weights_only=False)
+        sd = ck["model_state_dict"] if isinstance(ck, dict) and "model_state_dict" in ck else ck
+        has_embed = any(k.startswith("embed_head.") for k in sd.keys())
+        acfg = ck.get("arch_cfg", {"embed_dim": 8}) if (isinstance(ck, dict) and has_embed) else {}
+        model = DBMobileNetV4ConvMedium(pretrained=False, inner_ch=128, out_ch=2, enable_embed=has_embed, **acfg).to(device).eval()
+        model.load_state_dict(sd, strict=True)
+        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        S = 960
+        t0 = time.perf_counter()
+        with torch.inference_mode():
+            for pid in missing:
+                with Image.open(img_map[pid]) as im:
+                    rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+                src_h, src_w = rgb.shape[:2]
+                scale = min(S / float(src_w), S / float(src_h))
+                nw, nh = max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
+                canvas = np.zeros((S, S, 3), dtype=np.float32)
+                canvas[:nh, :nw] = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
+                x = torch.from_numpy(((canvas - mean) / std).transpose(2, 0, 1))[None].to(device)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                    prob = model(x)["prob"][0].float().cpu().numpy()
+                preds = decode_2ch_dbnet(
+                    prob, src_w, src_h, nw, nh,
+                    thresh=0.22, box_thresh=0.45, unclip_cross=2.10, unclip_along=1.10,
+                    split_v_tail_h_price=True,
+                )
+                boxes = []
+                for bi, pred in enumerate(preds, 1):
+                    pts = [[round(float(px), 1), round(float(py), 1)] for px, py in pred["polygon"]]
+                    boxes.append({
+                        "id": f"b{bi}",
+                        "points": pts,
+                        "orientation_flag": int(pred["orientation_flag"]),
+                        "ignore": False,
+                        "source": "mnv4_med_2ch",
+                        "chosen_from": det_ckpt.name,
+                    })
+                cached_pages[pid] = {
+                    "page_id": pid,
+                    "status": "unreviewed",
+                    "boxes": boxes,
+                    "conflicts": [],
+                    "updated_at": None,
+                }
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({"det_ckpt": str(det_ckpt.resolve()), "pages": cached_pages}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        print(f"[ANNOTATOR] Pre-ran MNv4-Med 2-ch DBNet on {len(missing)} pages in {time.perf_counter()-t0:.1f}s -> {cache_path}", flush=True)
+
+    return menus, img_map, cached_pages
+
+
 def main() -> None:
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8773
-    samples = json.loads((BENCH_DIR / "sampled_100_hw_menus.json").read_text(encoding="utf-8"))
-    def_pad = json.loads((BENCH_DIR / "paddle_detectors_hw100.json").read_text(encoding="utf-8"))
-    def_ym = json.loads((BENCH_DIR / "yomitoku_hw100.json").read_text(encoding="utf-8"))
-    fused_all = json.loads((FUSION_DIR / "fused_3teachers_hw100.json").read_text(encoding="utf-8"))["default_thresh"]["pages"]
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("port_pos", nargs="?", type=int, default=None)
+    ap.add_argument("--port", type=int, default=8773)
+    ap.add_argument("--images-dir", type=Path, default=None, help="Directory of custom/HW images to annotate with MNv4-Med own detections.")
+    ap.add_argument("--save-path", type=Path, default=None, help="Output JSON path for verified annotations.")
+    ap.add_argument("--det-checkpoint", type=Path, default=DEFAULT_MNV4_CKPT, help="MNv4-Med 2-ch DBNet checkpoint for default proposals.")
+    args = ap.parse_args()
+    port = args.port_pos if args.port_pos is not None else args.port
+
+    save_path = args.save_path.resolve() if args.save_path else SAVE_PATH
+    save_path.parent.mkdir(parents=True, exist_ok=True)
 
     img_map: dict[str, Path] = {}
     raw_map: dict[str, dict[str, list[dict[str, Any]]]] = {}
     menus: list[dict[str, Any]] = []
-    for item in samples:
-        pid = item["page_id"]
-        img_map[pid] = Path(item["image_abs"])
-        menus.append({"page_id": pid, "rating": item.get("rating", "?"), "batch": item.get("batch", "")})
-        v6 = def_pad["ppocrv6_small"]["pages"].get(pid, {}).get("boxes", [])
-        v5 = def_pad["ppocrv5_server"]["pages"].get(pid, {}).get("boxes", [])
-        ym = def_ym["pages"].get(pid, {}).get("boxes", [])
-        raw_map[pid] = {
-            "v6": [_norm_box(b, "v6") for b in v6],
-            "v5": [_norm_box(b, "v5") for b in v5],
-            "ym": [_norm_box(b, "ym") for b in ym],
-        }
+    mnv4_default_pages: dict[str, dict[str, Any]] | None = None
+    def_pad = def_ym = fused_all = None
+
+    if args.images_dir is not None:
+        img_dir = args.images_dir.resolve()
+        cache_p = ROOT / "outputs/detection" / f"annotator_proposals_{img_dir.name}.json"
+        menus, img_map, mnv4_default_pages = _run_mnv4_proposals_for_dir(img_dir, args.det_checkpoint.resolve(), cache_p)
+        for m in menus:
+            pid = m["page_id"]
+            raw_map[pid] = {"v6": [], "v5": [], "ym": []}
+        source_tag = f"mnv4_med_own_{img_dir.name}"
+    else:
+        samples = json.loads((BENCH_DIR / "sampled_100_hw_menus.json").read_text(encoding="utf-8"))
+        def_pad = json.loads((BENCH_DIR / "paddle_detectors_hw100.json").read_text(encoding="utf-8"))
+        def_ym = json.loads((BENCH_DIR / "yomitoku_hw100.json").read_text(encoding="utf-8"))
+        fused_all = json.loads((FUSION_DIR / "fused_3teachers_hw100.json").read_text(encoding="utf-8"))["default_thresh"]["pages"]
+        for item in samples:
+            pid = item["page_id"]
+            img_map[pid] = Path(item["image_abs"])
+            menus.append({"page_id": pid, "rating": item.get("rating", "?"), "batch": item.get("batch", "")})
+            v6 = def_pad["ppocrv6_small"]["pages"].get(pid, {}).get("boxes", [])
+            v5 = def_pad["ppocrv5_server"]["pages"].get(pid, {}).get("boxes", [])
+            ym = def_ym["pages"].get(pid, {}).get("boxes", [])
+            raw_map[pid] = {
+                "v6": [_norm_box(b, "v6") for b in v6],
+                "v5": [_norm_box(b, "v5") for b in v5],
+                "ym": [_norm_box(b, "ym") for b in ym],
+            }
+        source_tag = "hw100_default_thresh_3teacher"
 
     saved_db: dict[str, dict[str, Any]] = {}
-    if SAVE_PATH.is_file():
+    if save_path.is_file():
         try:
-            saved_db = json.loads(SAVE_PATH.read_text(encoding="utf-8")).get("pages", {})
+            saved_db = json.loads(save_path.read_text(encoding="utf-8")).get("pages", {})
         except Exception:
             saved_db = {}
 
     def persist() -> None:
         payload = {
             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            "source_benchmark": "hw100_default_thresh_3teacher",
+            "source_benchmark": source_tag,
+            "images_dir": str(args.images_dir.resolve()) if args.images_dir else None,
             "pages": saved_db,
         }
-        tmp = SAVE_PATH.with_suffix(".tmp")
+        tmp = save_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(SAVE_PATH)
+        tmp.replace(save_path)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt: str, *args) -> None:
@@ -900,6 +1028,8 @@ def main() -> None:
                     return
                 if pid in saved_db:
                     state = saved_db[pid]
+                elif mnv4_default_pages is not None:
+                    state = mnv4_default_pages[pid]
                 else:
                     v6 = def_pad["ppocrv6_small"]["pages"].get(pid, {}).get("boxes", [])
                     v5 = def_pad["ppocrv5_server"]["pages"].get(pid, {}).get("boxes", [])
@@ -912,7 +1042,8 @@ def main() -> None:
                 p = img_map.get(pid)
                 if p and p.is_file():
                     data = p.read_bytes()
-                    ctype = "image/jpeg" if p.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+                    ext = p.suffix.lower()
+                    ctype = "image/jpeg" if ext in (".jpg", ".jpeg") else ("image/webp" if ext == ".webp" else "image/png")
                     self.send_response(200)
                     self.send_header("Content-Type", ctype)
                     self.send_header("Content-Length", str(len(data)))

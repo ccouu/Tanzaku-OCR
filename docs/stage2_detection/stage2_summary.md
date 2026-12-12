@@ -1,6 +1,25 @@
 # Stage 2 — current detector and historical training evidence
 
-Current cropper default is V5all130, `outputs/detection/training/banana130_finetune_v5/yolo11n_menu_obb_banana130_best.pt`, SHA `0cab3e1205c964621fa7f9d7e9647262895a9009260a174e3bb99174d8d5bf99`. Its frozen snapshot `data/datasets/detection/banana130_v5/training_manifest.json` has130latestreviewedpages,117train/13validationmenus andtwoorientationclasses. Combinedvalidationprecision0.973176/recall0.949834/mAP50 0.988415/mAP50–95 0.929709. Sourcecheckpointunchanged; score is model-selection evidence, not independenttext-tightness/handwritingaccuracy.
+## Current Detector Status (2026-12-12)
+
+### 1. MobileNetV4-Conv-Medium 2-Channel DBNet (`DBMobileNetV4ConvMedium`)
+- **Implementation:** [src/detection/db_mobilenetv3.py](../../src/detection/db_mobilenetv3.py) · Interactive diagram: [detector_architecture.html](../../outputs/detection/db_mnv4_embed_head_l2_20261210/detector_architecture.html)
+- **Architecture:** `MobileNetV4-Conv-Medium` backbone (`timm`, strides `4/8/16/32`) → `LightweightFPN` (`128 ch`) → `TwoChannelDBHead` (`P_h / P_v`, `T_h / T_v`, `B_h / B_v` @ `2×960×960`) → `decode_2ch_dbnet` (with optional `split_vertical_tail_horizontal_prices` and `split_merged_vertical_slabs`).
+- **Pinned Core Candidate — `D_outer=4px` + All-169 Gold (`checkpoints/det_mnv4_med_douter4_all169/best_val_f1.pt`, SHA-256 `4133d55cc5f230ac...`):**
+  - **Target Enhancement (`build_anisotropic_db_targets`):** Capped outward threshold border (`outer_scale_factor=0.7`, `max_outer_cross_px=4.0`, `max_outer_along_px=4.0` = 1× stride-4 FPN cell @960p), separate outward decay scale, and same-channel neighbor-interior guard so large/long boxes never swallow adjacent small prices (verified by `tests/detection/test_db_outer_cap.py`).
+  - **Training Mix (Colab L4, `best_ep=2`, warm-started from All-86 DBNet):** `HW2 all 86 × 3` (`258`) + **new `Remaining R3–5 all 83` gold × 3** (`249`, `4,856` boxes) + `HW1 gold × 3` (`225`) + `HardSynth` (`400`) + `R5 replay` (`600`).
+  - **Frozen `HW1_TEST` (`21` gold pages):** **`88.47%` F1** (`P 91.09%`, `R 86.00%`, **`Ori 99.42%`**) — up from `88.09%` (All-86) and `87.91%` (Phase 1).
+  - **Frozen `R5_TEST` (`165` pages):** **`72.01%` F1** (`P 63.58%`, `R 83.02%`, **`Ori 99.79%`**) — **`+1.05 pp`** over All-86 (`70.96%`).
+- **Previous Pinned All-86 Checkpoint (`checkpoints/det_mnv4_med_hw2_all86/best_val_f1.pt`, shipped in iOS `v1.17.0`):** `HW1_TEST = 88.09%`, `R5_TEST = 70.96%`.
+- **Hard-Price Polish Checkpoint (`20261209/best_val_f1.pt`, SHA-256 `da20132c18a1fa00...`):** Val F1 `76.59% → 83.20%`, controlled stressors (`D4 Red338 8px`, `P4 Black 9px + TaxSub`, `C7 H-Prices`) `→ 100.0%`, real `37045053` H-prices `17 → 46`.
+
+### 2. Level-2 `StrokeSimilarityEmbedHead` (Historical Research — Superseded by Recognizer `AuxSpatialStrokeHead`)
+- **Finding (`v5 → v7`):** Full-page `480×480` embeddings (`EmbedHead v7` reached `REAL sep=9.08×`, `fg_fp=6.89%`) require `~9×` upsampling to `H=64` recognition strips, making the page-level `M(p)` channel too blurry for dense strokes (and unfreezing FPN neck without DBNet loss caused `-16.89 pp` DBNet F1 drift).
+- **Resolution:** Kept DBNet pure 2-ch (`P/T` only, zero F1 drift) and moved pixel-level stroke/distractor supervision into the recognizer's own stride-4 feature map (`AuxSpatialStrokeHead`, `16.5K` params, `0.0 ms` mobile overhead when dropped).
+
+### 3. Offline Cropping Default & Legacy YOLO11n-OBB
+- Offline training cropping default is now our pinned **`MNv4-Med` 2-ch DBNet** (`checkpoints/det_mnv4_med_douter4_all169/best_val_f1.pt`, `>= 8` crops prefilter; `PP-OCRv6_small_det` remains explicit fallback). All **4,421** real R3–5 TRAIN menus (`~165K` verified crops) have been rebased off PP-OCRv6 onto `MNv4-Med` DBNet / human gold polygons.
+- Legacy YOLO cropper default (archived under `archive/yolo_legacy/`) is V5all130, `outputs/detection/training/banana130_finetune_v5/yolo11n_menu_obb_banana130_best.pt`, SHA `0cab3e1205c964621fa7f9d7e9647262895a9009260a174e3bb99174d8d5bf99`. Its frozen snapshot `data/datasets/detection/banana130_v5/training_manifest.json` has 130 reviewed pages, 117 train / 13 val, mAP50–95 `0.929709`.
 
 V3/V4 later-batch comparisons are retained below their own guides. Reviewed boxes began from detectorproposals, so greater IoU againstthem doesnotprove fewerclippedstrokes. Currentlinecropmerging/duplicatehandling lives in `archive/yolo_legacy/src/detection/line_crops.py` and [the pipeline guide](../data/yolo_crop_canvas_pipeline.md). Confirmed text-free proposals can be reviewed as background negatives; faint/unreadable text is not automatically blank.
 

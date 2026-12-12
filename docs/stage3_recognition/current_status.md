@@ -1,6 +1,21 @@
 # Stage 3 current implementation and reviewed status
 
-**Current implementation pointer (2026-11-27):** this page preserves historical architecture/experiment evidence; use [the root plan](../implementation_plan.md) and [shared training contract](unified_training_pipeline.md) for current PP cropping, VLM efficiency, normalization and launch behavior. Runtime assets are pinned separately from research checkpoints.
+## Current Recognizer, Decoding & Core ML Status (2026-12-12)
+
+| Component | Active State | Key Changes & Verified Notes |
+| :--- | :--- | :--- |
+| **Recognizer Architecture** | **`L5` MobileNetV4-Conv-Medium + H4 + Conformer-2 (`l5_mnv4m_h4_conformer2`) + training-time `AuxSpatialStrokeHead` (`16.5K` params)** | Upgraded backbone from MNv4-Small (`L4`) to MNv4-Medium (`L5`); crop-level 2D stroke/distractor auxiliary supervision (`16×W/2`, BN-free GroupNorm) + zero-init residual spatial gate (`0.0 ms` iOS overhead when dropped at CoreML export; pure FP16 parity) |
+| **Pinned Core Candidate** | **`L5_v09_dbnet_all165k`** (`checkpoints/l5_v09/epoch_03.pt`, `2,362` chars, SHA `cfb89c87...`; with-aux variant `epoch_03_with_aux2d_gate.pt`) | Trained 3 epochs on **100%-DBNet / Gold real pool** (`185,837`/ep: `84,956` Prior 6 R3–5 DBNet + `71,160` Batch 8 R3–5 DBNet + `7,554` Remaining 83 Gold `×2` + `6,875` HW2 Gold + `6,000` Aux2D Synth + `5.00%` verified blanks). **Stitched Held-Out DBNet (`4,025` crops):** **`9.943%` CER / `53.34%` exact** (`-1.37 pp` CER / `+2.98 pp` exact vs. `L5_v08` `11.317%`; `>512 px` **`8.37%`**). **Stitched Old Golden HW (`3,230` crops):** **`16.523%` / `47.46%`** with Aux2D gate (`17.170%` pure 3-ch) |
+| **Previous Shipped Candidate** | **`L5_v08_aux2d_synth6k`** (`checkpoints/l5_v08/epoch_01.pt`, shipped in iOS **`v1.17.0`**) | First `AuxSpatialStrokeHead` breakthrough (`11.317%` DBNet / `17.080%` Old Golden HW stitched); proved crop-level 2D stroke supervision beats blurry page-level `4-ch RGB+M` (`L5_v06`/`L5_v07`) |
+| **Language Model** | **`CharLM v6-strict`** (4-gram character LM, exact context-aware `digit_neutral` smoothing) | Confidence-gated adaptive beam (`Tier 0/1/2`), `3.11×` faster than fixed beam with lower CER |
+| **On-Device Core ML Runtime** | **Unified FP16 `MenuRecUnified` (`mlpackage`)** + **MNv4-Med 2-ch DBNet** (`v1.17.0` shipped) | Fuses backbone + Conformer-2 body into one `mlpackage` sharing `EnumeratedShapes` (`N ∈ {1, 8}`, `W ∈ {64, 128, 256, 384, 512}`); fuses `fold_parenthesis + log_softmax + per-frame Top-K (K=12)` while preserving Top-10 Logit-Constrained Trie + CTC Pitch Deletion Rescue |
+| **Lexicon Lookup** | **Space-Insensitive 3-Stage Cascade** (Exact DP → Top-10 Logit Trie + CTC Pitch Rescue → Bounded `ed=1`) | Strips spurious OCR spaces before Trie/DP lookup so dynamic menu spacing never splits 2-char terms into single characters |
+
+---
+
+## Historical Snapshot (2026-11-15 – 2026-11-27, Preserved for Lineage Evidence)
+
+**Current implementation pointer (2026-11-27):** the sections below preserve historical architecture/experiment evidence; use [the root plan](../implementation_plan.md) and [shared training contract](unified_training_pipeline.md) for current PP cropping, VLM efficiency, normalization and launch behavior. Runtime assets are pinned separately from research checkpoints.
 
 > **2026-11-21 checkpoint update:** [L2_menu1901_digit_recovery](preferred_checkpoint.md) is the descriptive name for preferred **Stage A epoch 3 RAW**, 1901 characters; not gate-eligible or promoted. Registry remains **L2_v06 epoch 2 EMA**; inspector override is **Dishlex50 epoch 5 RAW**, both 1779 characters. See [extended L2 training history](l2_v01_v02_dataset_training_summary.md). Original-lineage sections below are historical snapshots and do not override these roles.
 

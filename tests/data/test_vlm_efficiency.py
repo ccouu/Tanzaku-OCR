@@ -360,3 +360,10 @@ def test_multiline_status_and_escaped_newline_excluded_from_ctc(tmp_path):
     bad_parsed, bad_errors = parse_slots("[01] | ・冷やし 胡麻油 焙煎胡麻油使用 | MULTILINE\n", 1)
     assert bad_parsed == {}
     assert bad_errors == ["invalid_multiline_no_newline:1"]
+
+    # On the final repair round, persistent MULTILINE without \n is accepted as non-OK quarantine
+    final_parsed, final_errors = parse_slots(
+        "[01] | 石鎚 | MULTILINE\n", 1, allow_multiline_without_newline=True
+    )
+    assert final_parsed == {1: {"text": "石鎚", "status": "MULTILINE"}}
+    assert final_errors == []

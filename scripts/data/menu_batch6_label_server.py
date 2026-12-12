@@ -19,6 +19,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -67,28 +68,59 @@ def scan_items(img_dir: Path, cohort: str = "batch6") -> tuple[list[dict[str, An
     return items, img_map
 
 
-def make_handler(img_dir, labels_json, audit_jsonl, labels, cohort="batch6"):
-    return make_photo_label_handler(lambda: scan_items(img_dir, cohort), labels_json, audit_jsonl, labels, raw=True)
+def scan_manifest(manifest_path: Path) -> tuple[list[dict[str, Any]], dict[str, Path]]:
+    items: list[dict[str, Any]] = []
+    img_map: dict[str, Path] = {}
+    if not manifest_path.is_file():
+        return items, img_map
+    for line in manifest_path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        p = Path(rec["image_abs"])
+        if not p.is_file():
+            continue
+        uid = rec["uid"]
+        items.append(
+            {
+                "idx": len(items),
+                "uid": uid,
+                "cohort": rec.get("cohort", "remaining"),
+                "page_id": rec.get("page_id", p.stem),
+                "split": rec.get("split", "raw"),
+                "restaurant_id": rec.get("restaurant_id", ""),
+                "image_rel": rec.get("image_rel", str(p)),
+            }
+        )
+        img_map[uid] = p.resolve()
+    return items, img_map
+
+
+def make_handler(img_dir, labels_json, audit_jsonl, labels, cohort="batch6", manifest=None):
+    scan_fn = (lambda: scan_manifest(manifest)) if manifest is not None else (lambda: scan_items(img_dir, cohort))
+    return make_photo_label_handler(scan_fn, labels_json, audit_jsonl, labels, raw=True)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Localhost manual 1-5 labeling server for Retty Batch 6 raw menus")
+    ap = argparse.ArgumentParser(description="Localhost manual 1-5 labeling server for raw menus")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--img-dir", type=Path, default=DEFAULT_IMG_DIR)
+    ap.add_argument("--manifest", type=Path, default=None, help="Optional JSONL manifest of menus to rank")
     ap.add_argument("--labels-json", type=Path, default=DEFAULT_LABELS_JSON)
     ap.add_argument("--audit-jsonl", type=Path, default=DEFAULT_AUDIT_JSONL)
     ap.add_argument("--cohort", default="batch6")
     args = ap.parse_args()
 
     labels = load_labels(args.labels_json)
-    items, _ = scan_items(args.img_dir, cohort=args.cohort)
+    items, _ = scan_manifest(args.manifest) if args.manifest is not None else scan_items(args.img_dir, cohort=args.cohort)
     server = ReviewServer(
         (args.host, args.port),
-        make_handler(args.img_dir, args.labels_json, args.audit_jsonl, labels, cohort=args.cohort),
+        make_handler(args.img_dir, args.labels_json, args.audit_jsonl, labels, cohort=args.cohort, manifest=args.manifest),
     )
+    src_desc = str(args.manifest) if args.manifest is not None else str(args.img_dir)
     print(
-        f"[READY] Serving {len(items)} {args.cohort} menu images from {args.img_dir} at "
+        f"[READY] Serving {len(items)} {args.cohort} menu images from {src_desc} at "
         f"{server.launch_url} (saving to {args.labels_json})",
         flush=True,
     )

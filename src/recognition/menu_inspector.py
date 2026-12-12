@@ -241,11 +241,18 @@ class Recognizer:
         self.lock = threading.Lock()
 
     @torch.inference_mode()
-    def inspect(self, path, orientation, export_path):
+    def inspect(self, path, orientation, export_path, mask_path=None):
         with Image.open(path) as opened:
             strip = opened.convert('RGB')
         if strip.height != 64 or strip.width > 16384:
             raise ValueError('Expected an H64 strip at most 16384 pixels wide.')
+        in_ch = int(getattr(self.model, 'in_channels', 3))
+        mask_strip = None
+        if in_ch == 4 and mask_path is not None and Path(mask_path).is_file():
+            with Image.open(mask_path) as m_open:
+                mask_strip = m_open.convert('L')
+                if mask_strip.size != strip.size:
+                    mask_strip = mask_strip.resize(strip.size, Image.BILINEAR)
         ranges = window_ranges(strip.width, max_width=512, overlap=100)
         raw_windows, logps, windows = [], [], []
         with self.lock:
@@ -254,6 +261,16 @@ class Recognizer:
                 array = np.asarray(fitted, dtype=np.float32) / 255.0
                 x = normalize_crop_tensor(torch.from_numpy(array).permute(2, 0, 1),
                     'per_crop_std', std_floor=0.05, valid_width=right-left)
+                if in_ch == 4:
+                    vw = right - left
+                    H_i, W_i = x.shape[-2], x.shape[-1]
+                    m_ch = torch.zeros((1, H_i, W_i), dtype=torch.float32)
+                    if mask_strip is not None:
+                        m_win = np.asarray(mask_strip.crop((left, 0, right, 64)), dtype=np.float32) / 255.0
+                        m_ch[0, :, : min(vw, W_i)] = torch.from_numpy(m_win[:, : min(vw, W_i)])
+                    else:
+                        m_ch[0, :, : min(vw, W_i)] = 1.0
+                    x = torch.cat((x, m_ch), dim=0)
                 length = meta['input_length']
                 raw = self.model(x[None].to(self.device),
                     torch.tensor([orientation], device=self.device),
@@ -281,18 +298,126 @@ class Recognizer:
                 'total_owned_frames': len(stitched)}
 
 
-DEFAULT_MNV4_DET_CKPT = ROOT / 'outputs/detection/db_mnv4_medium_960_3teacher_15ep_20261208/best_val_f1.pt'
+DEFAULT_MNV4_DET_CKPT = (
+    ROOT / 'checkpoints/det_mnv4_med_douter4_all169/best_val_f1.pt'
+    if (ROOT / 'checkpoints/det_mnv4_med_douter4_all169/best_val_f1.pt').is_file()
+    else ROOT / 'checkpoints/det_mnv4_med_hw2_all86/best_val_f1.pt'
+)
+
+
+def _compute_pan_affinity_mask(
+    emb_s2: np.ndarray,
+    dprob_s2: np.ndarray | None,
+    pts: np.ndarray,
+    ori: int,
+    W: int,
+    H: int,
+    scale: float,
+    ctc_rgb: np.ndarray | None = None,
+    sigma: float = 1.5,
+) -> np.ndarray | None:
+    """Compute warped 64xW grayscale M(p) = exp(-||E - mu_k(x)||^2 / 2*sigma^2) * (1 - P_distractor).
+
+    Samples mu_k(x) strictly from foreground ink pixels (polarity-aware, so black boards never hijack mu_k)
+    and auto-bypasses P_distractor if it fires on the majority of the crop's own text ink (e.g. vivid red text on black board).
+    """
+    D, nh2, nw2 = emb_s2.shape
+    x0 = max(0, int(np.floor(pts[:, 0].min())) - 12)
+    y0 = max(0, int(np.floor(pts[:, 1].min())) - 12)
+    x1 = min(W, int(np.ceil(pts[:, 0].max())) + 12)
+    y1 = min(H, int(np.ceil(pts[:, 1].max())) + 12)
+    if x1 <= x0 + 4 or y1 <= y0 + 4:
+        return None
+    sx0 = max(0, int(np.floor(x0 * scale * 0.5)))
+    sy0 = max(0, int(np.floor(y0 * scale * 0.5)))
+    sx1 = min(nw2, max(sx0 + 2, int(np.ceil(x1 * scale * 0.5)) + 1))
+    sy1 = min(nh2, max(sy0 + 2, int(np.ceil(y1 * scale * 0.5)) + 1))
+    rw, rh = x1 - x0, y1 - y0
+    pts_local = pts.copy()
+    pts_local[:, 0] -= x0
+    pts_local[:, 1] -= y0
+
+    emb_roi = emb_s2[:, sy0:sy1, sx0:sx1]
+    if dprob_s2 is not None:
+        dp_roi = dprob_s2[sy0:sy1, sx0:sx1]
+        dp_u8 = np.clip(np.rint(dp_roi * 255.0), 0, 255).astype(np.uint8)
+        dp_full = cv2.resize(dp_u8, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        dp_w, _, _ = warp_pipeline_crop_pair(
+            Image.fromarray(np.repeat(dp_full[:, :, None], 3, axis=2)),
+            pts_local, [], ori, margin=1.06, target_height=64, rotate_vertical=True,
+        )
+        dp_crop = np.asarray(dp_w, dtype=np.float32)[:, :, 0] / 255.0
+        Hc, Wc = dp_crop.shape
+    else:
+        dp_crop = None
+        Hc, Wc = 64, 0
+
+    emb_warped = None
+    for ch_start in range(0, D, 3):
+        ch_end = min(D, ch_start + 3)
+        chunk = np.zeros((rh, rw, 3), dtype=np.uint8)
+        for ci, c_idx in enumerate(range(ch_start, ch_end)):
+            plane = np.clip(np.rint((emb_roi[c_idx] + 10.0) * (255.0 / 20.0)), 0, 255).astype(np.uint8)
+            chunk[:, :, ci] = cv2.resize(plane, (rw, rh), interpolation=cv2.INTER_LINEAR)
+        c_w, _, _ = warp_pipeline_crop_pair(
+            Image.fromarray(chunk), pts_local, [], ori, margin=1.06, target_height=64, rotate_vertical=True,
+        )
+        c_arr = np.asarray(c_w, dtype=np.float32)
+        if emb_warped is None:
+            Hc, Wc = c_arr.shape[:2]
+            emb_warped = np.zeros((D, Hc, Wc), dtype=np.float32)
+        for ci, c_idx in enumerate(range(ch_start, ch_end)):
+            emb_warped[c_idx] = c_arr[:, :, ci] * (20.0 / 255.0) - 10.0
+
+    if emb_warped is None or Wc < 2:
+        return None
+    if dp_crop is None:
+        dp_crop = np.zeros((Hc, Wc), dtype=np.float32)
+
+    # Polarity-aware ink mask on the warped crop so mu_k(x) locks onto actual text strokes, never background!
+    ink_crop = None
+    if ctc_rgb is not None and ctc_rgb.shape[:2] == (Hc, Wc):
+        bg_med = np.median(ctc_rgb.reshape(-1, 3), axis=0).astype(np.float32)
+        color_dist = np.linalg.norm(ctc_rgb.astype(np.float32) - bg_med[None, None, :], axis=2)
+        ink_crop = color_dist >= max(24.0, float(np.percentile(color_dist, 72)))
+
+    # Safety guard: if DistractorHead fires on >45% of the crop's own ink (e.g. vivid red chalk text on black board),
+    # bypass (1 - dp_crop) so the text line itself is never inverted!
+    use_dp = True
+    if ink_crop is not None and int(ink_crop[14:50, :].sum()) >= 12:
+        if float((dp_crop[14:50, :][ink_crop[14:50, :]] >= 0.45).mean()) > 0.45:
+            use_dp = False
+
+    core = emb_warped[:, 14:50, :]
+    w_core = np.clip(1.0 - dp_crop[14:50, :], 0.05, 1.0) if use_dp else np.ones((36, Wc), dtype=np.float32)
+    if ink_crop is not None:
+        w_core = w_core * np.where(ink_crop[14:50, :], 1.0, 0.02).astype(np.float32)
+    w_core = w_core[None, :, :]
+    mu_col = (core * w_core).sum(axis=1) / np.maximum(1e-4, w_core.sum(axis=1))
+    k_win = min(Wc, 49)
+    if k_win % 2 == 0:
+        k_win = max(1, k_win - 1)
+    mu_smooth = np.stack([cv2.blur(mu_col[c : c + 1, :], (k_win, 1))[0] for c in range(D)], axis=0) if k_win >= 3 else mu_col
+    dist_sq = np.sum((emb_warped - mu_smooth[:, None, :]) ** 2, axis=0)
+    aff = np.exp(-dist_sq / (2.0 * sigma * sigma))
+    m_map = np.clip(aff * (1.0 - dp_crop) if use_dp else aff, 0.0, 1.0)
+    return np.clip(np.rint(m_map * 255.0), 0, 255).astype(np.uint8)
 
 
 class MNv4MedDBNetDetector:
-    """In-process 2-channel DBMobileNetV4ConvMedium @960 detector + 1.06x neighbor-masked cropper."""
+    """In-process 2-channel DBMobileNetV4ConvMedium @960 detector (+ optional EmbedHead v5 M-mask) + 1.06x cropper."""
 
     def __init__(self, checkpoint_path: Path, device: str = 'cuda'):
         self.checkpoint_path = Path(checkpoint_path).resolve()
         self.device = torch.device(device)
-        self.model = DBMobileNetV4ConvMedium(pretrained=False, inner_ch=128, out_ch=2).to(self.device).eval()
         ckpt = torch.load(self.checkpoint_path, map_location=self.device, weights_only=False)
         state = ckpt['model_state_dict'] if isinstance(ckpt, dict) and 'model_state_dict' in ckpt else ckpt
+        has_embed = any(k.startswith('embed_head.') for k in state.keys())
+        arch_cfg = ckpt.get('arch_cfg', {'embed_dim': 8}) if (isinstance(ckpt, dict) and has_embed) else {}
+        self.has_embed = bool(has_embed)
+        self.model = DBMobileNetV4ConvMedium(
+            pretrained=False, inner_ch=128, out_ch=2, enable_embed=self.has_embed, **arch_cfg,
+        ).to(self.device).eval()
         self.model.load_state_dict(state, strict=True)
         self.sha256 = sha(self.checkpoint_path)
         self.lock = threading.Lock()
@@ -331,7 +456,13 @@ class MNv4MedDBNetDetector:
         with self.lock:
             x = torch.from_numpy(x_np[None]).to(self.device)
             with torch.amp.autocast('cuda', dtype=torch.bfloat16, enabled=(self.device.type == 'cuda')):
-                prob = self.model(x)['prob'][0].float().cpu().numpy()
+                out_d = self.model(x)
+                prob = out_d['prob'][0].float().cpu().numpy()
+                if self.has_embed and 'embed' in out_d:
+                    nw2, nh2 = max(1, new_w // 2), max(1, new_h // 2)
+                    np.save(cache_dir / 'embed.npy', out_d['embed'][0, :, :nh2, :nw2].float().cpu().numpy().astype(np.float16))
+                    if 'distractor_prob' in out_d:
+                        np.save(cache_dir / 'dprob.npy', out_d['distractor_prob'][0, 0, :nh2, :nw2].float().cpu().numpy().astype(np.float16))
         np.save(prob_file, prob)
         meta_file.write_text(json.dumps({'src_w': src_w, 'src_h': src_h, 'new_w': new_w, 'new_h': new_h}), encoding='utf-8')
 
@@ -348,7 +479,7 @@ class MNv4MedDBNetDetector:
         Image.fromarray(rgba, mode='RGBA').save(cache_dir / 'heatmap.png')
         return prob, src_w, src_h, new_w, new_h
 
-    def run_job(self, source: Path, crops_dir: Path, cache_dir: Path, settings: tuple[float, float] | None = None) -> tuple[list[dict], dict]:
+    def run_job(self, source: Path, crops_dir: Path, cache_dir: Path, settings: tuple[float, float] | None = None, *, split_v_tail_h_price: bool = False) -> tuple[list[dict], dict]:
         t0 = time.perf_counter()
         prob, src_w, src_h, new_w, new_h = self._ensure_prob_cache(source, cache_dir)
         thresh = float(settings[0]) if settings else self.default_thresh
@@ -357,6 +488,7 @@ class MNv4MedDBNetDetector:
             prob, src_w, src_h, new_w, new_h,
             thresh=thresh, box_thresh=self.default_box_thresh,
             unclip_cross=unclip_cross, unclip_along=self.default_unclip_along,
+            split_v_tail_h_price=split_v_tail_h_price,
         )
         all_polys = [p['polygon'] for p in preds]
 
@@ -364,8 +496,13 @@ class MNv4MedDBNetDetector:
         ctc_dir = crops_dir / 'crops_ctc'
         disp_m_dir = crops_dir / 'crops_display_neighbor'
         ctc_m_dir = crops_dir / 'crops_ctc_neighbor'
-        for d in (disp_dir, ctc_dir, disp_m_dir, ctc_m_dir):
+        pan_m_dir = crops_dir / 'crops_pan_mask'
+        for d in (disp_dir, ctc_dir, disp_m_dir, ctc_m_dir, pan_m_dir):
             d.mkdir(parents=True, exist_ok=True)
+
+        emb_s2 = np.load(cache_dir / 'embed.npy').astype(np.float32) if (cache_dir / 'embed.npy').is_file() else None
+        dprob_s2 = np.load(cache_dir / 'dprob.npy').astype(np.float32) if (cache_dir / 'dprob.npy').is_file() else None
+        det_scale = min(self.img_size / float(src_w), self.img_size / float(src_h))
 
         with Image.open(source) as opened:
             img_pil = opened.convert('RGB')
@@ -392,21 +529,33 @@ class MNv4MedDBNetDetector:
             disp_raw.save(crops_dir / disp_rel)
             ctc_raw.save(crops_dir / ctc_rel)
 
+            pan_mask_rel = None
+            if emb_s2 is not None:
+                m_u8 = _compute_pan_affinity_mask(
+                    emb_s2, dprob_s2, np.asarray(pts, dtype=np.float32), ori_flag, src_w, src_h, det_scale,
+                    ctc_rgb=np.asarray(ctc_raw, dtype=np.uint8),
+                )
+                if m_u8 is not None:
+                    pan_mask_rel = f'crops_pan_mask/{crop_id}.png'
+                    Image.fromarray(m_u8, mode='L').save(crops_dir / pan_mask_rel)
+
             nm_info: dict = {}
-            if disp_meta.get('masked_applied'):
+            if disp_meta.get('was_masked'):
                 dm_rel = f'crops_display_neighbor/{crop_id}.png'
                 disp_masked.save(crops_dir / dm_rel)
                 nm_info['display'] = {
                     'asset': dm_rel,
-                    'masked_fraction': round(float(disp_meta.get('masked_fraction', 0.0)), 4),
+                    'masked_frac': round(float(disp_meta.get('masked_frac', 0.0)), 4),
+                    'masked_pixels': int(disp_meta.get('masked_pixels', 0)),
                     'overlap_conflicts': 0,
                 }
-            if ctc_meta.get('masked_applied'):
+            if ctc_meta.get('was_masked'):
                 cm_rel = f'crops_ctc_neighbor/{crop_id}.png'
                 ctc_masked.save(crops_dir / cm_rel)
                 nm_info['ctc'] = {
                     'asset': cm_rel,
-                    'masked_fraction': round(float(ctc_meta.get('masked_fraction', 0.0)), 4),
+                    'masked_frac': round(float(ctc_meta.get('masked_frac', 0.0)), 4),
+                    'masked_pixels': int(ctc_meta.get('masked_pixels', 0)),
                     'overlap_conflicts': 0,
                 }
 
@@ -426,6 +575,8 @@ class MNv4MedDBNetDetector:
                 'inspection_flags': [],
                 'is_vertical': is_vert,
                 'orientation_flag': ori_flag,
+                'tail_split': bool(pred.get('tail_split', False)),
+                'spawned_from_v_tail': bool(pred.get('spawned_from_v_tail', False)),
                 'orientation_reason': 'dbnet_2ch_vertical' if is_vert else 'dbnet_2ch_horizontal',
                 'aspect_wh': round(bw / bh, 3),
                 'is_truly_curved': False,
@@ -437,6 +588,7 @@ class MNv4MedDBNetDetector:
                 'display_wh': [disp_raw.width, disp_raw.height],
                 'ctc_crop': ctc_rel,
                 'ctc_wh': [ctc_raw.width, ctc_raw.height],
+                'pan_mask_crop': pan_mask_rel,
                 'needs_long_window_split': ctc_raw.width > 512,
                 'detector_class': 'dish_vertical' if is_vert else 'dish_horizontal',
             }
@@ -551,7 +703,7 @@ class Inspector:
                     return jid
             raise ValueError('Upload queue is full. Wait for a job to finish.')
 
-    def submit(self, data, rotation, source_menu=None):
+    def submit(self, data, rotation, source_menu=None, split_v_tail=False):
         with self.lock:
             done = self.reserve_slot()
             image = decode_upload(data, rotation)
@@ -560,7 +712,7 @@ class Inspector:
             directory.mkdir()
             image.save(directory / 'source.png')
             job = {'id': jid, 'status': 'queued', 'width': image.width, 'height': image.height,
-                   'rotation_cw': rotation, 'directory': directory, 'source': directory / 'source.png',
+                   'rotation_cw': rotation, 'split_v_tail': bool(split_v_tail), 'directory': directory, 'source': directory / 'source.png',
                    'dbnet_cache': directory / 'dbnet', 'details': {}, 'crops': []}
             if source_menu is not None:
                 job['source_menu'] = source_menu
@@ -602,7 +754,8 @@ class Inspector:
         try:
             if self.mnv4_detector is not None:
                 rows, audit = self.mnv4_detector.run_job(
-                    source, directory / 'crops', job['dbnet_cache'], job.get('settings')
+                    source, directory / 'crops', job['dbnet_cache'], job.get('settings'),
+                    split_v_tail_h_price=bool(job.get('split_v_tail', False)),
                 )
                 job['crops'] = rows
                 job['audit'] = audit
@@ -672,8 +825,9 @@ class Inspector:
         if owner:
             try:
                 export = job['directory'] / f'logits_{index}{suffix}.npz'
+                mask_p = (job['directory'] / 'crops' / crop['pan_mask_crop']) if crop.get('pan_mask_crop') else None
                 data = self.recognizer.inspect(job['directory'] / 'crops' / asset,
-                    int(crop['orientation_flag']), export)
+                    int(crop['orientation_flag']), export, mask_path=mask_p)
                 (job['directory'] / f'detail_{index}{suffix}.json').write_text(
                     json.dumps(data, ensure_ascii=False), encoding='utf-8')
                 future.set_result(data)
@@ -745,12 +899,14 @@ def make_handler(app):
                 size = int(self.headers.get('Content-Length', '0'))
                 if not 0 < size <= MAX_BYTES:
                     return self.send(413, {'error': 'Image must be smaller than 32 MB.'})
-                rotation = int(parse_qs(parsed.query).get('rotation', ['0'])[0])
+                qs = parse_qs(parsed.query)
+                rotation = int(qs.get('rotation', ['0'])[0])
+                split_v_tail = qs.get('split_v_tail', ['0'])[0] in ('1', 'true', 'True')
                 if not uploads.acquire(blocking=False):
                     return self.send(429, {'error': 'Another upload is being processed.'})
                 try:
                     self.connection.settimeout(15)
-                    jid = app.submit(self.rfile.read(size), rotation)
+                    jid = app.submit(self.rfile.read(size), rotation, split_v_tail=split_v_tail)
                 finally:
                     uploads.release()
                 self.send(202, {'id': jid})
@@ -776,7 +932,7 @@ def make_handler(app):
                     return self.send(200, app.list_multiline_menus(dataset=dataset, query=q, limit=limit))
                 except Exception as exc:
                     return self.send(400, {'error': str(exc)})
-            match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(source|heatmap|detail|crop|strip|logits)(?:/(\d+))?)?', path)
+            match = re.fullmatch(r'/api/jobs/([a-f0-9]{32})(?:/(source|heatmap|detail|crop|strip|pan_mask|logits)(?:/(\d+))?)?', path)
             if not match:
                 return self.send(404, {'error': 'Not found'})
             jid, action, raw_index = match.groups()
@@ -794,6 +950,11 @@ def make_handler(app):
                 if index < 0 or index >= len(job['crops']):
                     raise KeyError('crop')
                 crop = job['crops'][index]
+                if action == 'pan_mask':
+                    pm = crop.get('pan_mask_crop')
+                    if not pm:
+                        raise KeyError('pan_mask')
+                    return self.send(200, (job['directory'] / 'crops' / pm).read_bytes(), 'image/png')
                 masked = parse_qs(parsed.query).get('mask') == ['neighbor']
                 if action in ('detail', 'logits'):
                     active = masked and crop_asset(crop, 'ctc', True) != crop.get('ctc_crop')
@@ -816,7 +977,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', type=int, default=8768)
     parser.add_argument('--device', default='cuda' if torch.cuda.is_available() else 'cpu')
-    default_model_dir = ROOT / 'checkpoints/l5_v03'
+    default_model_dir = ROOT / 'checkpoints/l5_v09'
+    if not (default_model_dir / 'manifest.json').is_file():
+        default_model_dir = ROOT / 'checkpoints/l5_v08'
+    if not (default_model_dir / 'manifest.json').is_file():
+        default_model_dir = ROOT / 'checkpoints/l5_v06'
+    if not (default_model_dir / 'manifest.json').is_file():
+        default_model_dir = ROOT / 'checkpoints/l5_v03'
     if not (default_model_dir / 'manifest.json').is_file():
         default_model_dir = ROOT / 'checkpoints/l5_v02'
     if not (default_model_dir / 'manifest.json').is_file():

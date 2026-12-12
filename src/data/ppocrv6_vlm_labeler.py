@@ -23,7 +23,12 @@ MENU_PREAMBLE = "These are proposed PP-OCRv6 text regions from Japanese restaura
 STATUSES = {"OK", "NOISE", "TRUNCATED", "UNCERTAIN", "MULTILINE"}
 
 
-def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[str]]:
+def parse_slots(
+    text: str,
+    count: int,
+    *,
+    allow_multiline_without_newline: bool = False,
+) -> tuple[dict[int, dict[str, str]], list[str]]:
     """Keep independently valid slots; duplicates invalidate that slot for repair."""
     found: dict[int, dict[str, str]] = {}
     invalid: set[int] = set()
@@ -48,7 +53,7 @@ def parse_slots(text: str, count: int) -> tuple[dict[int, dict[str, str]], list[
             invalid.add(idx)
             errors.append(f"invalid_value:{idx}")
             continue
-        if status == "MULTILINE" and ("\\n" not in value and "\n" not in value):
+        if status == "MULTILINE" and ("\\n" not in value and "\n" not in value) and not allow_multiline_without_newline:
             invalid.add(idx)
             errors.append(f"invalid_multiline_no_newline:{idx}")
             continue
@@ -281,7 +286,11 @@ def run_vlm_labeling(
                                   scope=batch[0]["contract"]["scope"] + ":crops:" + batch_key,
                                   variant=f"repair_{repair}")
         (work / "response.txt").write_text(raw, encoding="utf-8")
-        parsed, errors = parse_slots(raw, len(batch))
+        parsed, errors = parse_slots(
+            raw,
+            len(batch),
+            allow_multiline_without_newline=(repair >= repair_rounds),
+        )
         atomic_json(work / "validation.json", {"errors": errors, "valid_slots": sorted(parsed),
                                               "crop_keys": [e["key"] for e in batch]})
         for idx, value in parsed.items():

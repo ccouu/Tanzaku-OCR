@@ -19,7 +19,7 @@
 <span id="heatmapKey" class="small map-key" hidden>Text probability · low to high</span>
 </div>
 <div class="stage"><div id="sourceEmpty" class="empty">Choose a clear menu photo or pick an existing multiline-flagged menu above.<br>Long/thin and low-score proposals remain visible as dashed amber review boxes.</div><div id="picture" class="picture" hidden><img id="source" alt="Uploaded menu"><img id="heatmap" alt="" hidden><svg id="overlay" class="overlay" aria-label="Detected text regions"></svg></div></div><div id="cropList" hidden></div><div id="multilinePanel" class="ml-panel" hidden><div class="small" id="multilineSummary"></div><div id="multilineChips" class="ml-chips"></div></div><div id="audit" class="small"></div></section>
-<section class="panel"><div class="panel-title"><strong id="detailTitle">CTC detail</strong><button id="maskToggle" type="button" aria-pressed="false">Show masked crop</button><span id="agreement" class="small"></span></div><div id="detailEmpty" class="empty">Click a detected boundary to inspect its crop,<br>predictions and top-5 CTC scores.</div><div id="detail" class="content" hidden><div id="cropWarnings" class="warning" hidden></div><p id="maskSummary" class="small"></p><img id="crop" class="crop-preview" alt="Upright rectified text crop"><div class="comparison"><div><div class="label">Greedy</div><div id="greedy" class="prediction"></div></div><div><div class="label">CharLM v3 · R1 routing</div><div id="lm" class="prediction lm"></div></div></div><div id="route" class="route"></div><p id="cropMeta" class="small"></p><div class="rule"></div><div class="label">Model input strip · H64 · hover a frame to locate it</div><div class="strip-scroll"><div class="strip-inner"><img id="strip" alt="H64 model input strip"><div id="marker" class="frame-marker"></div></div></div><div id="windows" class="tabs"></div><div class="tabs"><button id="raw" class="active" type="button">Raw model logits</button><button id="canonical" type="button">Canonical pooled scores</button></div><div class="small" id="scoreHelp"></div><div class="label">Top-1 frame path · ∅ is CTC blank · ␠ is space</div><div id="path" class="path"></div><div class="table-wrap"><table><thead><tr><th>Frame / x</th><th>Top 1</th><th>Top 2</th><th>Top 3</th><th>Top 4</th><th>Top 5</th></tr></thead><tbody id="frames"></tbody></table></div><p class="small">Faded frames belong to the neighbouring overlap window and are excluded from the stitched decoder input. Probabilities describe a frame, not the correctness of a whole word.</p><p><a id="download" href="#">Download full logits (.npz)</a> <span class="small">· raw windows, stitched canonical log-probabilities, vocabulary & ownership</span></p></div></section></main>
+<section class="panel"><div class="panel-title"><strong id="detailTitle">CTC detail</strong><button id="maskToggle" type="button" aria-pressed="false">Show masked crop</button><span id="agreement" class="small"></span></div><div id="detailEmpty" class="empty">Click a detected boundary to inspect its crop,<br>predictions and top-5 CTC scores.</div><div id="detail" class="content" hidden><div id="cropWarnings" class="warning" hidden></div><p id="maskSummary" class="small"></p><img id="crop" class="crop-preview" alt="Upright rectified text crop"><div class="comparison"><div><div class="label">Greedy</div><div id="greedy" class="prediction"></div></div><div><div class="label">CharLM v3 · R1 routing</div><div id="lm" class="prediction lm"></div></div></div><div id="route" class="route"></div><p id="cropMeta" class="small"></p><div class="rule"></div><div class="label">Model input strip · H64 · hover a frame to locate it</div><div class="strip-scroll"><div class="strip-inner"><img id="strip" alt="H64 model input strip"><div id="marker" class="frame-marker"></div></div></div><div id="panMaskWrap" hidden><div class="label">PAN 4th Channel M(p) Affinity Strip · H64 (bright = own stroke, dark = neighbor / distractor)</div><div class="strip-scroll"><div class="strip-inner"><img id="panMask" alt="PAN M-channel affinity strip"></div></div></div><div id="windows" class="tabs"></div><div class="tabs"><button id="raw" class="active" type="button">Raw model logits</button><button id="canonical" type="button">Canonical pooled scores</button></div><div class="small" id="scoreHelp"></div><div class="label">Top-1 frame path · ∅ is CTC blank · ␠ is space</div><div id="path" class="path"></div><div class="table-wrap"><table><thead><tr><th>Frame / x</th><th>Top 1</th><th>Top 2</th><th>Top 3</th><th>Top 4</th><th>Top 5</th></tr></thead><tbody id="frames"></tbody></table></div><p class="small">Faded frames belong to the neighbouring overlap window and are excluded from the stitched decoder input. Probabilities describe a frame, not the correctness of a whole word.</p><p><a id="download" href="#">Download full logits (.npz)</a> <span class="small">· raw windows, stitched canonical log-probabilities, vocabulary & ownership</span></p></div></section></main>
 <details style="margin:0 24px 24px"><summary>Model, decoder & crop provenance</summary><pre id="metadata"></pre></details>
 <script>
 'use strict';
@@ -327,20 +327,30 @@ async function selectCrop(index){
     $('cropWarnings').hidden=!warnings.length;
     $('cropWarnings').textContent=warnings.join(' ');
     const pct=mask?.masked_frac?` (${(mask.masked_frac*100).toFixed(1)}%)`:'';
+    const panNote=crop.pan_mask_crop?' · PAN M-channel (4th input) active':'';
     $('maskSummary').textContent=!masked
       ? (mask?.masked_pixels
-          ? `Unmasked pipeline crop (1.06× OBB) · ${mask.masked_pixels}px${pct} eligible for neighbor mask — click "Show masked crop" to compare`
-          : 'Unmasked pipeline crop (1.06× OBB perspective)')
+          ? `Unmasked pipeline crop (1.06× OBB)${panNote} · ${mask.masked_pixels}px${pct} eligible for neighbor mask — click "Show masked crop" to compare`
+          : `Unmasked pipeline crop (1.06× OBB perspective)${panNote}`)
       : !mask
-        ? 'Mask data unavailable. Upload again on the updated inspector.'
+        ? (crop.pan_mask_crop
+            ? 'No neighbor polygon overlap (< 0.5%) · PAN M-channel (4th input) active on 4-ch L5_v06'
+            : 'No neighbor polygon overlap (< 0.5%)')
         : mask.masked_pixels
-          ? `Masked pipeline crop (neighbor & ~self + head/tail fill) · ${mask.masked_pixels}px${pct} replaced in H64 strip`
-          : 'Masked pipeline crop · no neighbor overlap exceeded 0.5% threshold';
+          ? `Masked pipeline crop (neighbor & ~self + head/tail fill)${panNote} · ${mask.masked_pixels}px${pct} replaced in H64 strip`
+          : `Masked pipeline crop${panNote} · no neighbor overlap exceeded 0.5% threshold`;
     currentData.result=result;
     windowIndex=0;
     $('detailTitle').textContent=`Crop ${index+1} · ${crop.is_vertical?'vertical':'horizontal'}`;
     $('crop').src=`${url}/crop/${index}${query}`;
     $('strip').src=`${url}/strip/${index}${query}`;
+    if(crop.pan_mask_crop){
+      $('panMaskWrap').hidden=false;
+      $('panMask').src=`${url}/pan_mask/${index}`;
+    }else{
+      $('panMaskWrap').hidden=true;
+      $('panMask').removeAttribute('src');
+    }
     $('greedy').textContent=result.greedy||'∅ (empty)';
     $('lm').textContent=result.charlm||'∅ (empty)';
     $('agreement').textContent=result.greedy===result.charlm?'Predictions agree':'Predictions differ';

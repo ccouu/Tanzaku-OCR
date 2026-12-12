@@ -270,6 +270,37 @@ class ColumnAttention4x4(nn.Module):
         return out.reshape(B, W, H, C).permute(0, 3, 2, 1).contiguous()
 
 
+class AuxSpatialStrokeHead(nn.Module):
+    """Lightweight (~17K-param, BN-free) 2D crop-level stroke/clutter head on MNv4 stride-4 (16 x W/2).
+
+    Predicts 2 channels at crisp 16 x W/2 crop resolution:
+      - ch 0: Target-line foreground stroke logits
+      - ch 1: Foreign line / distractor logits (neighbor strokes, washes, red circles, underlines)
+    """
+
+    def __init__(self, in_ch_s4: int = 48, in_ch_s8: int = 80, hidden_ch: int = 96):
+        super().__init__()
+        self.skip_s8 = nn.Conv2d(in_ch_s8, in_ch_s4, kernel_size=1, bias=False)
+        self.body = nn.Sequential(
+            nn.Conv2d(in_ch_s4, in_ch_s4, kernel_size=3, padding=1, groups=in_ch_s4, bias=False),
+            nn.GroupNorm(8, in_ch_s4),
+            nn.Conv2d(in_ch_s4, hidden_ch, kernel_size=1, bias=False),
+            nn.GELU(),
+            nn.Conv2d(hidden_ch, hidden_ch, kernel_size=3, padding=1, groups=hidden_ch, bias=False),
+            nn.GroupNorm(8, hidden_ch),
+            nn.Conv2d(hidden_ch, 64, kernel_size=1, bias=False),
+            nn.GELU(),
+            nn.Conv2d(64, 2, kernel_size=1, bias=True),
+        )
+
+    def forward(self, feat_s4: torch.Tensor, feat_s8: torch.Tensor | None = None) -> torch.Tensor:
+        x = feat_s4
+        if feat_s8 is not None:
+            s8_up = F.interpolate(self.skip_s8(feat_s8), size=feat_s4.shape[-2:], mode='bilinear', align_corners=False)
+            x = x + s8_up
+        return self.body(x)
+
+
 ARCH_SPECS = {
     'v60_ref': {
         'stage_strides': ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1)),
@@ -349,6 +380,56 @@ ARCH_SPECS = {
         'conformer_conv_kernel': 9,
         'conformer_dropout': 0.1,
     },
+    'l5_mnv4m_h4_conformer2_rgbm': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'in_channels': 4,
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'conv2d_h4',
+        'bilstm_layers': 1,
+        'temporal': False,
+        'sequence_head': 'conformer',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 9,
+        'conformer_dropout': 0.1,
+    },
+    'l5_mnv4m_h4_conformer2_aux2d': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'conv2d_h4',
+        'bilstm_layers': 1,
+        'temporal': False,
+        'sequence_head': 'conformer',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 9,
+        'conformer_dropout': 0.1,
+        'aux_spatial_head': True,
+        'aux_spatial_gate': False,
+    },
+    'l5_mnv4m_h4_conformer2_aux2d_gate': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'conv2d_h4',
+        'bilstm_layers': 1,
+        'temporal': False,
+        'sequence_head': 'conformer',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 9,
+        'conformer_dropout': 0.1,
+        'aux_spatial_head': True,
+        'aux_spatial_gate': True,
+    },
 }
 
 
@@ -374,6 +455,9 @@ class MenuRecognizer(nn.Module):
         column_attention=False,
         backbone=BACKBONE,
         drop_path_rate=0.0,
+        in_channels=3,
+        aux_spatial_head=False,
+        aux_spatial_gate=False,
     ):
         super().__init__()
         import timm
@@ -383,6 +467,7 @@ class MenuRecognizer(nn.Module):
             raise ValueError(f'Expected 5 stage_strides, got {stage_strides}')
         self.backbone_name = str(backbone)
         self.drop_path_rate = float(drop_path_rate)
+        self.in_channels = int(in_channels)
         self.height_pool = height_pool
         self.expected_h = int(expected_h)
         self.stage_strides = tuple(tuple(s) for s in stage_strides)
@@ -391,6 +476,7 @@ class MenuRecognizer(nn.Module):
             pretrained=pretrained,
             num_classes=0,
             drop_path_rate=self.drop_path_rate,
+            in_chans=self.in_channels,
         )
         # Enumerate the actual spatial downsampling convolutions, not stage aliases.
         downsamples = [(name, layer) for name, layer in self.encoder.named_modules()
@@ -446,8 +532,43 @@ class MenuRecognizer(nn.Module):
         else:
             raise ValueError(f'Unsupported sequence_head={sequence_head!r}')
 
+        self.aux_spatial_enabled = bool(aux_spatial_head)
+        self.aux_spatial_gate_enabled = bool(aux_spatial_head and aux_spatial_gate)
+        if self.aux_spatial_enabled:
+            self.aux_spatial = AuxSpatialStrokeHead(in_ch_s4=48, in_ch_s8=80, hidden_ch=96)
+            self.spatial_gate_alpha = nn.Parameter(torch.zeros(1)) if self.aux_spatial_gate_enabled else None
+        else:
+            self.aux_spatial = None
+            self.spatial_gate_alpha = None
+        self.last_aux_spatial_logits = None
+
+    def _forward_encoder_with_aux(self, images: torch.Tensor):
+        x = self.encoder.conv_stem(images)
+        x = self.encoder.bn1(x)
+        if hasattr(self.encoder, 'act1'):
+            x = self.encoder.act1(x)
+        feat_s4 = None
+        feat_s8 = None
+        for idx, blk in enumerate(self.encoder.blocks):
+            x = blk(x)
+            if idx == 0:
+                feat_s4 = x
+            elif idx == 1:
+                feat_s8 = x
+        return x, feat_s4, feat_s8
+
     def forward(self, images, orientation, lengths=None):
-        feat_4d = self.encoder.forward_features(images)
+        if self.aux_spatial is not None:
+            feat_4d, feat_s4, feat_s8 = self._forward_encoder_with_aux(images)
+            aux_logits = self.aux_spatial(feat_s4, feat_s8)
+            self.last_aux_spatial_logits = aux_logits
+            if self.spatial_gate_alpha is not None:
+                gate_16 = torch.sigmoid(aux_logits[:, 0:1] - aux_logits[:, 1:2])
+                gate_4d = F.adaptive_avg_pool2d(gate_16, (feat_4d.shape[2], feat_4d.shape[3]))
+                feat_4d = feat_4d * (1.0 + self.spatial_gate_alpha.to(feat_4d.dtype) * gate_4d.to(feat_4d.dtype))
+        else:
+            self.last_aux_spatial_logits = None
+            feat_4d = self.encoder.forward_features(images)
         if self.height_pool in ('conv2d', 'conv2d_h4'):
             if feat_4d.shape[2] != self.expected_h:
                 raise ValueError(
