@@ -57,3 +57,16 @@ In **`L2` (`h4_k41`)**, this projection was expanded from `H=2` (`Conv2d(2,1)`) 
 3. **4-Gram `CharLM` + Adaptive Beam (`L2_v06`, `L4_v15`):** Consistently cut real menu CER by `-1.8 to -2.1 pp` (`+4.2 pp` exact) while running `3.11×` faster.
 4. **Overlap Masking + Crop-Level `AuxSpatialStrokeHead` + HW2 Gold (`L4_v17 → L5_v08`):** Cut messy handwritten clutter (`Old Golden HW` to `17.08%`, `Held-Out DBNet` to `11.32%`).
 5. **100% DBNet Rebase (`4,421` menus) + 83 New Gold Menus (`L5_v08 → L5_v09`):** Broke sub-10% on Held-Out DBNet (**`9.94%`**, `-1.37 pp` / `+2.98 pp` exact; `>512px` **`8.37%`**) and **`16.52%`** on Old Golden HW.
+
+---
+
+## 5. Lineage-to-Lineage Architecture & Earliest-Version CER Comparison (`L1 → L5`)
+
+| Lineage (Earliest Matched) | Major Architectural Change vs. Previous Lineage | Params / BN | Synthetic / GenAI CER | Real Menu Crop CER | Key Takeaway |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| **`L1` (`V60` / `V68` / `V75`)** | `MobileNetV4-Conv-Small` + **`H=2` `Conv2d(2,1)`** height projection + 2× temporal `Conv1d` + 1-layer BiLSTM | `~3.4M` / `147` | Fixed H/V synth (`V68`): **`6.79%`** | YOLO 101–130 (`V68`): **`28.08%`** · YOLO test (`V75`): **`34.43%`** | Proved height projection (`-5.33 pp` vs mean-pool) & 50/50 native H/V |
+| **`L2` (`L2_v01 → L2_v14`)** | Doubled preserved height **`H=2 → H=4`** (`Conv2d(4,1)`, stride `((2,2),(2,1),(2,1),(2,1),(1,2))`), kept BiLSTM | `3.51M` / `147` | HFR: **`2.677%`** · GenAI: **`0.927%`** (`95.30%` ex) | Combined Real `13,414` (`L2_v14`): **`26.85%`** greedy / **`24.79%`** CharLM (`R5_std`: `16.09%`) | `H=4` preserved vertical kanji strokes; became our first strong real-menu baseline |
+| **`L3` (`L3A` / `L3B`, `20 ep`)** | Kept `H=4` + BiLSTM, **deferred early spatial downsampling** (`(1,1)` in stage 1 or stem) for higher early resolution | `3.51M` / `147` | `L3A`: HFR **`3.109%`** · GenAI **`1.128%`** | Combined Real `13,414`: **`30.62%`** (`L3A`) / **`32.87%`** (`L3B`) (`R5_std`: `18.74%`) | **`+3.77 pp` worse** than `L2_v14` & `+38%` slower (smaller receptive field) → **abandoned** |
+| **`L4` (`L4_v1` `20 ep` → `L4_v19`)** | Kept `L2`'s `H=4` strides; **replaced 2× temporal `Conv1d` + BiLSTM with `2× Compact Conformer` blocks** | `4.63M` / `135` | `L4` 20ep: HFR **`2.833%`** · GenAI **`0.564%`** (`98.02%` ex) | Combined Real `13,414` (`L4` 20ep): **`26.53%`** greedy (`R5_std`: `15.55%`) · `L4_v19` Clean v3 (`6,812`): **`14.62%`** (`R5_hw`: `18.90%`) | **Crushed `L3A` by `-4.09 pp`** on identical 20ep data, beat `L2_v14` at same speed, unlocked pure **FP16 Core ML** |
+| **`L5` (`L5_v01` → `L5_v09`)** | Upgraded backbone **`MNv4-Small → MNv4-Medium`** (+ `AuxSpatialStrokeHead` `16.5K` in `L5_v08`/`v09`) | `10.6M` / `228` | Retained `<2%` HFR / `<0.5%` GenAI | `L5_v01` Clean v3 (`6,812`): **`13.47%`** (`-1.15 pp` vs `L4_v19`; `R5_hw`: **`16.77%`**, `-2.13 pp`) · `L5_v09` Held-Out DBNet: **`9.94%`** | Higher backbone capacity unlocked **`-2.13 pp`** on hard handwritten menus right at `L5_v01`, then **`9.94%`** after DBNet rebase |
+
