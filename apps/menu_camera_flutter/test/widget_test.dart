@@ -311,7 +311,7 @@ void main() {
     testWidgets(
         'Shutter -> results -> tap cached popup -> dismiss -> settings -> reprocess -> retake',
         (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({'stage4_developer_mode': true});
       final backend = _FakeBackend();
       final webcam = _FakeWebcam();
       await tester.pumpWidget(MaterialApp(
@@ -382,7 +382,7 @@ void main() {
     testWidgets(
         'Frontend monotonic Stopwatch accounts for delayed capture + upload separately from server wall',
         (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({'stage4_developer_mode': true});
       final backend =
           _FakeBackend(uploadDelay: const Duration(milliseconds: 60));
       final webcam =

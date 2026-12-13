@@ -10,6 +10,7 @@ class CurrencySpec {
   const CurrencySpec({
     required this.code,
     required this.symbol,
+    required this.compactSymbol,
     required this.defaultRatePerJpy,
     required this.decimals,
     required this.label,
@@ -17,20 +18,21 @@ class CurrencySpec {
 
   final String code;
   final String symbol;
+  final String compactSymbol;
   final double defaultRatePerJpy;
   final int decimals;
   final String label;
 }
 
 const List<CurrencySpec> kSupportedCurrencies = [
-  CurrencySpec(code: 'JPY', symbol: '¥', defaultRatePerJpy: 1.0, decimals: 0, label: '¥ JPY (Original)'),
-  CurrencySpec(code: 'USD', symbol: '\$', defaultRatePerJpy: 0.0066, decimals: 2, label: '\$ USD'),
-  CurrencySpec(code: 'HKD', symbol: 'HK\$', defaultRatePerJpy: 0.0515, decimals: 1, label: 'HK\$ HKD'),
-  CurrencySpec(code: 'TWD', symbol: 'NT\$', defaultRatePerJpy: 0.212, decimals: 0, label: 'NT\$ TWD'),
-  CurrencySpec(code: 'CNY', symbol: 'CN¥', defaultRatePerJpy: 0.048, decimals: 1, label: 'CN¥ CNY'),
-  CurrencySpec(code: 'KRW', symbol: '₩', defaultRatePerJpy: 9.2, decimals: 0, label: '₩ KRW'),
-  CurrencySpec(code: 'EUR', symbol: '€', defaultRatePerJpy: 0.0061, decimals: 2, label: '€ EUR'),
-  CurrencySpec(code: 'GBP', symbol: '£', defaultRatePerJpy: 0.0052, decimals: 2, label: '£ GBP'),
+  CurrencySpec(code: 'JPY', symbol: '¥', compactSymbol: '¥', defaultRatePerJpy: 1.0, decimals: 0, label: '¥ JPY (Original)'),
+  CurrencySpec(code: 'USD', symbol: '\$', compactSymbol: '\$', defaultRatePerJpy: 0.0066, decimals: 2, label: '\$ USD'),
+  CurrencySpec(code: 'HKD', symbol: 'HK\$', compactSymbol: '\$', defaultRatePerJpy: 0.0515, decimals: 1, label: 'HK\$ HKD'),
+  CurrencySpec(code: 'TWD', symbol: 'NT\$', compactSymbol: '\$', defaultRatePerJpy: 0.212, decimals: 0, label: 'NT\$ TWD'),
+  CurrencySpec(code: 'CNY', symbol: 'CN¥', compactSymbol: '¥', defaultRatePerJpy: 0.048, decimals: 1, label: 'CN¥ CNY'),
+  CurrencySpec(code: 'KRW', symbol: '₩', compactSymbol: '₩', defaultRatePerJpy: 9.2, decimals: 0, label: '₩ KRW'),
+  CurrencySpec(code: 'EUR', symbol: '€', compactSymbol: '€', defaultRatePerJpy: 0.0061, decimals: 2, label: '€ EUR'),
+  CurrencySpec(code: 'GBP', symbol: '£', compactSymbol: '£', defaultRatePerJpy: 0.0052, decimals: 2, label: '£ GBP'),
 ];
 
 CurrencySpec currencySpecFor(String code) {
@@ -119,6 +121,20 @@ class CurrencyRateService {
       return '${spec.symbol}${_formatIntWithCommas(val.round())}';
     }
     return '${spec.symbol}${val.toStringAsFixed(spec.decimals)}';
+  }
+
+  /// Compact menu-overlay formatting without country shortcodes (e.g. `¥3.1`, `$6.60`, `₩920`).
+  String formatJpyCompact(int jpy, String currencyCode) {
+    final spec = currencySpecFor(currencyCode);
+    if (spec.code == 'JPY') {
+      return '¥$jpy';
+    }
+    final rate = _rates[spec.code] ?? spec.defaultRatePerJpy;
+    final val = jpy * rate;
+    if (spec.decimals == 0) {
+      return '${spec.compactSymbol}${val.round()}';
+    }
+    return '${spec.compactSymbol}${val.toStringAsFixed(spec.decimals)}';
   }
 
   static String _formatIntWithCommas(int n) {

@@ -22,6 +22,7 @@ class SettingsStore {
   static const _kAlwaysMask = 'stage4_always_show_mask_button';
   static const _kAutoPair = 'stage4_auto_price_dish_pair';
   static const _kCoffeePurchased = 'stage4_coffee_iap_purchased';
+  static const _kDeveloperMode = 'stage4_developer_mode';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -56,6 +57,8 @@ class SettingsStore {
         AppSettings.defaults.autoPriceDishPair;
     final coffeePurchased = prefs.getBool(_kCoffeePurchased) ??
         AppSettings.defaults.coffeePurchased;
+    final developerMode = prefs.getBool(_kDeveloperMode) ??
+        AppSettings.defaults.developerMode;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.95),
       detPixelThresh: pixThresh.clamp(0.10, 0.75),
@@ -82,6 +85,7 @@ class SettingsStore {
       alwaysShowMaskButton: alwaysMask,
       autoPriceDishPair: autoPair,
       coffeePurchased: coffeePurchased,
+      developerMode: developerMode,
     );
   }
 
@@ -105,6 +109,7 @@ class SettingsStore {
     await prefs.setBool(_kAlwaysMask, settings.alwaysShowMaskButton);
     await prefs.setBool(_kAutoPair, settings.autoPriceDishPair);
     await prefs.setBool(_kCoffeePurchased, settings.coffeePurchased);
+    await prefs.setBool(_kDeveloperMode, settings.developerMode);
   }
 
   Future<AppSettings> reset() async {

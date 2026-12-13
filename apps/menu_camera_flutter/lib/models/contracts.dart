@@ -47,6 +47,7 @@ class AppSettings {
     this.alwaysShowMaskButton = false,
     this.autoPriceDishPair = false,
     this.coffeePurchased = false,
+    this.developerMode = false,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -68,6 +69,7 @@ class AppSettings {
   final bool alwaysShowMaskButton; // Show Mask/Fix even on high-conf dict matches
   final bool autoPriceDishPair; // Pre-fill aligned >90% price into +Order sheet
   final bool coffeePurchased; // One-time Buy Me a Coffee IAP entitlement
+  final bool developerMode; // Default OFF: hides timings, diagnostics & advanced OCR thresholds
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -87,6 +89,7 @@ class AppSettings {
     bool? alwaysShowMaskButton,
     bool? autoPriceDishPair,
     bool? coffeePurchased,
+    bool? developerMode,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -110,6 +113,7 @@ class AppSettings {
       alwaysShowMaskButton: alwaysShowMaskButton ?? this.alwaysShowMaskButton,
       autoPriceDishPair: autoPriceDishPair ?? this.autoPriceDishPair,
       coffeePurchased: coffeePurchased ?? this.coffeePurchased,
+      developerMode: developerMode ?? this.developerMode,
     );
   }
 
@@ -132,7 +136,8 @@ class AppSettings {
       other.colorblindMode == colorblindMode &&
       other.alwaysShowMaskButton == alwaysShowMaskButton &&
       other.autoPriceDishPair == autoPriceDishPair &&
-      other.coffeePurchased == coffeePurchased;
+      other.coffeePurchased == coffeePurchased &&
+      other.developerMode == developerMode;
 
   @override
   int get hashCode => Object.hash(
@@ -153,6 +158,7 @@ class AppSettings {
         alwaysShowMaskButton,
         autoPriceDishPair,
         coffeePurchased,
+        developerMode,
       );
 }
 

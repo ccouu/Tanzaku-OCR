@@ -46,6 +46,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   late bool _alwaysShowMaskButton;
   late bool _autoPriceDishPair;
   late bool _coffeePurchased;
+  late bool _developerMode;
 
   bool _downloadingPack = false;
   String? _packStatusMsg;
@@ -73,6 +74,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
     _alwaysShowMaskButton = s.alwaysShowMaskButton;
     _autoPriceDishPair = s.autoPriceDishPair;
     _coffeePurchased = s.coffeePurchased;
+    _developerMode = s.developerMode;
   }
 
   Future<void> _handleDownloadPack() async {
@@ -374,29 +376,31 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
                     const SizedBox(height: 10),
 
-                    // Keep Decoder Mode near top so widget_test finds 'Canonical Greedy' immediately
-                    const Text(
-                      'Decoder Mode',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 6),
-                    SegmentedButton<String>(
-                      key: const Key('settings_decoder_mode'),
-                      segments: const [
-                        ButtonSegment(
-                          value: 'charlm_r1',
-                          label: Text('CharLM R1'),
-                        ),
-                        ButtonSegment(
-                          value: 'greedy',
-                          label: Text('Canonical Greedy'),
-                        ),
-                      ],
-                      selected: {_mode},
-                      onSelectionChanged: (s) =>
-                          setState(() => _mode = s.first),
-                    ),
-                    const SizedBox(height: 10),
+                    // Decoder Mode shown only when Developer Mode is ON (near top so widget_test finds 'Canonical Greedy')
+                    if (_developerMode) ...[
+                      const Text(
+                        'Decoder Mode',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 6),
+                      SegmentedButton<String>(
+                        key: const Key('settings_decoder_mode'),
+                        segments: const [
+                          ButtonSegment(
+                            value: 'charlm_r1',
+                            label: Text('CharLM R1'),
+                          ),
+                          ButtonSegment(
+                            value: 'greedy',
+                            label: Text('Canonical Greedy'),
+                          ),
+                        ],
+                        selected: {_mode},
+                        onSelectionChanged: (s) =>
+                            setState(() => _mode = s.first),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     const Divider(),
 
                     // Production UX Toggles
@@ -483,11 +487,23 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     ),
 
                     const Divider(),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Advanced OCR & Detection Thresholds',
-                      style: TextStyle(fontWeight: FontWeight.w600),
+                    SwitchListTile(
+                      key: const Key('settings_developer_mode_switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Developer Mode'),
+                      subtitle: const Text(
+                        'Show running timings, detector diagnostics, decoder & OCR thresholds.',
+                        style: TextStyle(fontSize: 12),
+                      ),
+                      value: _developerMode,
+                      onChanged: (v) => setState(() => _developerMode = v),
                     ),
+                    if (_developerMode) ...[
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Advanced OCR & Detection Thresholds',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
                     const SizedBox(height: 6),
                     Text(
                       'Box Confidence (box_thresh): ${_conf.toStringAsFixed(2)}',
@@ -593,6 +609,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                             (v * 100).round() / 100.0,
                       ),
                     ),
+                    ],
                     const SizedBox(height: 4),
                     const Text(
                       'Sake tasting data: さけのわデータ (https://sakenowa.com) のデータを加工して利用しています',
@@ -626,6 +643,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     alwaysShowMaskButton: _alwaysShowMaskButton,
                     autoPriceDishPair: _autoPriceDishPair,
                     coffeePurchased: _coffeePurchased,
+                    developerMode: _developerMode,
                   ));
                   Navigator.of(context).pop();
                 },

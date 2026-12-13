@@ -304,7 +304,7 @@ void main() {
     testWidgets(
         'iOS backend shows diagnostics button & non-Desktop banner; opens diagnostic screen',
         (tester) async {
-      SharedPreferences.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({'stage4_developer_mode': true});
       final iosBackend = IosCoreMLBackend(bridge: _StubIosBridge());
       await tester.pumpWidget(MaterialApp(
         home: CaptureHomeScreen(

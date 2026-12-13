@@ -148,6 +148,11 @@ void main() {
     expect(svc.formatJpy(1800, 'JPY'), '¥1,800');
     expect(svc.formatJpy(1000, 'USD'), '\$6.60');
     expect(svc.formatJpy(1000, 'HKD'), 'HK\$51.5');
+    // Compact overlay format omits CN/HK/NT country shortcodes
+    expect(svc.formatJpyCompact(1000, 'CNY'), '¥48.0');
+    expect(svc.formatJpyCompact(1000, 'HKD'), '\$51.5');
+    expect(svc.formatJpyCompact(1000, 'TWD'), '\$212');
+    expect(AppSettings.defaults.developerMode, isFalse);
   });
 
   test('SplitPriceBox prefers ocrConfidence over detector box score & formatRelativeTime', () {
