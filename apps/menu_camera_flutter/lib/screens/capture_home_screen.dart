@@ -1729,7 +1729,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                 sourceSize: srcSize,
                 viewportSize: vp,
               );
-              final panelH = (vp.height * 0.44).clamp(180.0, vp.height * 0.65);
+              final panelH = math.min(
+                vp.height * 0.65,
+                math.max(180.0, vp.height * 0.44),
+              );
               return Stack(
                 children: [
                   // Fixed full-height InteractiveViewer -> ZERO box drift when 40% panel opens,
