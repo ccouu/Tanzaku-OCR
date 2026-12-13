@@ -402,23 +402,34 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     }
   }
 
-  Future<(Size, ui.Image?)> _decodeImageAndSize(
-    Uint8List bytes,
-    int hintW,
-    int hintH,
-  ) async {
+  Future<Size> _decodeImageSize(Uint8List bytes, int hintW, int hintH) async {
+    if (hintW > 0 && hintH > 0) {
+      return Size(hintW.toDouble(), hintH.toDouble());
+    }
+    final codec = await ui.instantiateImageCodec(bytes);
+    final frame = await codec.getNextFrame();
+    final sz = Size(frame.image.width.toDouble(), frame.image.height.toDouble());
+    frame.image.dispose();
+    codec.dispose();
+    return sz;
+  }
+
+  Future<ui.Image?> _ensureDecodedUiImage() async {
+    if (_decodedUiImage != null) return _decodedUiImage;
+    final bytes = _stillImageBytes;
+    if (bytes == null) return null;
     try {
       final codec = await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
-      final img = frame.image;
       codec.dispose();
-      final w = hintW > 0 ? hintW.toDouble() : img.width.toDouble();
-      final h = hintH > 0 ? hintH.toDouble() : img.height.toDouble();
-      return (Size(w, h), img);
+      if (!mounted || _stillImageBytes != bytes) {
+        frame.image.dispose();
+        return null;
+      }
+      _decodedUiImage = frame.image;
+      return _decodedUiImage;
     } catch (_) {
-      final w = hintW > 0 ? hintW.toDouble() : 1.0;
-      final h = hintH > 0 ? hintH.toDouble() : 1.0;
-      return (Size(w, h), null);
+      return null;
     }
   }
 
@@ -447,15 +458,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     if (_activeRun != null && !_activeRun!.isTerminal) {
       unawaited(widget.backend.cancelRun(_activeRun!.runId));
     }
-    final (sz, decodedImg) =
-        await _decodeImageAndSize(bytes, streamWidth, streamHeight);
+    final sz = await _decodeImageSize(bytes, streamWidth, streamHeight);
     _decodedUiImage?.dispose();
     final snapSettings = _settings;
     setState(() {
       _errorBanner = null;
       _stillImageBytes = bytes;
       _stillImageSize = sz;
-      _decodedUiImage = decodedImg;
+      _decodedUiImage = null;
       _selectedDishId = null;
       _panelOpen = false;
       _visibleSlots = const {};
@@ -920,12 +930,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         onChanged: () {
           if (mounted) setState(() {});
         },
-        onOpenShowWaiter: () {
+        onOpenShowWaiter: () async {
+          final img = await _ensureDecodedUiImage();
+          if (!mounted) return;
           Navigator.of(context).push(
             MaterialPageRoute<void>(
               builder: (_) => ShowWaiterScreen(
                 entries: List<OrderEntry>.from(_orderEntries),
-                sourceImage: _decodedUiImage,
+                sourceImage: img,
               ),
             ),
           );

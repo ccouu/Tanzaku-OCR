@@ -402,6 +402,28 @@ bool _isMainDish(SplitDishBox box) {
   return comps.any((c) => _kDishRoles.contains(c.semanticRole));
 }
 
+bool _hasOwnAlignedPrice(SplitDishBox box, List<SplitPriceBox> prices) {
+  final ba = _aabb(box.polygon);
+  for (final pr in prices) {
+    if (pr.confidence <= 0.50) continue;
+    final bp = _aabb(pr.polygon);
+    if (box.isVertical) {
+      final dy = pr.cy - box.cy;
+      if (dy < -0.06 || dy > 0.48) continue;
+      final ov = math.min(ba.x1, bp.x1) - math.max(ba.x0, bp.x0);
+      final minW = math.max(1.0, math.min(ba.x1 - ba.x0, bp.x1 - bp.x0));
+      if (ov / minW >= 0.40) return true;
+    } else {
+      final dx = pr.cx - box.cx;
+      if (dx < -0.05 || dx > 0.58) continue;
+      final ov = math.min(ba.y1, bp.y1) - math.max(ba.y0, bp.y0);
+      final minH = math.max(1.0, math.min(ba.y1 - ba.y0, bp.y1 - bp.y0));
+      if (ov / minH >= 0.40) return true;
+    }
+  }
+  return false;
+}
+
 /// Conservative Role + Price-Anchor Auto-Merge:
 /// Merges a pure non-dish modifier (with NO aligned price) into its immediately adjacent
 /// dish/ingredient neighbor (WITH an aligned price), skipping section headers and large-font titles.
@@ -419,7 +441,7 @@ List<SplitDishBox> autoMergeModifierDishes(
     final mod = dishes[i];
     if (!_isPureModifier(mod)) continue;
     // Price-Anchor Guard: if modifier has its OWN aligned price (e.g. 特選 3,500円), never merge!
-    if (findAutoPairedPrice(mod, prices, minConfidence: 0.50) != null) continue;
+    if (_hasOwnAlignedPrice(mod, prices)) continue;
 
     final ba = _aabb(mod.polygon);
     final modThick = mod.isVertical ? (ba.x1 - ba.x0) : (ba.y1 - ba.y0);
@@ -433,7 +455,7 @@ List<SplitDishBox> autoMergeModifierDishes(
       if (target.isVertical != mod.isVertical) continue;
       if (!_isMainDish(target)) continue;
       // Require target to have an aligned price (Price-Anchor Guard)
-      if (findAutoPairedPrice(target, prices, minConfidence: 0.50) == null) continue;
+      if (!_hasOwnAlignedPrice(target, prices)) continue;
 
       final bb = _aabb(target.polygon);
       final tgtThick = target.isVertical ? (bb.x1 - bb.x0) : (bb.y1 - bb.y0);
