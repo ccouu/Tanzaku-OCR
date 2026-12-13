@@ -285,13 +285,14 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xF50F172A),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
-        border: Border(top: BorderSide(color: Colors.white24, width: 1)),
-      ),
-      child: Column(
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+      child: Container(
+        decoration: const BoxDecoration(
+          color: Color(0xF50F172A),
+          border: Border(top: BorderSide(color: Colors.white24, width: 1)),
+        ),
+        child: Column(
         children: [
           // Panel Header
           Padding(
@@ -390,6 +391,7 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
           ),
         ],
       ),
+      ),
     );
   }
 
@@ -424,26 +426,23 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
       onTap: () => widget.onSelectDish(dish.id),
       child: Container(
         margin: const EdgeInsets.only(bottom: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
           color: isSelected
               ? const Color(0xFF1E293B)
               : const Color(0xFF162033),
           borderRadius: BorderRadius.circular(10),
-          border: Border(
-            left: BorderSide(color: accent, width: 4),
-            top: BorderSide(
-              color: isSelected ? accent.withValues(alpha: 0.7) : Colors.white12,
-            ),
-            right: BorderSide(
-              color: isSelected ? accent.withValues(alpha: 0.7) : Colors.white12,
-            ),
-            bottom: BorderSide(
-              color: isSelected ? accent.withValues(alpha: 0.7) : Colors.white12,
-            ),
+          border: Border.all(
+            color: isSelected ? accent.withValues(alpha: 0.85) : Colors.white12,
           ),
         ),
-        child: Column(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              border: Border(left: BorderSide(color: accent, width: 4)),
+            ),
+            child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -653,6 +652,8 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
               ),
             if (isMasking) _buildMaskTray(dish),
           ],
+        ),
+          ),
         ),
       ),
     );
