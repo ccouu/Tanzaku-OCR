@@ -530,6 +530,7 @@ class CropResult {
     this.linkedPrices = const [],
     this.linkedDish,
     this.sectionCategory,
+    this.ocrConfidence,
   });
 
   final String cropId;
@@ -551,6 +552,7 @@ class CropResult {
   final List<String> linkedPrices;
   final String? linkedDish;
   final String? sectionCategory;
+  final double? ocrConfidence;
 
   factory CropResult.fromJson(Map<String, dynamic> j) => CropResult(
         cropId: j['crop_id'] as String? ?? '',

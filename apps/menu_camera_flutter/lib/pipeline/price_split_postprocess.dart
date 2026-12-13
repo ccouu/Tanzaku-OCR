@@ -102,6 +102,7 @@ class SplitPriceBox {
     required this.polygon,
     required this.cx,
     required this.cy,
+    this.numericDisagreement = false,
   });
 
   final String id;
@@ -113,6 +114,7 @@ class SplitPriceBox {
   final List<List<double>> polygon;
   final double cx;
   final double cy;
+  final bool numericDisagreement;
 }
 
 class SplitDishBox {
@@ -302,11 +304,12 @@ SplitMenuResult splitDishesAndPrices(
           sourceCropId: crop.cropId,
           rawText: rawTok,
           priceJpy: val,
-          confidence: crop.confidence,
+          confidence: crop.ocrConfidence ?? crop.confidence,
           isVertical: isVert,
           polygon: poly,
           cx: ctr.cx / w,
           cy: ctr.cy / h,
+          numericDisagreement: crop.numericDisagreement,
         ));
       }
       cur = m.end;

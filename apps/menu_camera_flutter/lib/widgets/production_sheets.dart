@@ -8,10 +8,12 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../models/contracts.dart';
 import '../pipeline/currency_service.dart';
 import '../pipeline/price_split_postprocess.dart';
 
@@ -45,6 +47,158 @@ Rect computePaddedCropRect(
   return Rect.fromLTRB(left, top, right, bottom);
 }
 
+class SavedMenuRecord {
+  SavedMenuRecord({
+    required this.id,
+    required this.capturedAt,
+    required this.imageBytes,
+    required this.imageSize,
+    required this.run,
+    required this.dishes,
+    required this.prices,
+  });
+
+  final String id;
+  final DateTime capturedAt;
+  final Uint8List imageBytes;
+  final Size imageSize;
+  final PageRun run;
+  List<SplitDishBox> dishes;
+  List<SplitPriceBox> prices;
+}
+
+String formatRelativeTime(DateTime capturedAt, {DateTime? now}) {
+  final diff = (now ?? DateTime.now()).difference(capturedAt);
+  if (diff.inSeconds < 60) {
+    final s = math.max(1, diff.inSeconds);
+    return 'taken ${s}s ago';
+  }
+  if (diff.inMinutes < 60) {
+    return 'taken ${diff.inMinutes}m ago';
+  }
+  if (diff.inHours < 24) {
+    return 'taken ${diff.inHours}h ago';
+  }
+  return 'taken ${diff.inDays}d ago';
+}
+
+class SavedMenusSheet extends StatefulWidget {
+  const SavedMenusSheet({
+    super.key,
+    required this.menus,
+    required this.activeMenuId,
+    required this.onSelectMenu,
+    required this.onDeleteMenu,
+  });
+
+  final List<SavedMenuRecord> menus;
+  final String? activeMenuId;
+  final ValueChanged<SavedMenuRecord> onSelectMenu;
+  final ValueChanged<String> onDeleteMenu;
+
+  @override
+  State<SavedMenusSheet> createState() => _SavedMenusSheetState();
+}
+
+class _SavedMenusSheetState extends State<SavedMenusSheet> {
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '🗂 Saved Menus (${widget.menus.length})',
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, size: 20),
+                ),
+              ],
+            ),
+            if (widget.menus.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 28),
+                child: Center(
+                  child: Text(
+                    'No saved menus yet. Capture or import a menu to cache it here.',
+                    style: TextStyle(color: Colors.black54, fontSize: 13),
+                  ),
+                ),
+              )
+            else
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 340),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: widget.menus.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, idx) {
+                    final m = widget.menus[idx];
+                    final isCurrent = m.id == widget.activeMenuId;
+                    return ListTile(
+                      key: Key('saved_menu_tile_${m.id}'),
+                      contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                      leading: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: Image.memory(
+                          m.imageBytes,
+                          width: 48,
+                          height: 48,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      title: Text(
+                        '${m.dishes.length} dishes • ${m.prices.length} prices${isCurrent ? ' (Active)' : ''}',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      subtitle: Text(
+                        formatRelativeTime(m.capturedAt),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.black54,
+                        ),
+                      ),
+                      trailing: IconButton(
+                        key: Key('delete_saved_menu_${m.id}'),
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.redAccent,
+                        ),
+                        tooltip: 'Delete saved menu',
+                        onPressed: () {
+                          widget.onDeleteMenu(m.id);
+                          setState(() {});
+                        },
+                      ),
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        widget.onSelectMenu(m);
+                      },
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class OrderEntry {
   OrderEntry({
     required this.id,
@@ -53,6 +207,8 @@ class OrderEntry {
     required this.unitPriceJpy,
     this.quantity = 1,
     this.paddedCropRect,
+    this.menuImageBytes,
+    this.isVertical = false,
   });
 
   final String id;
@@ -61,6 +217,8 @@ class OrderEntry {
   int unitPriceJpy;
   int quantity;
   Rect? paddedCropRect;
+  Uint8List? menuImageBytes;
+  bool isVertical;
 }
 
 class CurrencySelectorSheet extends StatefulWidget {
@@ -628,15 +786,57 @@ class _OrderTrackerSheetState extends State<OrderTrackerSheet> {
   }
 }
 
-class ShowWaiterScreen extends StatelessWidget {
+class ShowWaiterScreen extends StatefulWidget {
   const ShowWaiterScreen({
     super.key,
     required this.entries,
-    required this.sourceImage,
+    this.fallbackSourceImage,
   });
 
   final List<OrderEntry> entries;
-  final ui.Image? sourceImage;
+  final ui.Image? fallbackSourceImage;
+
+  @override
+  State<ShowWaiterScreen> createState() => _ShowWaiterScreenState();
+}
+
+class _ShowWaiterScreenState extends State<ShowWaiterScreen> {
+  final Map<Uint8List, ui.Image> _decodedByBytes = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _decodeAllUniqueMenuImages();
+  }
+
+  Future<void> _decodeAllUniqueMenuImages() async {
+    final seen = <Uint8List>{};
+    for (final e in widget.entries) {
+      final bytes = e.menuImageBytes;
+      if (bytes == null || !seen.add(bytes)) continue;
+      try {
+        final codec = await ui.instantiateImageCodec(bytes);
+        final frame = await codec.getNextFrame();
+        codec.dispose();
+        if (!mounted) {
+          frame.image.dispose();
+          return;
+        }
+        setState(() {
+          _decodedByBytes[bytes] = frame.image;
+        });
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final img in _decodedByBytes.values) {
+      img.dispose();
+    }
+    _decodedByBytes.clear();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -681,86 +881,97 @@ class ShowWaiterScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
-          for (final e in entries)
-            Container(
-              margin: const EdgeInsets.only(bottom: 14),
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8FAFC),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: const Color(0xFFE2E8F0)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
+          for (final e in widget.entries) ...[
+            Builder(
+              builder: (_) {
+                final srcImg = (e.menuImageBytes != null
+                        ? _decodedByBytes[e.menuImageBytes!]
+                        : null) ??
+                    widget.fallbackSourceImage;
+                final rect = e.paddedCropRect;
+                final rotateVertical = e.isVertical ||
+                    (rect != null && rect.height > rect.width * 1.15);
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 14),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          e.japanese,
-                          style: const TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.black,
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.baseline,
+                        textBaseline: TextBaseline.alphabetic,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              e.japanese,
+                              style: const TextStyle(
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.black,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '× ${e.quantity}',
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (e.translation.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            e.translation,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.black54,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF0F172A),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Text(
-                          '× ${e.quantity}',
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
+                      if (srcImg != null && rect != null && !rect.isEmpty) ...[
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            color: Colors.black12,
+                            height: 104,
+                            width: double.infinity,
+                            child: CustomPaint(
+                              painter: _CroppedMenuImagePainter(
+                                image: srcImg,
+                                srcRect: rect,
+                                rotateVertical90: rotateVertical,
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
-                  if (e.translation.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2),
-                      child: Text(
-                        e.translation,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.black54,
-                        ),
-                      ),
-                    ),
-                  if (sourceImage != null &&
-                      e.paddedCropRect != null &&
-                      !e.paddedCropRect!.isEmpty) ...[
-                    const SizedBox(height: 10),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(8),
-                      child: Container(
-                        color: Colors.black12,
-                        height: 92,
-                        width: double.infinity,
-                        child: CustomPaint(
-                          painter: _CroppedMenuImagePainter(
-                            image: sourceImage!,
-                            srcRect: e.paddedCropRect!,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+                );
+              },
             ),
+          ],
         ],
       ),
     );
@@ -771,13 +982,41 @@ class _CroppedMenuImagePainter extends CustomPainter {
   const _CroppedMenuImagePainter({
     required this.image,
     required this.srcRect,
+    this.rotateVertical90 = false,
   });
 
   final ui.Image image;
   final Rect srcRect;
+  final bool rotateVertical90;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (rotateVertical90) {
+      // Rotate vertical menu strip -90 deg so top-to-bottom reads left-to-right
+      // and fills the full horizontal card width.
+      final rotatedSrcSize = Size(srcRect.height, srcRect.width);
+      final fitted = applyBoxFit(BoxFit.contain, rotatedSrcSize, size);
+      final drawW = fitted.destination.width;
+      final drawH = fitted.destination.height;
+      canvas.save();
+      canvas.translate(size.width / 2, size.height / 2);
+      canvas.rotate(-math.pi / 2);
+      // In rotated local space, width is drawH and height is drawW
+      final dst = Rect.fromCenter(
+        center: Offset.zero,
+        width: drawH,
+        height: drawW,
+      );
+      canvas.drawImageRect(
+        image,
+        srcRect,
+        dst,
+        Paint()..filterQuality = FilterQuality.medium,
+      );
+      canvas.restore();
+      return;
+    }
+
     final fitted = applyBoxFit(BoxFit.contain, srcRect.size, size);
     final dst = Alignment.center.inscribe(
       fitted.destination,
@@ -793,7 +1032,9 @@ class _CroppedMenuImagePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _CroppedMenuImagePainter old) =>
-      old.image != image || old.srcRect != srcRect;
+      old.image != image ||
+      old.srcRect != srcRect ||
+      old.rotateVertical90 != rotateVertical90;
 }
 
 class ReportIssueSheet extends StatefulWidget {

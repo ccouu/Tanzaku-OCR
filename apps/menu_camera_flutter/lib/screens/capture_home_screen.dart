@@ -74,8 +74,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   List<SplitPriceBox> _prices = const [];
   String? _processedRunSignature;
 
-  // Ordering & interactive pairing/merge state
+  // Ordering & interactive pairing/merge state (persists across Retake & Saved Menus!)
   final List<OrderEntry> _orderEntries = [];
+  final List<SavedMenuRecord> _savedMenus = [];
+  String? _activeSavedMenuId;
+  final TransformationController _viewerCtrl = TransformationController();
   SplitDishBox? _pendingPriceTapDish;
   SplitDishBox? _pendingMergeTargetDish;
 
@@ -94,7 +97,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   bool _spotlightPaused = false;
   bool _spotlightLoopRunning = false;
   int _spotlightUiSession = 0;
-  DateTime? _spotlightLastNonEmptyAt;
   DateTime? _spotlightLastCardTimingAt;
   final ValueNotifier<_SpotlightOverlayState> _spotlightOverlayNotifier =
       ValueNotifier<_SpotlightOverlayState>(const _SpotlightOverlayState.empty());
@@ -170,6 +172,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     unawaited(_runSubscription?.cancel());
     _scanAnimCtrl.dispose();
     _shineAnimCtrl.dispose();
+    _viewerCtrl.dispose();
     _decodedUiImage?.dispose();
     _spotlightOverlayNotifier.dispose();
     _spotlightCardNotifier.dispose();
@@ -219,9 +222,102 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         _hasPlayedFirstShine = true;
         _shineAnimCtrl.forward(from: 0.0);
       }
+      if (run.status == 'completed' &&
+          _stillImageBytes != null &&
+          _stillImageSize != null) {
+        _cacheCompletedMenu(
+          run: run,
+          imageBytes: _stillImageBytes!,
+          imageSize: _stillImageSize!,
+          dishes: _dishes,
+          prices: _prices,
+        );
+      }
     } else if (!_scanAnimCtrl.isAnimating) {
       _scanAnimCtrl.repeat();
     }
+  }
+
+  void _cacheCompletedMenu({
+    required PageRun run,
+    required Uint8List imageBytes,
+    required Size imageSize,
+    required List<SplitDishBox> dishes,
+    required List<SplitPriceBox> prices,
+  }) {
+    final id = run.captureId.isNotEmpty ? run.captureId : run.runId;
+    final idx = _savedMenus.indexWhere((m) => m.id == id);
+    if (idx >= 0) {
+      _savedMenus[idx]
+        ..dishes = dishes
+        ..prices = prices;
+      _activeSavedMenuId = id;
+      return;
+    }
+    _savedMenus.insert(
+      0,
+      SavedMenuRecord(
+        id: id,
+        capturedAt: DateTime.now(),
+        imageBytes: imageBytes,
+        imageSize: imageSize,
+        run: run,
+        dishes: dishes,
+        prices: prices,
+      ),
+    );
+    if (_savedMenus.length > 12) {
+      _savedMenus.removeLast();
+    }
+    _activeSavedMenuId = id;
+  }
+
+  void _openSavedMenusSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => SavedMenusSheet(
+        menus: _savedMenus,
+        activeMenuId: _activeSavedMenuId,
+        onSelectMenu: _restoreSavedMenu,
+        onDeleteMenu: (id) {
+          setState(() {
+            _savedMenus.removeWhere((m) => m.id == id);
+            if (_activeSavedMenuId == id) {
+              _activeSavedMenuId = null;
+            }
+          });
+        },
+      ),
+    );
+  }
+
+  void _restoreSavedMenu(SavedMenuRecord m) {
+    _stopSpotlight(updateUi: false);
+    _pollTimer?.cancel();
+    unawaited(_runSubscription?.cancel());
+    _runSubscription = null;
+    _scanAnimCtrl.stop();
+    _viewerCtrl.value = Matrix4.identity();
+    _decodedUiImage?.dispose();
+    setState(() {
+      _errorBanner = null;
+      _stillImageBytes = m.imageBytes;
+      _stillImageSize = m.imageSize;
+      _decodedUiImage = null;
+      _activeRun = m.run;
+      _expectedRunId = m.run.runId;
+      _activeSavedMenuId = m.id;
+      _dishes = m.dishes;
+      _prices = m.prices;
+      _processedRunSignature = '${m.run.runId}:${m.run.status}:${m.run.crops.length}';
+      _selectedDishId = null;
+      _panelOpen = false;
+      _visibleSlots = const {};
+      _pendingPriceTapDish = null;
+      _pendingMergeTargetDish = null;
+      _runSettings = _settings;
+    });
   }
 
   void _stopSpotlight({bool updateUi = true}) {
@@ -245,7 +341,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
       return;
     }
     _spotlightUiSession++;
-    _spotlightLastNonEmptyAt = null;
     _spotlightLastCardTimingAt = null;
     _spotlightOverlayNotifier.value = const _SpotlightOverlayState.empty();
     _spotlightCardNotifier.value = const _SpotlightCardState.scanning();
@@ -303,7 +398,23 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   }
 
   void _publishSpotlightResult(LiveSpotlightResult res, DateTime now) {
-    if (!res.unchangedFrame) {
+    // Immediately clear overlay boxes whenever camera pans out, moves, or loses target
+    // so ghost bounding boxes never linger on screen.
+    final clearBoxes = res.invalidated ||
+        res.items.isEmpty ||
+        res.phase == 'suspended_motion' ||
+        res.phase == 'invalidated_reacquiring' ||
+        res.phase == 'dwelling' ||
+        res.phase == 'blurry_wait' ||
+        res.phase == 'empty_locked';
+    if (clearBoxes) {
+      if (_spotlightOverlayNotifier.value.items.isNotEmpty) {
+        _spotlightOverlayNotifier.value = _SpotlightOverlayState(
+          items: const [],
+          isPaused: _spotlightPaused,
+        );
+      }
+    } else if (!res.unchangedFrame) {
       final nextOverlay = _SpotlightOverlayState(
         items: res.items,
         isPaused: _spotlightPaused,
@@ -312,16 +423,17 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         _spotlightOverlayNotifier.value = nextOverlay;
       }
     }
+    final cardItems = clearBoxes ? const <LiveSpotlightItem>[] : res.items;
     final curCard = _spotlightCardNotifier.value;
     final itemsChanged =
-        !_SpotlightCardState.sameItemsText(curCard.items, res.items);
+        !_SpotlightCardState.sameItemsText(curCard.items, cardItems);
     final timingDue = _spotlightLastCardTimingAt == null ||
         now.difference(_spotlightLastCardTimingAt!).inMilliseconds >= 300;
     final nextTiming = (itemsChanged || !res.trackedFullSkip || timingDue)
         ? _formatSpotlightTiming(res)
         : curCard.timingText;
     final nextCard = _SpotlightCardState(
-      items: itemsChanged ? res.items : curCard.items,
+      items: itemsChanged ? cardItems : curCard.items,
       timingText: nextTiming,
       isPaused: _spotlightPaused,
       error: null,
@@ -364,20 +476,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
             continue;
           }
           final now = DateTime.now();
-          if (res.invalidated) {
-            _spotlightLastNonEmptyAt = null;
-            _publishSpotlightResult(res, now);
-          } else if (res.items.isNotEmpty) {
-            _spotlightLastNonEmptyAt = now;
-            _publishSpotlightResult(res, now);
-          } else {
-            final holdElapsed = _spotlightLastNonEmptyAt == null
-                ? 9999
-                : now.difference(_spotlightLastNonEmptyAt!).inMilliseconds;
-            if (holdElapsed > 650) {
-              _publishSpotlightResult(res, now);
-            }
-          }
+          _publishSpotlightResult(res, now);
         } catch (e) {
           if (!mounted || !_spotlightActive) break;
           if (mySession == _spotlightUiSession && !_spotlightPaused) {
@@ -748,12 +847,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
       unawaited(widget.backend.cancelRun(cur.runId));
     }
     _decodedUiImage?.dispose();
+    _viewerCtrl.value = Matrix4.identity();
     setState(() {
       _stillImageBytes = null;
       _stillImageSize = null;
       _decodedUiImage = null;
       _activeRun = null;
       _expectedRunId = null;
+      _activeSavedMenuId = null;
       _selectedDishId = null;
       _panelOpen = false;
       _visibleSlots = const {};
@@ -912,6 +1013,8 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
               unitPriceJpy: priceJpy,
               quantity: qty,
               paddedCropRect: cropRect,
+              menuImageBytes: _stillImageBytes,
+              isVertical: dish.isVertical,
             ));
           });
         },
@@ -937,7 +1040,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
             MaterialPageRoute<void>(
               builder: (_) => ShowWaiterScreen(
                 entries: List<OrderEntry>.from(_orderEntries),
-                sourceImage: img,
+                fallbackSourceImage: img,
               ),
             ),
           );
@@ -1273,6 +1376,9 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                             ),
                             items: ov.items,
                             isPaused: ov.isPaused,
+                            overlayEnabled: _overlayEnabled,
+                            colorblindMode: _settings.colorblindMode,
+                            targetLanguage: _settings.targetLanguage,
                           ),
                         ),
                       ),
@@ -1385,6 +1491,34 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
+                if (_savedMenus.isNotEmpty)
+                  OutlinedButton.icon(
+                    key: const Key('preview_saved_menus_btn'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white38),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: _openSavedMenusSheet,
+                    icon: const Icon(Icons.history, size: 18),
+                    label: Text('Saved (${_savedMenus.length})'),
+                  ),
+                if (_orderEntries.isNotEmpty)
+                  FilledButton(
+                    key: const Key('preview_order_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF065F46),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 12,
+                      ),
+                    ),
+                    onPressed: _openOrderTracker,
+                    child: Text('🧾 ¥$_orderTotalJpy'),
+                  ),
               ],
             ),
           ),
@@ -1474,27 +1608,75 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                   children: [
                     for (var i = 0; i < items.length; i++) ...[
                       if (i > 0)
-                        const Divider(height: 10, color: Colors.white12),
-                      Text(
-                        items[i].japanese,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (items[i].english.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            items[i].english,
-                            style: const TextStyle(
-                              color: Color(0xFF34D399),
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
+                        const SizedBox(height: 6),
+                      Builder(
+                        builder: (_) {
+                          final slotCol = highlightColorForSlot(
+                            i,
+                            colorblindMode: _settings.colorblindMode,
+                          );
+                          return Container(
+                            padding: const EdgeInsets.only(left: 8),
+                            decoration: BoxDecoration(
+                              border: Border(
+                                left: BorderSide(color: slotCol, width: 4),
+                              ),
                             ),
-                          ),
-                        ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (_settings.colorblindMode)
+                                      Container(
+                                        margin: const EdgeInsets.only(right: 6),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 5,
+                                          vertical: 1,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: slotCol,
+                                          borderRadius:
+                                              BorderRadius.circular(5),
+                                        ),
+                                        child: Text(
+                                          '${(i % 5) + 1}',
+                                          style: const TextStyle(
+                                            color: Colors.black,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w900,
+                                          ),
+                                        ),
+                                      ),
+                                    Expanded(
+                                      child: Text(
+                                        items[i].japanese,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (items[i].english.isNotEmpty)
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 2),
+                                    child: Text(
+                                      items[i].english,
+                                      style: const TextStyle(
+                                        color: Color(0xFF34D399),
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ],
                   ],
                 ),
@@ -1547,15 +1729,22 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                 sourceSize: srcSize,
                 viewportSize: vp,
               );
+              final panelH = (vp.height * 0.44).clamp(180.0, vp.height * 0.65);
               return Stack(
                 children: [
-                  // Fixed full-height InteractiveViewer -> ZERO box drift when 40% panel opens!
+                  // Fixed full-height InteractiveViewer -> ZERO box drift when 40% panel opens,
+                  // with bottom boundaryMargin equal to panel height so users can pan the bottom
+                  // part of the menu up into view above the 40% panel!
                   Positioned.fill(
                     child: Container(
                       color: Colors.black,
                       child: InteractiveViewer(
+                        transformationController: _viewerCtrl,
                         minScale: 1.0,
                         maxScale: 5.0,
+                        boundaryMargin: EdgeInsets.only(
+                          bottom: _panelOpen ? panelH : 0.0,
+                        ),
                         child: GestureDetector(
                           key: const Key('still_image_canvas'),
                           onTapUp: (details) {
@@ -1579,11 +1768,15 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                                     prices: _prices,
                                     transform: xform,
                                     selectedDishId: _selectedDishId,
+                                    activeTargetDishId:
+                                        _pendingPriceTapDish?.id ??
+                                            _pendingMergeTargetDish?.id,
                                     visibleSlots: _panelOpen
                                         ? _visibleSlots
                                         : const {},
                                     colorblindMode: _settings.colorblindMode,
                                     overlayEnabled: _overlayEnabled,
+                                    targetLanguage: _settings.targetLanguage,
                                     currency: _settings.preferredCurrency,
                                     currencyService: _currencyService,
                                     priceTapMode: _pendingPriceTapDish != null,
@@ -1607,7 +1800,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      height: (vp.height * 0.44).clamp(180.0, vp.height * 0.65),
+                      height: panelH,
                       child: TranslationBottomPanel(
                         dishes: _dishes,
                         selectedDishId: _selectedDishId,
@@ -1652,6 +1845,15 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                 icon: const Icon(Icons.camera_alt_outlined, size: 18),
                 label: const Text('Retake'),
               ),
+              if (_savedMenus.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                IconButton(
+                  key: const Key('result_saved_menus_btn'),
+                  tooltip: 'Saved Menus (${_savedMenus.length})',
+                  onPressed: _openSavedMenusSheet,
+                  icon: const Icon(Icons.history, color: Colors.white70),
+                ),
+              ],
               const SizedBox(width: 8),
               if (run != null && !run.isTerminal)
                 FilledButton.tonalIcon(
@@ -1863,15 +2065,166 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   }
 }
 
+/// Shared axis-aligned translation overlay pill used in both Shutter Mode and Live Shutter:
+/// - Vertical CJK/Korean boxes: stacked vertical column (top-to-bottom) fitted to column width.
+/// - Vertical Latin boxes: rotated 90° along the vertical strip so adjacent columns never overlap.
+/// - Horizontal boxes: compact horizontal pill constrained to the box width.
+void _drawAxisAlignedOverlay(
+  Canvas canvas,
+  List<Offset> pts,
+  String text, {
+  required bool isVertical,
+  required String targetLanguage,
+}) {
+  final trimmed = text.trim();
+  if (trimmed.isEmpty || pts.isEmpty) return;
+  final minX = pts.map((p) => p.dx).reduce(math.min);
+  final maxX = pts.map((p) => p.dx).reduce(math.max);
+  final minY = pts.map((p) => p.dy).reduce(math.min);
+  final maxY = pts.map((p) => p.dy).reduce(math.max);
+  final boxW = math.max(12.0, maxX - minX);
+  final boxH = math.max(12.0, maxY - minY);
+  final verticalLayout = isVertical || boxH > boxW * 1.25;
+  final isCjkOrKo = targetLanguage == 'zh-Hans' ||
+      targetLanguage == 'zh-Hant' ||
+      targetLanguage == 'ko' ||
+      RegExp(r'[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]').hasMatch(trimmed);
+
+  if (verticalLayout && isCjkOrKo) {
+    final fontSize = (boxW * 0.72).clamp(9.0, 14.0);
+    final lineStep = fontSize * 1.08;
+    final maxChars = math.max(2, ((boxH - 6) / lineStep).floor());
+    final runes = trimmed.runes.toList(growable: false);
+    final displayChars = runes.length > maxChars
+        ? [...runes.take(math.max(1, maxChars - 1)).map(String.fromCharCode), '…']
+        : runes.map(String.fromCharCode).toList(growable: false);
+    final verticalText = displayChars.join('\n');
+    final tp = TextPainter(
+      text: TextSpan(
+        text: verticalText,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: fontSize,
+          height: 1.08,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textAlign: TextAlign.center,
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: math.max(boxW, fontSize + 4));
+    final pillW = math.min(math.max(boxW, fontSize + 6), tp.width + 6);
+    final pillH = math.min(boxH + 4, tp.height + 6);
+    final cx = (minX + maxX) / 2;
+    final left = cx - pillW / 2;
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(left, minY, pillW, pillH),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(rect, Paint()..color = const Color(0xD90F172A));
+    canvas.save();
+    canvas.clipRRect(rect);
+    tp.paint(canvas, Offset(cx - tp.width / 2, minY + 3));
+    canvas.restore();
+    return;
+  }
+
+  if (verticalLayout) {
+    // Rotate Latin translation 90° clockwise along the vertical box strip
+    final fontSize = (boxW * 0.55).clamp(8.5, 11.5);
+    final tp = TextPainter(
+      text: TextSpan(
+        text: trimmed,
+        style: TextStyle(
+          color: Colors.white,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: math.max(boxH - 6, 36.0));
+    final pillW = tp.width + 8;
+    final pillH = tp.height + 4;
+    final cx = (minX + maxX) / 2;
+    final cy = (minY + maxY) / 2;
+    canvas.save();
+    canvas.translate(cx, cy);
+    canvas.rotate(math.pi / 2);
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset.zero, width: pillW, height: pillH),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(rect, Paint()..color = const Color(0xD90F172A));
+    tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
+    canvas.restore();
+    return;
+  }
+
+  // Horizontal box
+  final fontSize = (boxH * 0.58).clamp(9.0, 12.5);
+  final tp = TextPainter(
+    text: TextSpan(
+      text: trimmed,
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: fontSize,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    maxLines: 1,
+    ellipsis: '…',
+    textDirection: TextDirection.ltr,
+  )..layout(maxWidth: math.max(boxW, 48.0));
+  final rect = RRect.fromRectAndRadius(
+    Rect.fromLTWH(minX, minY, tp.width + 8, tp.height + 4),
+    const Radius.circular(4),
+  );
+  canvas.drawRRect(rect, Paint()..color = const Color(0xD90F172A));
+  tp.paint(canvas, Offset(minX + 4, minY + 2));
+}
+
+void _drawSharedCornerBadge(
+  Canvas canvas,
+  Offset anchor,
+  String text,
+  Color bg,
+) {
+  const r = 9.0;
+  canvas.drawCircle(anchor, r, Paint()..color = bg);
+  canvas.drawCircle(
+    anchor,
+    r,
+    Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2,
+  );
+  final tp = TextPainter(
+    text: TextSpan(
+      text: text,
+      style: const TextStyle(
+        color: Colors.black,
+        fontSize: 10,
+        fontWeight: FontWeight.w900,
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  tp.paint(canvas, anchor - Offset(tp.width / 2, tp.height / 2));
+}
+
 class _ProductionBoxesPainter extends CustomPainter {
   const _ProductionBoxesPainter({
     required this.dishes,
     required this.prices,
     required this.transform,
     required this.selectedDishId,
+    required this.activeTargetDishId,
     required this.visibleSlots,
     required this.colorblindMode,
     required this.overlayEnabled,
+    required this.targetLanguage,
     required this.currency,
     required this.currencyService,
     required this.priceTapMode,
@@ -1884,9 +2237,11 @@ class _ProductionBoxesPainter extends CustomPainter {
   final List<SplitPriceBox> prices;
   final ImageViewportTransform transform;
   final String? selectedDishId;
+  final String? activeTargetDishId;
   final Map<String, int> visibleSlots;
   final bool colorblindMode;
   final bool overlayEnabled;
+  final String targetLanguage;
   final String currency;
   final CurrencyRateService currencyService;
   final bool priceTapMode;
@@ -1903,6 +2258,7 @@ class _ProductionBoxesPainter extends CustomPainter {
       final path = _polygonPath(pts);
       final slot = visibleSlots[d.id];
       final isSelected = d.id == selectedDishId;
+      final isActiveTarget = d.id == activeTargetDishId;
 
       // Compute first-detection cyan shine wave intensity based on box vertical center
       double shineAlpha = 0.0;
@@ -1915,7 +2271,30 @@ class _ProductionBoxesPainter extends CustomPainter {
         }
       }
 
-      if (slot != null) {
+      if (isActiveTarget) {
+        // Vivid highlight during Tap Price Tag / Merge Another Box mode!
+        const targetCol = Color(0xFF22D3EE);
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = targetCol.withValues(alpha: 0.34)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.75)
+            ..strokeWidth = 6.0
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = targetCol
+            ..strokeWidth = 3.6
+            ..style = PaintingStyle.stroke,
+        );
+      } else if (slot != null) {
         final col =
             highlightColorForSlot(slot, colorblindMode: colorblindMode);
         canvas.drawPath(
@@ -1940,7 +2319,7 @@ class _ProductionBoxesPainter extends CustomPainter {
             ..style = PaintingStyle.stroke,
         );
         if (colorblindMode) {
-          _drawCornerBadge(canvas, pts.first, '${slot + 1}', col);
+          _drawSharedCornerBadge(canvas, pts.first, '${slot + 1}', col);
         }
       } else {
         // High-contrast pearl-white default box with dark halo (distinct from all 5 highlight colors)
@@ -1977,7 +2356,13 @@ class _ProductionBoxesPainter extends CustomPainter {
       }
 
       if (overlayEnabled && d.translation.isNotEmpty) {
-        _drawOverlayPill(canvas, pts, d.translation);
+        _drawAxisAlignedOverlay(
+          canvas,
+          pts,
+          d.translation,
+          isVertical: d.isVertical,
+          targetLanguage: targetLanguage,
+        );
       }
     }
 
@@ -2002,8 +2387,9 @@ class _ProductionBoxesPainter extends CustomPainter {
           ..style = PaintingStyle.stroke,
       );
 
-      // Currency overwrite on price box ONLY if > 90% confidence & non-JPY selected
-      if (currency != 'JPY' && p.confidence > 0.90) {
+      // Currency overwrite on price box when non-JPY selected and digits are confident
+      // (p.confidence is per-character CTC margin probability when available, else detector score)
+      if (currency != 'JPY' && !p.numericDisagreement && p.confidence >= 0.85) {
         final label = currencyService.formatJpy(p.priceJpy, currency);
         _drawPriceBadge(canvas, pts, label);
       }
@@ -2041,55 +2427,6 @@ class _ProductionBoxesPainter extends CustomPainter {
     return path;
   }
 
-  void _drawCornerBadge(Canvas canvas, Offset anchor, String text, Color bg) {
-    const r = 9.0;
-    canvas.drawCircle(anchor, r, Paint()..color = bg);
-    canvas.drawCircle(
-      anchor,
-      r,
-      Paint()
-        ..color = Colors.black
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2,
-    );
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: const TextStyle(
-          color: Colors.black,
-          fontSize: 10,
-          fontWeight: FontWeight.w900,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    tp.paint(canvas, anchor - Offset(tp.width / 2, tp.height / 2));
-  }
-
-  void _drawOverlayPill(Canvas canvas, List<Offset> pts, String text) {
-    final minX = pts.map((p) => p.dx).reduce(math.min);
-    final minY = pts.map((p) => p.dy).reduce(math.min);
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 10,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      maxLines: 1,
-      ellipsis: '…',
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: 140);
-    final rect = RRect.fromRectAndRadius(
-      Rect.fromLTWH(minX, minY, tp.width + 8, tp.height + 4),
-      const Radius.circular(4),
-    );
-    canvas.drawRRect(rect, Paint()..color = const Color(0xCC0F172A));
-    tp.paint(canvas, Offset(minX + 4, minY + 2));
-  }
-
   void _drawPriceBadge(Canvas canvas, List<Offset> pts, String text) {
     final minX = pts.map((p) => p.dx).reduce(math.min);
     final minY = pts.map((p) => p.dy).reduce(math.min);
@@ -2122,11 +2459,17 @@ class _SpotlightOverlayPainter extends CustomPainter {
     required this.roi,
     required this.items,
     required this.isPaused,
+    required this.overlayEnabled,
+    required this.colorblindMode,
+    required this.targetLanguage,
   });
 
   final Rect roi;
   final List<LiveSpotlightItem> items;
   final bool isPaused;
+  final bool overlayEnabled;
+  final bool colorblindMode;
+  final String targetLanguage;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -2136,42 +2479,75 @@ class _SpotlightOverlayPainter extends CustomPainter {
       roi.width * size.width,
       roi.height * size.height,
     );
+    final roiRRect = RRect.fromRectAndRadius(box, const Radius.circular(14));
     final overlayPath = Path()
       ..addRect(Offset.zero & size)
-      ..addRRect(RRect.fromRectAndRadius(box, const Radius.circular(14)))
+      ..addRRect(roiRRect)
       ..fillType = PathFillType.evenOdd;
     canvas.drawPath(
       overlayPath,
       Paint()..color = Colors.black.withValues(alpha: 0.48),
     );
-    for (final item in items) {
+
+    // Clip all live bounding boxes strictly inside the reticle so panned/shifted
+    // boxes never float as ghost boxes outside the viewfinder frame!
+    canvas.save();
+    canvas.clipRRect(roiRRect);
+    for (var idx = 0; idx < items.length; idx++) {
+      final item = items[idx];
       if (item.normalizedPolygon.length < 3) continue;
-      final path = Path()
-        ..moveTo(
-          item.normalizedPolygon.first[0] * size.width,
-          item.normalizedPolygon.first[1] * size.height,
-        );
-      for (var i = 1; i < item.normalizedPolygon.length; i++) {
-        path.lineTo(
-          item.normalizedPolygon[i][0] * size.width,
-          item.normalizedPolygon[i][1] * size.height,
-        );
+      final pts = item.normalizedPolygon
+          .map((p) => Offset(p[0] * size.width, p[1] * size.height))
+          .toList(growable: false);
+      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+      for (var i = 1; i < pts.length; i++) {
+        path.lineTo(pts[i].dx, pts[i].dy);
       }
       path.close();
+
+      // Match Shutter mode 5-color / Colorblind Okabe-Ito palette
+      final col =
+          highlightColorForSlot(idx, colorblindMode: colorblindMode);
       canvas.drawPath(
         path,
         Paint()
-          ..color = const Color(0xFF10B981).withValues(alpha: 0.20)
+          ..color = col.withValues(alpha: 0.22)
           ..style = PaintingStyle.fill,
       );
       canvas.drawPath(
         path,
         Paint()
-          ..color = const Color(0xFF34D399)
-          ..strokeWidth = 2.0
+          ..color = Colors.black.withValues(alpha: 0.60)
+          ..strokeWidth = 4.0
           ..style = PaintingStyle.stroke,
       );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = col
+          ..strokeWidth = 2.4
+          ..style = PaintingStyle.stroke,
+      );
+      if (colorblindMode) {
+        _drawSharedCornerBadge(canvas, pts.first, '${(idx % 5) + 1}', col);
+      }
+      if (overlayEnabled && item.english.isNotEmpty) {
+        final minX = pts.map((p) => p.dx).reduce(math.min);
+        final maxX = pts.map((p) => p.dx).reduce(math.max);
+        final minY = pts.map((p) => p.dy).reduce(math.min);
+        final maxY = pts.map((p) => p.dy).reduce(math.max);
+        final isVert = (maxY - minY) > (maxX - minX) * 1.25;
+        _drawAxisAlignedOverlay(
+          canvas,
+          pts,
+          item.english,
+          isVertical: isVert,
+          targetLanguage: targetLanguage,
+        );
+      }
     }
+    canvas.restore();
+
     final borderColor = isPaused ? Colors.amberAccent : const Color(0xFF10B981);
     final bracketPaint = Paint()
       ..color = borderColor
@@ -2191,7 +2567,12 @@ class _SpotlightOverlayPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _SpotlightOverlayPainter old) =>
-      old.roi != roi || old.items != items || old.isPaused != isPaused;
+      old.roi != roi ||
+      old.items != items ||
+      old.isPaused != isPaused ||
+      old.overlayEnabled != overlayEnabled ||
+      old.colorblindMode != colorblindMode ||
+      old.targetLanguage != targetLanguage;
 }
 
 class _SpotlightOverlayState {

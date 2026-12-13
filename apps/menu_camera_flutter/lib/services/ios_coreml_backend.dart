@@ -1508,6 +1508,11 @@ class IosCoreMLBackend implements MenuBackend {
           );
           lookMs += lkSw.elapsedMicroseconds / 1000.0;
 
+          final marginVal = pass1MinMargin[i];
+          final charOcrConf = (marginVal != null && marginVal.isFinite)
+              ? (1.0 / (1.0 + math.exp(-marginVal))).clamp(0.0, 1.0)
+              : null;
+
           cropsOut.add(
             CropResult(
               cropId: cropId,
@@ -1529,6 +1534,7 @@ class IosCoreMLBackend implements MenuBackend {
               linkedPrices: ann?.linkedPriceTexts ?? const [],
               linkedDish: ann?.linkedDishText,
               sectionCategory: ann?.sectionCategory,
+              ocrConfidence: charOcrConf,
             ),
           );
           completed++;

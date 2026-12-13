@@ -3,6 +3,7 @@ import 'package:menu_camera_flutter/models/contracts.dart';
 import 'package:menu_camera_flutter/pipeline/currency_service.dart';
 import 'package:menu_camera_flutter/pipeline/price_split_postprocess.dart';
 import 'package:menu_camera_flutter/pipeline/romaji_converter.dart';
+import 'package:menu_camera_flutter/widgets/production_sheets.dart';
 
 CropResult _fakeCrop({
   required String id,
@@ -147,5 +148,39 @@ void main() {
     expect(svc.formatJpy(1800, 'JPY'), '¥1,800');
     expect(svc.formatJpy(1000, 'USD'), '\$6.60');
     expect(svc.formatJpy(1000, 'HKD'), 'HK\$51.5');
+  });
+
+  test('SplitPriceBox prefers ocrConfidence over detector box score & formatRelativeTime', () {
+    final crop = CropResult(
+      cropId: 'p_ocr',
+      cropIndex: 1,
+      status: 'completed',
+      confidence: 0.72, // typical DBNet box score < 0.90
+      ocrConfidence: 0.97, // high CTC digit confidence
+      orientation: 'horizontal',
+      polygon: const [[0, 0], [80, 0], [80, 30], [0, 30]],
+      windowCount: 1,
+      multiWindowFallback: false,
+      cropPreviewPngB64: null,
+      greedyOcr: '980円',
+      decodedOcr: '980円',
+      decoderRoute: 'greedy',
+      numericDisagreement: false,
+      translation: null,
+      error: null,
+    );
+    final res = splitDishesAndPrices([crop], imageWidth: 400, imageHeight: 400);
+    expect(res.prices.length, 1);
+    expect(res.prices.first.confidence, closeTo(0.97, 1e-6));
+
+    final now = DateTime.utc(2026, 12, 13, 4, 0, 10);
+    expect(
+      formatRelativeTime(DateTime.utc(2026, 12, 13, 4, 0, 7), now: now),
+      'taken 3s ago',
+    );
+    expect(
+      formatRelativeTime(DateTime.utc(2026, 12, 13, 3, 55, 10), now: now),
+      'taken 5m ago',
+    );
   });
 }
