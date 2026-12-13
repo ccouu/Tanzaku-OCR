@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from src.data.ppocrv6_vlm_labeler import crop_contract
 from src.data.vlm_efficiency import ResultCache
-from src.recognition.manifest_schema import SCHEMA_VERSION, validate_manifest_preflight
+from src.recognition.manifest_schema import SCHEMA_VERSION, canonicalize_text, validate_manifest_preflight
 
 RUN_DIR = ROOT / "outputs/recognition/training_runs/l5_v10_default_ft_5ep_20261213"
 MANIFESTS_DIR = RUN_DIR / "manifests"
@@ -132,10 +132,13 @@ def _make_schema_v1_from_crop(
             return None
         valid_w = w
         if not is_negative:
+            text_canon = canonicalize_text(text)
             # CTC capacity check (width_stride=4)
-            min_frames = len(text) + sum(1 for i in range(1, len(text)) if text[i] == text[i - 1])
+            min_frames = len(text_canon) + sum(1 for i in range(1, len(text_canon)) if text_canon[i] == text_canon[i - 1])
             if min_frames > (valid_w // 4):
                 return None
+        else:
+            text_canon = ""
         bkt = _bucket_for_width(w)
         out_img = img_path.resolve()
         if w != bkt:
@@ -150,7 +153,7 @@ def _make_schema_v1_from_crop(
         "schema_version": SCHEMA_VERSION,
         "record_id": record_id,
         "original_text": "" if is_negative else text,
-        "canonical_text": "" if is_negative else text,
+        "canonical_text": text_canon,
         "image_rel": str(out_img),
         "image_sha256": _sha256_file(out_img),
         "native_width": w,
