@@ -375,16 +375,19 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
               },
               child: Container(
                 key: _listViewportKey,
-                child: ListView.builder(
+                child: SingleChildScrollView(
                   controller: _scrollCtrl,
                   padding: const EdgeInsets.fromLTRB(10, 6, 10, 14),
-                  itemCount: widget.dishes.length,
-                  itemBuilder: (_, idx) {
-                    final dish = widget.dishes[idx];
-                    final cardKey =
-                        _cardKeys.putIfAbsent(dish.id, GlobalKey.new);
-                    return _buildDishCard(dish, cardKey);
-                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final dish in widget.dishes)
+                        _buildDishCard(
+                          dish,
+                          _cardKeys.putIfAbsent(dish.id, GlobalKey.new),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
