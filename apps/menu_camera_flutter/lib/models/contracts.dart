@@ -25,6 +25,9 @@ String targetLanguageDisplayName(String code) {
   }
 }
 
+bool defaultOverlayForLanguage(String code) =>
+    code == 'zh-Hans' || code == 'zh-Hant' || code == 'ko';
+
 class AppSettings {
   const AppSettings({
     this.yoloConfidence = 0.35,
@@ -38,6 +41,12 @@ class AppSettings {
     this.targetLanguage = 'en',
     this.appleTranslationMode = 'off',
     this.enableDiagonalBridgeSplit = true,
+    this.liveShutterEnabled = true,
+    this.preferredCurrency = 'JPY',
+    this.colorblindMode = false,
+    this.alwaysShowMaskButton = false,
+    this.autoPriceDishPair = false,
+    this.coffeePurchased = false,
   });
 
   static const AppSettings defaults = AppSettings();
@@ -52,7 +61,13 @@ class AppSettings {
   final double spotlightStillThreshold; // max ROI drift fraction (0.02..0.15) considered "still"
   final String targetLanguage; // 'en' | 'zh-Hans' | 'zh-Hant' | 'ko' | 'de'
   final String appleTranslationMode; // 'off' | 'fallback' | 'always'
-  final bool enableDiagonalBridgeSplit; // Diagonal gap-line splitter for touching parallel DBNet lines
+  final bool enableDiagonalBridgeSplit; // Always-on diagonal gap-line splitter
+  final bool liveShutterEnabled; // Default ON live shutter auto-detection
+  final String preferredCurrency; // 'JPY' | 'USD' | 'HKD' | 'TWD' | 'CNY' | 'KRW' | 'EUR' | 'GBP'
+  final bool colorblindMode; // Okabe-Ito palette + 1..5 corner/card badges + dash patterns
+  final bool alwaysShowMaskButton; // Show Mask/Fix even on high-conf dict matches
+  final bool autoPriceDishPair; // Pre-fill aligned >90% price into +Order sheet
+  final bool coffeePurchased; // One-time Buy Me a Coffee IAP entitlement
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -66,6 +81,12 @@ class AppSettings {
     String? targetLanguage,
     String? appleTranslationMode,
     bool? enableDiagonalBridgeSplit,
+    bool? liveShutterEnabled,
+    String? preferredCurrency,
+    bool? colorblindMode,
+    bool? alwaysShowMaskButton,
+    bool? autoPriceDishPair,
+    bool? coffeePurchased,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -83,6 +104,12 @@ class AppSettings {
       appleTranslationMode: appleTranslationMode ?? this.appleTranslationMode,
       enableDiagonalBridgeSplit:
           enableDiagonalBridgeSplit ?? this.enableDiagonalBridgeSplit,
+      liveShutterEnabled: liveShutterEnabled ?? this.liveShutterEnabled,
+      preferredCurrency: preferredCurrency ?? this.preferredCurrency,
+      colorblindMode: colorblindMode ?? this.colorblindMode,
+      alwaysShowMaskButton: alwaysShowMaskButton ?? this.alwaysShowMaskButton,
+      autoPriceDishPair: autoPriceDishPair ?? this.autoPriceDishPair,
+      coffeePurchased: coffeePurchased ?? this.coffeePurchased,
     );
   }
 
@@ -99,7 +126,13 @@ class AppSettings {
       (other.spotlightStillThreshold - spotlightStillThreshold).abs() < 1e-6 &&
       other.targetLanguage == targetLanguage &&
       other.appleTranslationMode == appleTranslationMode &&
-      other.enableDiagonalBridgeSplit == enableDiagonalBridgeSplit;
+      other.enableDiagonalBridgeSplit == enableDiagonalBridgeSplit &&
+      other.liveShutterEnabled == liveShutterEnabled &&
+      other.preferredCurrency == preferredCurrency &&
+      other.colorblindMode == colorblindMode &&
+      other.alwaysShowMaskButton == alwaysShowMaskButton &&
+      other.autoPriceDishPair == autoPriceDishPair &&
+      other.coffeePurchased == coffeePurchased;
 
   @override
   int get hashCode => Object.hash(
@@ -114,6 +147,12 @@ class AppSettings {
         targetLanguage,
         appleTranslationMode,
         enableDiagonalBridgeSplit,
+        liveShutterEnabled,
+        preferredCurrency,
+        colorblindMode,
+        alwaysShowMaskButton,
+        autoPriceDishPair,
+        coffeePurchased,
       );
 }
 

@@ -705,6 +705,80 @@ class IosCoreMLBackend implements MenuBackend {
     }
   }
 
+  /// Translate a single Japanese phrase via Apple's iOS 18+ on-device Translation
+  /// framework (also triggers the system offline pack download sheet if needed).
+  Future<String?> translateSingleWithApple(
+    String text, {
+    required String targetLanguage,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return null;
+    final out = await _translateBatchAppleOnDevice(
+      [trimmed],
+      targetLanguage: targetLanguage,
+    );
+    if (out.isEmpty || out.first.isEmpty) return null;
+    return out.first;
+  }
+
+  /// Wildcard lexicon search for the Character Mask / Fix tray.
+  /// Matches `?` / `？` against the loaded offline trie and resolves translations
+  /// in [targetLanguage] from the bundled SQLite dictionary.
+  Future<List<Map<String, String>>> searchMaskedPattern(
+    String pattern, {
+    required String targetLanguage,
+    int maxResults = 8,
+  }) async {
+    final idx = _lexiconIndex;
+    if (idx == null) return const [];
+    final trimmed = pattern.trim();
+    if (trimmed.isEmpty) return const [];
+
+    // Try exact/wildcard match on the whole pattern first, then on contiguous
+    // sub-spans if the user masked part of a multi-word dish.
+    final matchedTerms = <String>[];
+    final seen = <String>{};
+    void addAll(List<String> list) {
+      for (final t in list) {
+        if (seen.add(t)) {
+          matchedTerms.add(t);
+          if (matchedTerms.length >= maxResults) return;
+        }
+      }
+    }
+
+    addAll(idx.wildcardMatch(trimmed, maxResults: maxResults));
+    if (matchedTerms.length < maxResults) {
+      final chars = trimmed.runes.map(String.fromCharCode).toList(growable: false);
+      if (chars.length >= 3) {
+        for (var len = chars.length - 1; len >= 2 && matchedTerms.length < maxResults; len--) {
+          for (var s = 0; s + len <= chars.length && matchedTerms.length < maxResults; s++) {
+            final sub = chars.sublist(s, s + len).join();
+            if (!sub.contains('?') && !sub.contains('？')) continue;
+            addAll(idx.wildcardMatch(sub, maxResults: maxResults - matchedTerms.length));
+          }
+        }
+      }
+    }
+    if (matchedTerms.isEmpty) return const [];
+
+    Map<String, TranslationRecord> records;
+    if (_bridge is MultiLangV6CapableIosCoreMLBridge) {
+      records = await (_bridge as MultiLangV6CapableIosCoreMLBridge)
+          .lookupSqlTermsV6(matchedTerms.toSet(), lang: targetLanguage);
+    } else {
+      records = await _bridge.lookupSqlTerms(matchedTerms.toSet());
+    }
+    return matchedTerms.map((term) {
+      final rec = records[term];
+      return {
+        'jp': term,
+        'translation': rec?.nameEn ?? '',
+        'reading': rec?.readingHiragana ?? '',
+      };
+    }).toList(growable: false);
+  }
+
   /// Detection-only device probe. No recognizer, vocabulary, LM or DB is loaded.
   Future<Map<String, dynamic>> runDetectorDiagnostic(
     Uint8List? imageBytes, {

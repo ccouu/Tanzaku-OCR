@@ -255,6 +255,41 @@ class LexiconV3Index {
     return out;
   }
 
+  /// Wildcard trie search where `?` or `？` matches any single Unicode code point.
+  /// Used by the interactive Character Mask / Fix tray.
+  List<String> wildcardMatch(String pattern, {int maxResults = 16}) {
+    final cps = pattern.trim().runes.toList(growable: false);
+    if (cps.isEmpty) return const [];
+    final results = <String>[];
+    const qAscii = 0x3F; // '?'
+    const qFull = 0xFF1F; // '？'
+
+    void dfs(_TrieNode node, int idx) {
+      if (results.length >= maxResults) return;
+      if (idx == cps.length) {
+        if (node.terminalTerm != null) {
+          results.add(node.terminalTerm!);
+        }
+        return;
+      }
+      final cp = cps[idx];
+      if (cp == qAscii || cp == qFull) {
+        for (final child in node.children.values) {
+          dfs(child, idx + 1);
+          if (results.length >= maxResults) return;
+        }
+      } else {
+        final nxt = node.children[cp];
+        if (nxt != null) {
+          dfs(nxt, idx + 1);
+        }
+      }
+    }
+
+    dfs(_root, 0);
+    return results;
+  }
+
   /// Bounded Levenshtein Trie DFS returning up to [maxCandidates] fuzzy neighbors
   /// within [maxEditDistance] of [query] (excluding exact matches).
   /// Uses reusable depth row buffers and a strict node-visit cap.

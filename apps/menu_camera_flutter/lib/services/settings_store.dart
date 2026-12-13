@@ -16,6 +16,12 @@ class SettingsStore {
   static const _kTargetLanguage = 'stage4_target_language';
   static const _kAppleTranslationMode = 'stage4_apple_translation_mode';
   static const _kDiagBridgeSplit = 'stage4_enable_diagonal_bridge_split';
+  static const _kLiveShutter = 'stage4_live_shutter_enabled';
+  static const _kCurrency = 'stage4_preferred_currency';
+  static const _kColorblind = 'stage4_colorblind_mode';
+  static const _kAlwaysMask = 'stage4_always_show_mask_button';
+  static const _kAutoPair = 'stage4_auto_price_dish_pair';
+  static const _kCoffeePurchased = 'stage4_coffee_iap_purchased';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -38,6 +44,18 @@ class SettingsStore {
         AppSettings.defaults.appleTranslationMode;
     final diagBridgeSplit = prefs.getBool(_kDiagBridgeSplit) ??
         AppSettings.defaults.enableDiagonalBridgeSplit;
+    final liveShutter = prefs.getBool(_kLiveShutter) ??
+        AppSettings.defaults.liveShutterEnabled;
+    final currency = prefs.getString(_kCurrency) ??
+        AppSettings.defaults.preferredCurrency;
+    final colorblind = prefs.getBool(_kColorblind) ??
+        AppSettings.defaults.colorblindMode;
+    final alwaysMask = prefs.getBool(_kAlwaysMask) ??
+        AppSettings.defaults.alwaysShowMaskButton;
+    final autoPair = prefs.getBool(_kAutoPair) ??
+        AppSettings.defaults.autoPriceDishPair;
+    final coffeePurchased = prefs.getBool(_kCoffeePurchased) ??
+        AppSettings.defaults.coffeePurchased;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.95),
       detPixelThresh: pixThresh.clamp(0.10, 0.75),
@@ -58,6 +76,12 @@ class SettingsStore {
               ? appleMode
               : 'off',
       enableDiagonalBridgeSplit: diagBridgeSplit,
+      liveShutterEnabled: liveShutter,
+      preferredCurrency: currency,
+      colorblindMode: colorblind,
+      alwaysShowMaskButton: alwaysMask,
+      autoPriceDishPair: autoPair,
+      coffeePurchased: coffeePurchased,
     );
   }
 
@@ -75,6 +99,12 @@ class SettingsStore {
     await prefs.setString(_kTargetLanguage, settings.targetLanguage);
     await prefs.setString(_kAppleTranslationMode, settings.appleTranslationMode);
     await prefs.setBool(_kDiagBridgeSplit, settings.enableDiagonalBridgeSplit);
+    await prefs.setBool(_kLiveShutter, settings.liveShutterEnabled);
+    await prefs.setString(_kCurrency, settings.preferredCurrency);
+    await prefs.setBool(_kColorblind, settings.colorblindMode);
+    await prefs.setBool(_kAlwaysMask, settings.alwaysShowMaskButton);
+    await prefs.setBool(_kAutoPair, settings.autoPriceDishPair);
+    await prefs.setBool(_kCoffeePurchased, settings.coffeePurchased);
   }
 
   Future<AppSettings> reset() async {

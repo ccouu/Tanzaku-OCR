@@ -1,12 +1,15 @@
-/// Main Capture-First Stage 4 Screen:
-/// - Preview Mode: live webcam preview (exact videoWidth x videoHeight shutter snapshot)
-///   + Import Menu Image button + Settings button. Zero continuous live YOLO/OCR.
-/// - Result Mode: frozen still image with interactive tappable polygons, real-time
-///   progress & Cancel, prominent whole-page wall time + expandable stage/cache timings,
-///   cached JP+English popup on tap, explicit Reprocess on settings change, and Retake.
+/// Production Tanzaku OCR Capture & Interactive Menu Screen:
+/// - Preview Mode: live camera + Live Spotlight (auto-freeze on tap/zoom) + Shutter + Import.
+///   Zero continuous live inference on non-iOS / fake backends before Shutter.
+/// - Result Mode: zero-drift InteractiveViewer (pinch-to-zoom) with high-contrast pearl-white
+///   boxes, cyan scan line + first-detection cyan box shine wave, individual dashed gold price
+///   boxes (>90% currency overwrite), translation overlay toggle, 40%-height slide-up panel with
+///   5-color dynamic linking & Colorblind Okabe-Ito 1-5 badges, Character Masking, + Order
+///   (Tap Price Tag, Merge Box, Auto-Pair, Show Waiter with +10%-padded menu crop).
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -16,11 +19,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../geometry/overlay_geometry.dart';
 import '../models/contracts.dart';
+import '../pipeline/currency_service.dart';
+import '../pipeline/price_split_postprocess.dart';
 import '../services/menu_backend.dart';
 import '../services/settings_store.dart';
 import '../services/webcam_capture.dart';
-import '../widgets/crop_popup.dart';
+import '../widgets/production_sheets.dart';
 import '../widgets/settings_sheet.dart';
+import '../widgets/translation_panel.dart';
 import 'detector_diagnostic_screen.dart';
 
 class CaptureHomeScreen extends StatefulWidget {
@@ -39,8 +45,11 @@ class CaptureHomeScreen extends StatefulWidget {
   State<CaptureHomeScreen> createState() => _CaptureHomeScreenState();
 }
 
-class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
+class _CaptureHomeScreenState extends State<CaptureHomeScreen>
+    with TickerProviderStateMixin {
   late final WebcamController _webcam;
+  final CurrencyRateService _currencyService = CurrencyRateService();
+
   AppSettings _settings = AppSettings.defaults;
   AppSettings? _runSettings;
   String _backendBanner = 'Connecting to local Python reference backend...';
@@ -49,14 +58,33 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   // Still-image / active job state
   Uint8List? _stillImageBytes;
   Size? _stillImageSize;
+  ui.Image? _decodedUiImage;
   PageRun? _activeRun;
   String? _expectedRunId;
-  String? _selectedCropId;
   bool _timingsExpanded = false;
   Timer? _pollTimer;
   StreamSubscription<PageRun>? _runSubscription;
 
-  // Live Spotlight Mode state (1–3 dishes inside centered reticle, zero-PNG native ROI)
+  // Production UI state
+  bool _overlayEnabled = defaultOverlayForLanguage('en');
+  bool _panelOpen = false;
+  String? _selectedDishId;
+  Map<String, int> _visibleSlots = const {};
+  List<SplitDishBox> _dishes = const [];
+  List<SplitPriceBox> _prices = const [];
+  String? _processedRunSignature;
+
+  // Ordering & interactive pairing/merge state
+  final List<OrderEntry> _orderEntries = [];
+  SplitDishBox? _pendingPriceTapDish;
+  SplitDishBox? _pendingMergeTargetDish;
+
+  // Animations (scan line stops when terminal; shine wave is one-shot on first detection)
+  late final AnimationController _scanAnimCtrl;
+  late final AnimationController _shineAnimCtrl;
+  bool _hasPlayedFirstShine = false;
+
+  // Live Spotlight Mode state
   static const double _spotRoiX = 0.14;
   static const double _spotRoiY = 0.22;
   static const double _spotRoiW = 0.72;
@@ -73,7 +101,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   final ValueNotifier<_SpotlightCardState> _spotlightCardNotifier =
       ValueNotifier<_SpotlightCardState>(const _SpotlightCardState.scanning());
 
-  // Frontend monotonic Stopwatch (independent of server clocks — zero cross-process subtraction)
+  // Frontend monotonic Stopwatch
   Stopwatch? _clientStopwatch;
   String _clientActionLabel = 'Shutter→Result';
   double? _clientCaptureEncodeMs;
@@ -83,6 +111,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   @override
   void initState() {
     super.initState();
+    _scanAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    _shineAnimCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 750),
+    );
     _backendBanner = widget.backend is IosCoreMLBackend
         ? 'Initializing iOS On-Device Core ML backend...'
         : 'Connecting to local Python reference backend...';
@@ -92,8 +128,18 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
 
   Future<void> _bootstrap() async {
     final loaded = await widget.settingsStore.load();
+    await _currencyService.loadCached();
     if (!mounted) return;
-    setState(() => _settings = loaded);
+    setState(() {
+      _settings = loaded;
+      _overlayEnabled = defaultOverlayForLanguage(loaded.targetLanguage);
+    });
+    // Background FX refresh only on real iOS/desktop (never block widget tests)
+    if (widget.backend is IosCoreMLBackend) {
+      unawaited(_currencyService.refreshOnlineIfStale().then((updated) {
+        if (updated && mounted) setState(() {});
+      }));
+    }
 
     try {
       await widget.backend.initialize();
@@ -122,6 +168,9 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     _spotlightUiSession++;
     _pollTimer?.cancel();
     unawaited(_runSubscription?.cancel());
+    _scanAnimCtrl.dispose();
+    _shineAnimCtrl.dispose();
+    _decodedUiImage?.dispose();
     _spotlightOverlayNotifier.dispose();
     _spotlightCardNotifier.dispose();
     _webcam.dispose();
@@ -131,6 +180,48 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   bool get _supportsLiveSpotlight {
     final b = widget.backend;
     return b is IosCoreMLBackend && b.supportsLiveSpotlight;
+  }
+
+  void _syncRunDerivedState(PageRun? run) {
+    if (run == null) {
+      _dishes = const [];
+      _prices = const [];
+      _processedRunSignature = null;
+      return;
+    }
+    final sig = '${run.runId}:${run.status}:${run.crops.length}';
+    if (sig != _processedRunSignature) {
+      _processedRunSignature = sig;
+      final imgW = _stillImageSize?.width ??
+          (run.capture.savedWidth > 0
+              ? run.capture.savedWidth.toDouble()
+              : 1280.0);
+      final imgH = _stillImageSize?.height ??
+          (run.capture.savedHeight > 0
+              ? run.capture.savedHeight.toDouble()
+              : 720.0);
+      final split = splitDishesAndPrices(
+        run.crops,
+        imageWidth: imgW,
+        imageHeight: imgH,
+        enableAutoMerge: true,
+      );
+      _dishes = split.dishes;
+      _prices = split.prices;
+    }
+    if (run.isTerminal) {
+      if (_scanAnimCtrl.isAnimating) {
+        _scanAnimCtrl.stop();
+      }
+      if (run.status == 'completed' &&
+          _dishes.isNotEmpty &&
+          !_hasPlayedFirstShine) {
+        _hasPlayedFirstShine = true;
+        _shineAnimCtrl.forward(from: 0.0);
+      }
+    } else if (!_scanAnimCtrl.isAnimating) {
+      _scanAnimCtrl.repeat();
+    }
   }
 
   void _stopSpotlight({bool updateUi = true}) {
@@ -165,8 +256,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     unawaited(_runSpotlightLoop());
   }
 
-  void _toggleSpotlightPause() {
-    _spotlightPaused = !_spotlightPaused;
+  void _toggleSpotlightPause({bool forcePause = false}) {
+    final next = forcePause ? true : !_spotlightPaused;
+    if (next == _spotlightPaused) return;
+    _spotlightPaused = next;
     _spotlightUiSession++;
     final curOverlay = _spotlightOverlayNotifier.value;
     _spotlightOverlayNotifier.value = _SpotlightOverlayState(
@@ -180,6 +273,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       isPaused: _spotlightPaused,
       error: curCard.error,
     );
+    if (mounted) setState(() {});
   }
 
   static String _formatSpotlightTiming(LiveSpotlightResult res) {
@@ -209,7 +303,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   }
 
   void _publishSpotlightResult(LiveSpotlightResult res, DateTime now) {
-    // 1. Update overlay CustomPaint independently (skip identical/sub-pixel jitter frames).
     if (!res.unchangedFrame) {
       final nextOverlay = _SpotlightOverlayState(
         items: res.items,
@@ -219,10 +312,9 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         _spotlightOverlayNotifier.value = nextOverlay;
       }
     }
-
-    // 2. Update translation card independently (avoid rebuilding on identical locked frames).
     final curCard = _spotlightCardNotifier.value;
-    final itemsChanged = !_SpotlightCardState.sameItemsText(curCard.items, res.items);
+    final itemsChanged =
+        !_SpotlightCardState.sameItemsText(curCard.items, res.items);
     final timingDue = _spotlightLastCardTimingAt == null ||
         now.difference(_spotlightLastCardTimingAt!).inMilliseconds >= 300;
     final nextTiming = (itemsChanged || !res.trackedFullSkip || timingDue)
@@ -265,7 +357,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             maxCrops: IosCoreMLBackend.spotlightMaxCrops,
           );
           if (!mounted || !_spotlightActive) break;
-          // Reject stale results if paused, stopped, or settings changed mid-flight.
           if (res.stale ||
               mySession != _spotlightUiSession ||
               _spotlightPaused ||
@@ -274,14 +365,12 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           }
           final now = DateTime.now();
           if (res.invalidated) {
-            // Immediately fade/clear stale translations on tracking loss or safety threshold exceeded.
             _spotlightLastNonEmptyAt = null;
             _publishSpotlightResult(res, now);
           } else if (res.items.isNotEmpty) {
             _spotlightLastNonEmptyAt = now;
             _publishSpotlightResult(res, now);
           } else {
-            // Brief 650ms hold only when not explicitly invalidated.
             final holdElapsed = _spotlightLastNonEmptyAt == null
                 ? 9999
                 : now.difference(_spotlightLastNonEmptyAt!).inMilliseconds;
@@ -303,7 +392,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           await Future<void>.delayed(const Duration(milliseconds: 250));
           continue;
         }
-        // Target ~50 ms tracking cadence (sleep only the remaining budget, never fixed post-sleep).
         final remainingMs = _spotTargetCadenceMs - cycleSw.elapsedMilliseconds;
         if (remainingMs > 0) {
           await Future<void>.delayed(Duration(milliseconds: remainingMs));
@@ -314,24 +402,30 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     }
   }
 
-  Future<Size> _decodeImageSize(Uint8List bytes, int hintW, int hintH) async {
-    if (hintW > 0 && hintH > 0) {
-      return Size(hintW.toDouble(), hintH.toDouble());
+  Future<(Size, ui.Image?)> _decodeImageAndSize(
+    Uint8List bytes,
+    int hintW,
+    int hintH,
+  ) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      final img = frame.image;
+      codec.dispose();
+      final w = hintW > 0 ? hintW.toDouble() : img.width.toDouble();
+      final h = hintH > 0 ? hintH.toDouble() : img.height.toDouble();
+      return (Size(w, h), img);
+    } catch (_) {
+      final w = hintW > 0 ? hintW.toDouble() : 1.0;
+      final h = hintH > 0 ? hintH.toDouble() : 1.0;
+      return (Size(w, h), null);
     }
-    final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    final sz = Size(frame.image.width.toDouble(), frame.image.height.toDouble());
-    frame.image.dispose();
-    codec.dispose();
-    return sz;
   }
 
   double _elapsedMs(Stopwatch sw) => sw.elapsedMicroseconds / 1000.0;
 
   void _finishClientStopwatch(Stopwatch sw) {
-    if (sw.isRunning) {
-      sw.stop();
-    }
+    if (sw.isRunning) sw.stop();
     _clientEndToEndMs = _elapsedMs(sw);
   }
 
@@ -353,22 +447,31 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     if (_activeRun != null && !_activeRun!.isTerminal) {
       unawaited(widget.backend.cancelRun(_activeRun!.runId));
     }
-    final sz = await _decodeImageSize(bytes, streamWidth, streamHeight);
+    final (sz, decodedImg) =
+        await _decodeImageAndSize(bytes, streamWidth, streamHeight);
+    _decodedUiImage?.dispose();
     final snapSettings = _settings;
     setState(() {
       _errorBanner = null;
       _stillImageBytes = bytes;
       _stillImageSize = sz;
-      _selectedCropId = null;
+      _decodedUiImage = decodedImg;
+      _selectedDishId = null;
+      _panelOpen = false;
+      _visibleSlots = const {};
+      _pendingPriceTapDish = null;
+      _pendingMergeTargetDish = null;
       _runSettings = snapSettings;
       _activeRun = null;
       _expectedRunId = null;
+      _syncRunDerivedState(null);
       _clientStopwatch = clientSw;
       _clientActionLabel = actionLabel;
       _clientCaptureEncodeMs = captureEncodeMs;
       _clientUploadAckMs = null;
       _clientEndToEndMs = null;
     });
+    _scanAnimCtrl.repeat();
 
     try {
       final run = await widget.backend.startCapture(
@@ -389,12 +492,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         if (run.isTerminal) {
           _finishClientStopwatch(clientSw);
         }
+        _syncRunDerivedState(run);
       });
       if (!run.isTerminal) {
         _observeRun(run.runId);
       }
     } catch (e) {
       if (!mounted) return;
+      _scanAnimCtrl.stop();
       setState(() {
         _finishClientStopwatch(clientSw);
         _errorBanner = 'Capture failed: $e';
@@ -404,7 +509,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
 
   Future<void> _onShutterPressed() async {
     _stopSpotlight(updateUi: false);
-    // Start frontend monotonic stopwatch BEFORE frame capture / inference
     final sw = Stopwatch()..start();
     try {
       final frame = await _webcam.captureExactStreamFrame();
@@ -437,7 +541,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       try {
         final photo = await backend.pickPhotoFromLibrary();
         if (photo == null) return;
-        // Start stopwatch strictly AFTER the user selects a photo (never count picker browsing time)
         final sw = Stopwatch()..start();
         await _submitImage(
           bytes: photo.bytes,
@@ -462,7 +565,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
     );
     if (picked.isEmpty) return;
-    // Start frontend monotonic stopwatch BEFORE reading file bytes / upload
     final sw = Stopwatch()..start();
     final f = picked.first;
     final bytes = await f.xFile.readAsBytes();
@@ -495,7 +597,9 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     final snapSettings = _settings;
     setState(() {
       _errorBanner = null;
-      _selectedCropId = null;
+      _selectedDishId = null;
+      _panelOpen = false;
+      _visibleSlots = const {};
       _runSettings = snapSettings;
       _clientStopwatch = sw;
       _clientActionLabel = 'Reprocess→Result';
@@ -503,6 +607,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       _clientUploadAckMs = null;
       _clientEndToEndMs = null;
     });
+    _scanAnimCtrl.repeat();
     try {
       final run = await widget.backend.startReprocess(
         captureId: cur.captureId,
@@ -517,12 +622,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         if (run.isTerminal) {
           _finishClientStopwatch(sw);
         }
+        _syncRunDerivedState(run);
       });
       if (!run.isTerminal) {
         _observeRun(run.runId);
       }
     } catch (e) {
       if (!mounted) return;
+      _scanAnimCtrl.stop();
       setState(() {
         _finishClientStopwatch(sw);
         _errorBanner = 'Reprocess failed: $e';
@@ -544,6 +651,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
             if (updated.isTerminal && _clientStopwatch != null) {
               _finishClientStopwatch(_clientStopwatch!);
             }
+            _syncRunDerivedState(updated);
           });
           if (updated.isTerminal) {
             unawaited(_runSubscription?.cancel());
@@ -552,6 +660,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         },
         onError: (Object e) {
           if (!mounted || _expectedRunId != runId) return;
+          _scanAnimCtrl.stop();
           setState(() {
             if (_clientStopwatch != null) {
               _finishClientStopwatch(_clientStopwatch!);
@@ -583,12 +692,12 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           if (updated.isTerminal && _clientStopwatch != null) {
             _finishClientStopwatch(_clientStopwatch!);
           }
+          _syncRunDerivedState(updated);
         });
-        if (updated.isTerminal) {
-          t.cancel();
-        }
+        if (updated.isTerminal) t.cancel();
       } catch (e) {
         t.cancel();
+        _scanAnimCtrl.stop();
         if (mounted && _expectedRunId == runId) {
           setState(() {
             if (_clientStopwatch != null) {
@@ -613,6 +722,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
         if (refreshed.isTerminal && _clientStopwatch != null) {
           _finishClientStopwatch(_clientStopwatch!);
         }
+        _syncRunDerivedState(refreshed);
       });
     }
   }
@@ -621,17 +731,27 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     _pollTimer?.cancel();
     unawaited(_runSubscription?.cancel());
     _runSubscription = null;
+    _scanAnimCtrl.stop();
     _clientStopwatch?.stop();
     final cur = _activeRun;
     if (cur != null && !cur.isTerminal) {
       unawaited(widget.backend.cancelRun(cur.runId));
     }
+    _decodedUiImage?.dispose();
     setState(() {
       _stillImageBytes = null;
       _stillImageSize = null;
+      _decodedUiImage = null;
       _activeRun = null;
       _expectedRunId = null;
-      _selectedCropId = null;
+      _selectedDishId = null;
+      _panelOpen = false;
+      _visibleSlots = const {};
+      _dishes = const [];
+      _prices = const [];
+      _processedRunSignature = null;
+      _pendingPriceTapDish = null;
+      _pendingMergeTargetDish = null;
       _runSettings = null;
       _errorBanner = null;
       _clientStopwatch = null;
@@ -641,31 +761,292 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     });
   }
 
+  Future<void> _applySettings(AppSettings updated) async {
+    final langChanged = updated.targetLanguage != _settings.targetLanguage;
+    await widget.settingsStore.save(updated);
+    if (!mounted) return;
+    setState(() {
+      _settings = updated;
+      if (langChanged) {
+        _overlayEnabled = defaultOverlayForLanguage(updated.targetLanguage);
+      }
+    });
+  }
+
   void _openSettings() {
+    final backend = widget.backend;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => SettingsSheet(
         initial: _settings,
-        onApply: (updated) async {
-          await widget.settingsStore.save(updated);
-          if (mounted) setState(() => _settings = updated);
-        },
+        onApply: (updated) => unawaited(_applySettings(updated)),
         onReset: () async {
           final def = await widget.settingsStore.reset();
-          if (mounted) setState(() => _settings = def);
+          if (mounted) {
+            setState(() {
+              _settings = def;
+              _overlayEnabled = defaultOverlayForLanguage(def.targetLanguage);
+            });
+          }
+        },
+        onDownloadApplePack: backend is IosCoreMLBackend
+            ? (lang) => backend.translateSingleWithApple(
+                  '刺身',
+                  targetLanguage: lang,
+                )
+            : null,
+        onOpenReport: _openReportSheet,
+      ),
+    );
+  }
+
+  void _openCurrencySheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (_) => CurrencySelectorSheet(
+        selectedCurrency: _settings.preferredCurrency,
+        currencyService: _currencyService,
+        onSelect: (code) => unawaited(
+          _applySettings(_settings.copyWith(preferredCurrency: code)),
+        ),
+        onRefreshRates: () async {
+          await _currencyService.refreshOnlineIfStale();
+          if (mounted) setState(() {});
         },
       ),
     );
   }
 
-  void _openCropPopup(CropResult crop) {
-    setState(() => _selectedCropId = crop.cropId);
+  void _cycleLanguage() {
+    final idx = kSupportedTargetLanguages.indexOf(_settings.targetLanguage);
+    final next =
+        kSupportedTargetLanguages[(idx + 1) % kSupportedTargetLanguages.length];
+    unawaited(_applySettings(_settings.copyWith(targetLanguage: next)));
+  }
+
+  void _openReportSheet() {
+    SplitDishBox? sel;
+    if (_selectedDishId != null) {
+      for (final d in _dishes) {
+        if (d.id == _selectedDishId) {
+          sel = d;
+          break;
+        }
+      }
+    }
+    showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ReportIssueSheet(
+        initialDishJp: sel?.japanese,
+        initialTranslation: sel?.translation,
+      ),
+    ).then((submitted) {
+      if (submitted == true && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Thanks! Issue logged locally for review.'),
+            duration: Duration(seconds: 2),
+          ),
+        );
+      }
+    });
+  }
+
+  void _openOrderForDish(
+    SplitDishBox dish, {
+    int? prefilledPriceJpy,
+    String? detectedTagText,
+  }) {
+    int? initPrice = prefilledPriceJpy;
+    String? tagText = detectedTagText;
+    if (initPrice == null && _settings.autoPriceDishPair) {
+      final paired = findAutoPairedPrice(dish, _prices);
+      if (paired != null) {
+        initPrice = paired.priceJpy;
+        tagText = '${paired.rawText} (auto-paired >90%)';
+      }
+    }
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => CropDetailPopup(crop: crop),
+      builder: (_) => DishOrderSheet(
+        dish: dish,
+        currency: _settings.preferredCurrency,
+        currencyService: _currencyService,
+        initialPriceJpy: initPrice,
+        detectedPriceTagText: tagText,
+        onRequestTapPriceTag: () {
+          setState(() {
+            _pendingPriceTapDish = dish;
+            _pendingMergeTargetDish = null;
+            _panelOpen = false;
+          });
+        },
+        onRequestMergeBox: () {
+          setState(() {
+            _pendingMergeTargetDish = dish;
+            _pendingPriceTapDish = null;
+            _panelOpen = false;
+          });
+        },
+        onConfirmAdd: (priceJpy, qty) {
+          final imgSz = _stillImageSize ?? Size.zero;
+          final cropRect = computePaddedCropRect(dish.polygon, imgSz);
+          setState(() {
+            _orderEntries.add(OrderEntry(
+              id: '${dish.id}_${DateTime.now().millisecondsSinceEpoch}',
+              japanese: dish.japanese,
+              translation: dish.translation,
+              unitPriceJpy: priceJpy,
+              quantity: qty,
+              paddedCropRect: cropRect,
+            ));
+          });
+        },
+      ),
     );
+  }
+
+  void _openOrderTracker() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => OrderTrackerSheet(
+        entries: _orderEntries,
+        currency: _settings.preferredCurrency,
+        currencyService: _currencyService,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
+        onOpenShowWaiter: () {
+          Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => ShowWaiterScreen(
+                entries: List<OrderEntry>.from(_orderEntries),
+                sourceImage: _decodedUiImage,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  void _handleCanvasTap(Offset srcPt) {
+    // 1. Tap Price Tag pairing mode (only mode where price boxes respond!)
+    if (_pendingPriceTapDish != null) {
+      for (final p in _prices) {
+        if (pointInPolygon(srcPt, p.polygon)) {
+          final dish = _pendingPriceTapDish!;
+          setState(() => _pendingPriceTapDish = null);
+          _openOrderForDish(
+            dish,
+            prefilledPriceJpy: p.priceJpy,
+            detectedTagText: p.rawText,
+          );
+          return;
+        }
+      }
+      return;
+    }
+
+    // 2. Merge Another Box mode
+    if (_pendingMergeTargetDish != null) {
+      for (final d in _dishes) {
+        if (d.id != _pendingMergeTargetDish!.id &&
+            pointInPolygon(srcPt, d.polygon)) {
+          final target = _pendingMergeTargetDish!;
+          final unionPoly = unionPolygonBbox(target.polygon, d.polygon);
+          final cx = unionPoly.fold<double>(0, (s, p) => s + p[0]) /
+              math.max(1, unionPoly.length);
+          final cy = unionPoly.fold<double>(0, (s, p) => s + p[1]) /
+              math.max(1, unionPoly.length);
+          final merged = SplitDishBox(
+            id: target.id,
+            sourceCrop: target.sourceCrop,
+            text: '${target.japanese} ${d.japanese}',
+            isVertical: target.isVertical,
+            polygon: unionPoly,
+            cx: cx,
+            cy: cy,
+            mergedFromIds: [...target.mergedIds, ...d.mergedIds],
+            translationOverride: [target.translation, d.translation]
+                .where((s) => s.isNotEmpty)
+                .join(' — '),
+          );
+          setState(() {
+            _dishes = _dishes
+                .where((x) => x.id != d.id)
+                .map((x) => x.id == target.id ? merged : x)
+                .toList(growable: false);
+            _pendingMergeTargetDish = null;
+          });
+          _openOrderForDish(merged);
+          return;
+        }
+      }
+      return;
+    }
+
+    // 3. Normal mode: tap any dish box -> open 40% panel & scroll to top
+    for (final d in _dishes) {
+      if (pointInPolygon(srcPt, d.polygon)) {
+        setState(() {
+          _selectedDishId = d.id;
+          _panelOpen = true;
+        });
+        return;
+      }
+    }
+  }
+
+  Future<String?> _handleAppleTranslateDish(SplitDishBox dish) async {
+    final backend = widget.backend;
+    if (backend is IosCoreMLBackend) {
+      return backend.translateSingleWithApple(
+        dish.japanese,
+        targetLanguage: _settings.targetLanguage,
+      );
+    }
+    return null;
+  }
+
+  Future<List<Map<String, String>>> _handleSearchMaskPattern(
+    String pattern,
+  ) async {
+    final backend = widget.backend;
+    if (backend is IosCoreMLBackend) {
+      return backend.searchMaskedPattern(
+        pattern,
+        targetLanguage: _settings.targetLanguage,
+      );
+    }
+    return const [];
+  }
+
+  void _handleApplyMaskResult(
+    SplitDishBox dish,
+    String newJp,
+    String? newTranslation,
+  ) {
+    setState(() {
+      _dishes = _dishes.map((d) {
+        if (d.id != dish.id) return d;
+        return SplitDishBox(
+          id: d.id,
+          sourceCrop: d.sourceCrop,
+          text: newJp,
+          isVertical: d.isVertical,
+          polygon: d.polygon,
+          cx: d.cx,
+          cy: d.cy,
+          mergedFromIds: d.mergedIds,
+          translationOverride: newTranslation ?? '',
+        );
+      }).toList(growable: false);
+    });
   }
 
   void _openDiagnostics() {
@@ -681,39 +1062,121 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     );
   }
 
+  int get _orderTotalJpy => _orderEntries.fold<int>(
+        0,
+        (sum, e) => sum + e.unitPriceJpy * e.quantity,
+      );
+
   @override
   Widget build(BuildContext context) {
     final inResultView = _stillImageBytes != null;
     final settingsChanged =
         inResultView && _runSettings != null && _runSettings != _settings;
     final isIosBackend = widget.backend is IosCoreMLBackend;
+    final langShort = _settings.targetLanguage == 'zh-Hans'
+        ? '简'
+        : (_settings.targetLanguage == 'zh-Hant'
+            ? '繁'
+            : _settings.targetLanguage.toUpperCase());
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Menu Camera MVP (Stage 4)'),
+        titleSpacing: 10,
+        title: Row(
+          children: [
+            const Text(
+              'Tanzaku OCR',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+            ),
+            if (_spotlightActive) ...[
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: _spotlightPaused
+                      ? Colors.amberAccent
+                      : const Color(0xFF10B981),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  _spotlightPaused ? 'PAUSED' : 'LIVE',
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
         backgroundColor: const Color(0xFF0F172A),
         foregroundColor: Colors.white,
         actions: [
           if (inResultView && settingsChanged)
             Padding(
-              padding: const EdgeInsets.only(right: 8),
+              padding: const EdgeInsets.only(right: 4),
               child: FilledButton.tonalIcon(
                 key: const Key('reprocess_btn'),
                 onPressed: _onReprocess,
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('Reprocess'),
+                icon: const Icon(Icons.refresh, size: 16),
+                label: const Text('Reprocess', style: TextStyle(fontSize: 12)),
               ),
             ),
+          // Currency selector pill
+          TextButton(
+            key: const Key('currency_hud_btn'),
+            style: TextButton.styleFrom(
+              foregroundColor: const Color(0xFFFDE68A),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(0, 32),
+            ),
+            onPressed: _openCurrencySheet,
+            child: Text(
+              '${currencySpecFor(_settings.preferredCurrency).symbol}${_settings.preferredCurrency}',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+          // Overlay toggle next to language
+          TextButton(
+            key: const Key('overlay_toggle_btn'),
+            style: TextButton.styleFrom(
+              foregroundColor:
+                  _overlayEnabled ? const Color(0xFF38BDF8) : Colors.white54,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(0, 32),
+            ),
+            onPressed: () =>
+                setState(() => _overlayEnabled = !_overlayEnabled),
+            child: Text(
+              _overlayEnabled ? 'Ov ON' : 'Ov OFF',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+            ),
+          ),
+          // Language quick pill
+          TextButton(
+            key: const Key('lang_hud_btn'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              minimumSize: const Size(0, 32),
+            ),
+            onPressed: _cycleLanguage,
+            child: Text(
+              '🌐$langShort',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
           if (isIosBackend)
             IconButton(
               key: const Key('diagnostics_btn'),
-              icon: const Icon(Icons.bug_report_outlined),
+              icon: const Icon(Icons.bug_report_outlined, size: 20),
               tooltip: 'Detector Diagnostics',
               onPressed: _openDiagnostics,
             ),
           IconButton(
             key: const Key('settings_btn'),
-            icon: const Icon(Icons.tune),
+            icon: const Icon(Icons.tune, size: 20),
             tooltip: 'Settings',
             onPressed: _openSettings,
           ),
@@ -724,19 +1187,22 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           Container(
             width: double.infinity,
             color: const Color(0xFF1E293B),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             child: Row(
               children: [
                 Expanded(
                   child: Text(
                     _backendBanner,
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
+                    style: const TextStyle(color: Colors.white70, fontSize: 11),
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Text(
                   'conf=${_settings.yoloConfidence.toStringAsFixed(2)} | ${_settings.decodeMode == "greedy" ? "Greedy" : "CharLM α=${_settings.charLmAlpha.toStringAsFixed(2)}"}',
-                  style: const TextStyle(color: Colors.amberAccent, fontSize: 12),
+                  style: const TextStyle(
+                    color: Colors.amberAccent,
+                    fontSize: 11,
+                  ),
                 ),
               ],
             ),
@@ -746,8 +1212,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
               width: double.infinity,
               color: Colors.red.shade900,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Text(_errorBanner!,
-                  style: const TextStyle(color: Colors.white, fontSize: 13)),
+              child: Text(
+                _errorBanner!,
+                style: const TextStyle(color: Colors.white, fontSize: 13),
+              ),
             ),
           Expanded(
             child: inResultView ? _buildResultView() : _buildPreviewView(),
@@ -763,59 +1231,76 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       child: Column(
         children: [
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                _webcam.buildPreview(),
-                if (_spotlightActive)
-                  IgnorePointer(
-                    child: ValueListenableBuilder<_SpotlightOverlayState>(
-                      valueListenable: _spotlightOverlayNotifier,
-                      builder: (context, ov, _) => CustomPaint(
-                        painter: _SpotlightOverlayPainter(
-                          roi: const Rect.fromLTWH(
-                            _spotRoiX,
-                            _spotRoiY,
-                            _spotRoiW,
-                            _spotRoiH,
+            child: GestureDetector(
+              // Auto-freeze Live Shutter on Tap or Zoom!
+              onTap: () {
+                if (_spotlightActive && !_spotlightPaused) {
+                  _toggleSpotlightPause(forcePause: true);
+                }
+              },
+              onScaleStart: (_) {
+                if (_spotlightActive && !_spotlightPaused) {
+                  _toggleSpotlightPause(forcePause: true);
+                }
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _webcam.buildPreview(),
+                  if (_spotlightActive)
+                    IgnorePointer(
+                      child: ValueListenableBuilder<_SpotlightOverlayState>(
+                        valueListenable: _spotlightOverlayNotifier,
+                        builder: (context, ov, _) => CustomPaint(
+                          painter: _SpotlightOverlayPainter(
+                            roi: const Rect.fromLTWH(
+                              _spotRoiX,
+                              _spotRoiY,
+                              _spotRoiW,
+                              _spotRoiH,
+                            ),
+                            items: ov.items,
+                            isPaused: ov.isPaused,
                           ),
-                          items: ov.items,
-                          isPaused: ov.isPaused,
                         ),
                       ),
                     ),
-                  ),
-                if (_webcam.isReady)
-                  Positioned(
-                    top: 12,
-                    left: 12,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        _spotlightActive
-                            ? 'Live Spotlight • ${_webcam.streamWidth}×${_webcam.streamHeight}'
-                            : 'Live stream: ${_webcam.streamWidth}×${_webcam.streamHeight} (no live inference)',
-                        style:
-                            const TextStyle(color: Colors.white, fontSize: 12),
+                  if (_webcam.isReady)
+                    Positioned(
+                      top: 12,
+                      left: 12,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          _spotlightActive
+                              ? 'Live Shutter • ${_webcam.streamWidth}×${_webcam.streamHeight}'
+                              : 'Camera: ${_webcam.streamWidth}×${_webcam.streamHeight}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                if (_spotlightActive)
-                  Positioned(
-                    left: 14,
-                    right: 14,
-                    bottom: 14,
-                    child: ValueListenableBuilder<_SpotlightCardState>(
-                      valueListenable: _spotlightCardNotifier,
-                      builder: (context, card, _) => _buildSpotlightCard(card),
+                  if (_spotlightActive)
+                    Positioned(
+                      left: 14,
+                      right: 14,
+                      bottom: 14,
+                      child: ValueListenableBuilder<_SpotlightCardState>(
+                        valueListenable: _spotlightCardNotifier,
+                        builder: (context, card, _) => _buildSpotlightCard(card),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
           Container(
@@ -833,13 +1318,15 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     foregroundColor: Colors.white,
                     side: const BorderSide(color: Colors.white54),
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 12),
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
                   ),
                   onPressed: _onImportImage,
                   icon: const Icon(Icons.photo_library_outlined),
                   label: const Text('Import'),
                 ),
-                if (_supportsLiveSpotlight)
+                if (_supportsLiveSpotlight && _settings.liveShutterEnabled)
                   FilledButton.icon(
                     key: const Key('live_spotlight_btn'),
                     style: FilledButton.styleFrom(
@@ -854,14 +1341,18 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                             : const Color(0xFF10B981),
                       ),
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 12),
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
                     ),
                     onPressed: _webcam.isReady ? _toggleSpotlight : null,
-                    icon: Icon(_spotlightActive
-                        ? Icons.center_focus_weak
-                        : Icons.center_focus_strong),
+                    icon: Icon(
+                      _spotlightActive
+                          ? Icons.center_focus_weak
+                          : Icons.center_focus_strong,
+                    ),
                     label: Text(
-                      _spotlightActive ? 'Stop Spotlight' : 'Live Spotlight',
+                      _spotlightActive ? 'Stop Live' : 'Live Shutter',
                       style: const TextStyle(fontWeight: FontWeight.w700),
                     ),
                   ),
@@ -871,12 +1362,16 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     backgroundColor: const Color(0xFF10B981),
                     foregroundColor: Colors.black,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 18, vertical: 12),
+                      horizontal: 18,
+                      vertical: 12,
+                    ),
                   ),
                   onPressed: _webcam.isReady ? _onShutterPressed : null,
                   icon: const Icon(Icons.camera_alt),
-                  label: const Text('Shutter',
-                      style: TextStyle(fontWeight: FontWeight.w700)),
+                  label: const Text(
+                    'Shutter',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
                 ),
               ],
             ),
@@ -917,7 +1412,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
-                  isPaused ? 'Paused • $timingText' : timingText,
+                  isPaused ? 'Frozen (tap Resume) • $timingText' : timingText,
                   style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 11,
@@ -928,12 +1423,10 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
               ),
               InkWell(
                 key: const Key('spotlight_pause_btn'),
-                onTap: _toggleSpotlightPause,
+                onTap: () => _toggleSpotlightPause(),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 2,
-                  ),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   child: Text(
                     isPaused ? 'Resume' : 'Freeze',
                     style: const TextStyle(
@@ -949,14 +1442,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
           const SizedBox(height: 6),
           if (error != null)
             Text(
-              'Spotlight error: $error',
+              'Live Shutter error: $error',
               style: const TextStyle(color: Colors.redAccent, fontSize: 12),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             )
           else if (items.isEmpty)
             const Text(
-              'Aim the green box at menu items and hold steady (~0.5s)...',
+              'Aim at menu items and hold steady (~0.5s)... Tap screen to freeze.',
               style: TextStyle(color: Colors.white60, fontSize: 13),
             )
           else
@@ -970,31 +1463,13 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                     for (var i = 0; i < items.length; i++) ...[
                       if (i > 0)
                         const Divider(height: 10, color: Colors.white12),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.baseline,
-                        textBaseline: TextBaseline.alphabetic,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              items[i].japanese,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (items[i].reading.isNotEmpty) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              '(${items[i].reading})',
-                              style: const TextStyle(
-                                color: Colors.white54,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ],
+                      Text(
+                        items[i].japanese,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                       if (items[i].english.isNotEmpty)
                         Padding(
@@ -1022,10 +1497,21 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     final run = _activeRun;
     final imgBytes = _stillImageBytes!;
     final srcSize = _stillImageSize ?? const Size(1, 1);
+    final isScanning = run == null || !run.isTerminal;
 
     return Column(
       children: [
         _buildTimingHeader(run),
+        if (_pendingPriceTapDish != null)
+          _buildModeBanner(
+            '🎯 Tap a gold price tag on the menu for "${_pendingPriceTapDish!.japanese}"',
+            onCancel: () => setState(() => _pendingPriceTapDish = null),
+          )
+        else if (_pendingMergeTargetDish != null)
+          _buildModeBanner(
+            '＋ Tap another dish box to merge with "${_pendingMergeTargetDish!.japanese}"',
+            onCancel: () => setState(() => _pendingMergeTargetDish = null),
+          ),
         if (run != null && run.status == 'failed')
           Container(
             key: const Key('run_failed_error_banner'),
@@ -1049,43 +1535,99 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                 sourceSize: srcSize,
                 viewportSize: vp,
               );
-              return InteractiveViewer(
-                minScale: 1.0,
-                maxScale: 5.0,
-                child: GestureDetector(
-                  key: const Key('still_image_canvas'),
-                  onTapUp: (details) {
-                    if (run == null || run.crops.isEmpty) return;
-                    final srcPt = xform.viewportToSource(details.localPosition);
-                    for (final c in run.crops) {
-                      if (pointInPolygon(srcPt, c.polygon)) {
-                        _openCropPopup(c);
-                        return;
-                      }
-                    }
-                  },
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      Image.memory(imgBytes, fit: BoxFit.contain),
-                      if (run != null)
-                        CustomPaint(
-                          painter: _BoxesPainter(
-                            crops: run.crops,
-                            transform: xform,
-                            selectedCropId: _selectedCropId,
+              return Stack(
+                children: [
+                  // Fixed full-height InteractiveViewer -> ZERO box drift when 40% panel opens!
+                  Positioned.fill(
+                    child: Container(
+                      color: Colors.black,
+                      child: InteractiveViewer(
+                        minScale: 1.0,
+                        maxScale: 5.0,
+                        child: GestureDetector(
+                          key: const Key('still_image_canvas'),
+                          onTapUp: (details) {
+                            if (_dishes.isEmpty && _prices.isEmpty) return;
+                            final srcPt =
+                                xform.viewportToSource(details.localPosition);
+                            _handleCanvasTap(srcPt);
+                          },
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.memory(imgBytes, fit: BoxFit.contain),
+                              AnimatedBuilder(
+                                animation: Listenable.merge([
+                                  _scanAnimCtrl,
+                                  _shineAnimCtrl,
+                                ]),
+                                builder: (_, _) => CustomPaint(
+                                  painter: _ProductionBoxesPainter(
+                                    dishes: _dishes,
+                                    prices: _prices,
+                                    transform: xform,
+                                    selectedDishId: _selectedDishId,
+                                    visibleSlots: _panelOpen
+                                        ? _visibleSlots
+                                        : const {},
+                                    colorblindMode: _settings.colorblindMode,
+                                    overlayEnabled: _overlayEnabled,
+                                    currency: _settings.preferredCurrency,
+                                    currencyService: _currencyService,
+                                    priceTapMode: _pendingPriceTapDish != null,
+                                    isScanning: isScanning,
+                                    scanProgress: _scanAnimCtrl.value,
+                                    shineProgress: _shineAnimCtrl.isAnimating
+                                        ? _shineAnimCtrl.value
+                                        : -1.0,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                    ],
+                      ),
+                    ),
                   ),
-                ),
+                  // 40%-height slide-up Translation Panel (overlays bottom without resizing canvas)
+                  if (_panelOpen && _dishes.isNotEmpty)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: (vp.height * 0.44).clamp(180.0, vp.height * 0.65),
+                      child: TranslationBottomPanel(
+                        dishes: _dishes,
+                        selectedDishId: _selectedDishId,
+                        colorblindMode: _settings.colorblindMode,
+                        alwaysShowMaskButton: _settings.alwaysShowMaskButton,
+                        orderTotalJpy: _orderTotalJpy,
+                        orderCount: _orderEntries.length,
+                        onVisibleSlotsChanged: (slots) {
+                          if (mounted) setState(() => _visibleSlots = slots);
+                        },
+                        onSelectDish: (id) =>
+                            setState(() => _selectedDishId = id),
+                        onDismiss: () => setState(() {
+                          _panelOpen = false;
+                          _visibleSlots = const {};
+                        }),
+                        onOpenOrderForDish: _openOrderForDish,
+                        onOpenOrderSheet: _openOrderTracker,
+                        onOpenReport: _openReportSheet,
+                        onRequestAppleTranslate: _handleAppleTranslateDish,
+                        onSearchMaskPattern: _handleSearchMaskPattern,
+                        onApplyMaskResult: _handleApplyMaskResult,
+                      ),
+                    ),
+                ],
               );
             },
           ),
         ),
         Container(
           color: const Color(0xFF0F172A),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           child: Row(
             children: [
               OutlinedButton.icon(
@@ -1095,29 +1637,70 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
                   side: const BorderSide(color: Colors.white54),
                 ),
                 onPressed: _onRetake,
-                icon: const Icon(Icons.camera_alt_outlined),
+                icon: const Icon(Icons.camera_alt_outlined, size: 18),
                 label: const Text('Retake'),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               if (run != null && !run.isTerminal)
                 FilledButton.tonalIcon(
                   key: const Key('cancel_run_btn'),
                   onPressed: _onCancelRun,
-                  icon: const Icon(Icons.stop_circle_outlined),
+                  icon: const Icon(Icons.stop_circle_outlined, size: 18),
                   label: const Text('Cancel'),
                 ),
               const Spacer(),
-              if (run != null && run.status == 'completed')
-                Text(
-                  run.crops.isEmpty
-                      ? 'No menu text lines detected'
-                      : 'Tap any highlighted box for cached JP + English',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+              if (_dishes.isNotEmpty && !_panelOpen)
+                FilledButton.tonalIcon(
+                  key: const Key('open_panel_btn'),
+                  onPressed: () => setState(() {
+                    _panelOpen = true;
+                    _selectedDishId ??= _dishes.first.id;
+                  }),
+                  icon: const Icon(Icons.list_alt, size: 16),
+                  label: Text('Menu (${_dishes.length})'),
                 ),
+              if (_orderEntries.isNotEmpty) ...[
+                const SizedBox(width: 6),
+                FilledButton(
+                  key: const Key('footer_order_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF065F46),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: _openOrderTracker,
+                  child: Text('🧾 ¥$_orderTotalJpy'),
+                ),
+              ],
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildModeBanner(String text, {required VoidCallback onCancel}) {
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFF0369A1),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: onCancel,
+            child: const Text('Cancel', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1146,17 +1729,17 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
       return Container(
         width: double.infinity,
         color: const Color(0xFFF1F5F9),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               'Client $_clientActionLabel: $clientText (uploading...)',
               key: const Key('client_end_to_end_text'),
-              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
             ),
             const SizedBox(height: 4),
-            const LinearProgressIndicator(minHeight: 4),
+            const LinearProgressIndicator(minHeight: 3),
           ],
         ),
       );
@@ -1170,96 +1753,95 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
     final srvReqText = srvReqMs != null
         ? '${(srvReqMs / 1000.0).toStringAsFixed(2)}s'
         : 'running (${run.stage})...';
-    final srvPipeText = srvPipeMs != null
-        ? '${(srvPipeMs / 1000.0).toStringAsFixed(2)}s'
-        : '...';
+    final srvPipeText =
+        srvPipeMs != null ? '${(srvPipeMs / 1000.0).toStringAsFixed(2)}s' : '...';
     final cacheBadge = _formatCacheBadge(run);
 
     return Container(
       width: double.infinity,
       color: const Color(0xFFF1F5F9),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Wrap(
-            spacing: 12,
-            runSpacing: 4,
+            spacing: 10,
+            runSpacing: 3,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 'Client $_clientActionLabel: $clientText',
                 key: const Key('client_end_to_end_text'),
                 style:
-                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
               ),
               Text(
                 'Server Req: $srvReqText (Pipeline: $srvPipeText)',
                 key: const Key('page_total_time_text'),
                 style:
-                    const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
               ),
               Container(
                 key: const Key('cache_status_badge'),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
                   color: run.reusedCachedLogits
                       ? const Color(0xFFDCFCE7)
                       : const Color(0xFFE2E8F0),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
                   cacheBadge,
                   style: const TextStyle(
-                      fontSize: 11, fontWeight: FontWeight.w600),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
               Text(
-                'Lines: $doneN/$totalN (${c.totalWindows} win${c.failedCrops > 0 ? ", ${c.failedCrops} failed" : ""})',
-                style: const TextStyle(fontSize: 13),
+                'Lines: $doneN/$totalN',
+                style: const TextStyle(fontSize: 12),
               ),
               TextButton.icon(
                 key: const Key('toggle_timings_btn'),
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 26),
+                ),
                 onPressed: () =>
                     setState(() => _timingsExpanded = !_timingsExpanded),
                 icon: Icon(
-                    _timingsExpanded ? Icons.expand_less : Icons.expand_more,
-                    size: 18),
-                label: const Text('Details'),
+                  _timingsExpanded ? Icons.expand_less : Icons.expand_more,
+                  size: 16,
+                ),
+                label: const Text('Details', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),
           if (!run.isTerminal)
             LinearProgressIndicator(
               value: totalN > 0 ? doneN / totalN : null,
-              minHeight: 4,
+              minHeight: 3,
             ),
           if (_timingsExpanded) ...[
-            const Divider(height: 12),
+            const Divider(height: 10),
             Wrap(
-              spacing: 16,
+              spacing: 14,
               runSpacing: 4,
               children: [
                 Text(
                   'Client Monotonic (ms): action=$_clientActionLabel | capture/encode=${_clientCaptureEncodeMs?.toStringAsFixed(1) ?? "-"} | uploadAck=${_clientUploadAckMs?.toStringAsFixed(1) ?? "-"} | endToEnd=${liveClientMs?.toStringAsFixed(1) ?? "-"}',
                   key: const Key('client_timing_details_text'),
-                  style: const TextStyle(fontSize: 12),
+                  style: const TextStyle(fontSize: 11),
                 ),
                 Text(
-                    'Status: ${run.status} (${run.coldOrWarm}, ${run.cacheStatus})',
-                    style: const TextStyle(fontSize: 12)),
+                  'Status: ${run.status} (${run.coldOrWarm}, ${run.cacheStatus})',
+                  style: const TextStyle(fontSize: 11),
+                ),
                 Text(
-                    'Capture: stream ${run.capture.streamWidth}×${run.capture.streamHeight} (rot=${run.capture.streamRotation}°) / saved ${run.capture.savedWidth}×${run.capture.savedHeight} (parity=${run.capture.streamSavedParity}, ${run.capture.streamSavedParityMode})',
-                    style: const TextStyle(fontSize: 12)),
-                Text(
-                    'Hardware: ${run.deviceName} (${run.precision.toUpperCase()}) • ${run.backendId}',
-                    style: const TextStyle(fontSize: 12)),
-                Text(
-                    'Server Monotonic (ms): reqTotal=${srvReqMs ?? "-"} | pipelineWall=${srvPipeMs ?? "-"} | ingest=${t.requestIngestMs} (read=${t.requestReadMs}, dec=${t.decodeNormalizeMs}, persist=${t.persistMs}) | queue=${t.queueWaitMs} | cold=${t.coldLoadMs} | detect=${t.detectMs} | post=${t.postprocessMs} | rec=${t.recognizeMs}${t.recognizeBreakdown != null ? ' [${t.recognizeBreakdown}]' : ''} | lm=${t.decodeMs} | lookup=${t.lookupMs} | first=${t.firstResultMs ?? "-"} | sumCrop=${t.summedCropWorkMs}',
-                    style: const TextStyle(fontSize: 12)),
-                Text(
-                    'Detections: raw=${c.rawDetections} → post=${c.postprocessedLines} | runId=${run.runId} | configId=${run.configId}',
-                    style: const TextStyle(fontSize: 12)),
+                  'Server Monotonic (ms): reqTotal=${srvReqMs ?? "-"} | pipelineWall=${srvPipeMs ?? "-"} | detect=${t.detectMs} | post=${t.postprocessMs} | rec=${t.recognizeMs} | lm=${t.decodeMs} | lookup=${t.lookupMs}',
+                  style: const TextStyle(fontSize: 11),
+                ),
               ],
             ),
           ],
@@ -1269,56 +1851,258 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen> {
   }
 }
 
-class _BoxesPainter extends CustomPainter {
-  const _BoxesPainter({
-    required this.crops,
+class _ProductionBoxesPainter extends CustomPainter {
+  const _ProductionBoxesPainter({
+    required this.dishes,
+    required this.prices,
     required this.transform,
-    required this.selectedCropId,
+    required this.selectedDishId,
+    required this.visibleSlots,
+    required this.colorblindMode,
+    required this.overlayEnabled,
+    required this.currency,
+    required this.currencyService,
+    required this.priceTapMode,
+    required this.isScanning,
+    required this.scanProgress,
+    required this.shineProgress,
   });
 
-  final List<CropResult> crops;
+  final List<SplitDishBox> dishes;
+  final List<SplitPriceBox> prices;
   final ImageViewportTransform transform;
-  final String? selectedCropId;
+  final String? selectedDishId;
+  final Map<String, int> visibleSlots;
+  final bool colorblindMode;
+  final bool overlayEnabled;
+  final String currency;
+  final CurrencyRateService currencyService;
+  final bool priceTapMode;
+  final bool isScanning;
+  final double scanProgress;
+  final double shineProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (final c in crops) {
-      if (c.polygon.length < 3) continue;
-      final pts = transform.polygonToViewport(c.polygon);
-      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-      for (var i = 1; i < pts.length; i++) {
-        path.lineTo(pts[i].dx, pts[i].dy);
+    // 1. Draw dish boxes
+    for (final d in dishes) {
+      if (d.polygon.length < 3) continue;
+      final pts = transform.polygonToViewport(d.polygon);
+      final path = _polygonPath(pts);
+      final slot = visibleSlots[d.id];
+      final isSelected = d.id == selectedDishId;
+
+      // Compute first-detection cyan shine wave intensity based on box vertical center
+      double shineAlpha = 0.0;
+      if (shineProgress >= 0.0 && size.height > 0) {
+        final cy =
+            pts.fold<double>(0.0, (s, p) => s + p.dy) / pts.length / size.height;
+        final dist = (shineProgress - cy).abs();
+        if (dist < 0.22) {
+          shineAlpha = (1.0 - dist / 0.22).clamp(0.0, 1.0);
+        }
       }
-      path.close();
 
-      final isSelected = c.cropId == selectedCropId;
-      final isFailed = c.status == 'failed';
-      final strokeColor = isFailed
-          ? Colors.redAccent
-          : (isSelected ? Colors.amberAccent : const Color(0xFF10B981));
+      if (slot != null) {
+        final col =
+            highlightColorForSlot(slot, colorblindMode: colorblindMode);
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = col.withValues(alpha: isSelected ? 0.30 : 0.18)
+            ..style = PaintingStyle.fill,
+        );
+        // Dark contrast halo + vivid colored border
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.65)
+            ..strokeWidth = (isSelected ? 5.2 : 4.0)
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = col
+            ..strokeWidth = (isSelected ? 3.2 : 2.4)
+            ..style = PaintingStyle.stroke,
+        );
+        if (colorblindMode) {
+          _drawCornerBadge(canvas, pts.first, '${slot + 1}', col);
+        }
+      } else {
+        // High-contrast pearl-white default box with dark halo (distinct from all 5 highlight colors)
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = Colors.black.withValues(alpha: 0.60)
+            ..strokeWidth = 3.2
+            ..style = PaintingStyle.stroke,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0xFFF8FAFC)
+            ..strokeWidth = 1.6
+            ..style = PaintingStyle.stroke,
+        );
+      }
 
+      if (shineAlpha > 0.02) {
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0xFF22D3EE).withValues(alpha: shineAlpha * 0.45)
+            ..style = PaintingStyle.fill,
+        );
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = const Color(0xFF22D3EE).withValues(alpha: shineAlpha)
+            ..strokeWidth = 3.0
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      if (overlayEnabled && d.translation.isNotEmpty) {
+        _drawOverlayPill(canvas, pts, d.translation);
+      }
+    }
+
+    // 2. Draw individual price boxes (dashed gold; highlighted when in Tap Price Tag mode)
+    for (final p in prices) {
+      if (p.polygon.length < 3) continue;
+      final pts = transform.polygonToViewport(p.polygon);
+      final path = _polygonPath(pts);
+      final gold =
+          priceTapMode ? const Color(0xFFFDE047) : const Color(0xFFF59E0B);
       canvas.drawPath(
         path,
         Paint()
-          ..color = strokeColor.withValues(alpha: isSelected ? 0.30 : 0.14)
+          ..color = gold.withValues(alpha: priceTapMode ? 0.28 : 0.14)
           ..style = PaintingStyle.fill,
       );
       canvas.drawPath(
         path,
         Paint()
-          ..color = strokeColor
-          ..strokeWidth = isSelected ? 3.0 : 1.8
+          ..color = gold
+          ..strokeWidth = priceTapMode ? 2.6 : 1.5
           ..style = PaintingStyle.stroke,
+      );
+
+      // Currency overwrite on price box ONLY if > 90% confidence & non-JPY selected
+      if (currency != 'JPY' && p.confidence > 0.90) {
+        final label = currencyService.formatJpy(p.priceJpy, currency);
+        _drawPriceBadge(canvas, pts, label);
+      }
+    }
+
+    // 3. Cyan top-to-bottom scanning beam while processing
+    if (isScanning && size.height > 0) {
+      final y = scanProgress * size.height;
+      final gradRect = Rect.fromLTWH(0, y - 28, size.width, 32);
+      canvas.drawRect(
+        gradRect,
+        Paint()
+          ..shader = const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x0022D3EE), Color(0x8822D3EE)],
+          ).createShader(gradRect),
+      );
+      canvas.drawLine(
+        Offset(0, y),
+        Offset(size.width, y),
+        Paint()
+          ..color = const Color(0xFF22D3EE)
+          ..strokeWidth = 2.6,
       );
     }
   }
 
+  Path _polygonPath(List<Offset> pts) {
+    final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+    for (var i = 1; i < pts.length; i++) {
+      path.lineTo(pts[i].dx, pts[i].dy);
+    }
+    path.close();
+    return path;
+  }
+
+  void _drawCornerBadge(Canvas canvas, Offset anchor, String text, Color bg) {
+    const r = 9.0;
+    canvas.drawCircle(anchor, r, Paint()..color = bg);
+    canvas.drawCircle(
+      anchor,
+      r,
+      Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: Colors.black,
+          fontSize: 10,
+          fontWeight: FontWeight.w900,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, anchor - Offset(tp.width / 2, tp.height / 2));
+  }
+
+  void _drawOverlayPill(Canvas canvas, List<Offset> pts, String text) {
+    final minX = pts.map((p) => p.dx).reduce(math.min);
+    final minY = pts.map((p) => p.dy).reduce(math.min);
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: Colors.white,
+          fontSize: 10,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      maxLines: 1,
+      ellipsis: '…',
+      textDirection: TextDirection.ltr,
+    )..layout(maxWidth: 140);
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(minX, minY, tp.width + 8, tp.height + 4),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(rect, Paint()..color = const Color(0xCC0F172A));
+    tp.paint(canvas, Offset(minX + 4, minY + 2));
+  }
+
+  void _drawPriceBadge(Canvas canvas, List<Offset> pts, String text) {
+    final minX = pts.map((p) => p.dx).reduce(math.min);
+    final minY = pts.map((p) => p.dy).reduce(math.min);
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          color: Colors.black,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+        ),
+      ),
+      maxLines: 1,
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final rect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(minX, minY, tp.width + 8, tp.height + 4),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(rect, Paint()..color = const Color(0xFFFDE047));
+    tp.paint(canvas, Offset(minX + 4, minY + 2));
+  }
+
   @override
-  bool shouldRepaint(covariant _BoxesPainter old) =>
-      old.crops != crops ||
-      old.selectedCropId != selectedCropId ||
-      old.transform.scale != transform.scale ||
-      old.transform.offset != transform.offset;
+  bool shouldRepaint(covariant _ProductionBoxesPainter old) => true;
 }
 
 class _SpotlightOverlayPainter extends CustomPainter {
@@ -1340,8 +2124,6 @@ class _SpotlightOverlayPainter extends CustomPainter {
       roi.width * size.width,
       roi.height * size.height,
     );
-
-    // Dim surround outside the spotlight reticle.
     final overlayPath = Path()
       ..addRect(Offset.zero & size)
       ..addRRect(RRect.fromRectAndRadius(box, const Radius.circular(14)))
@@ -1350,8 +2132,6 @@ class _SpotlightOverlayPainter extends CustomPainter {
       overlayPath,
       Paint()..color = Colors.black.withValues(alpha: 0.48),
     );
-
-    // Draw live detected polygons inside the preview.
     for (final item in items) {
       if (item.normalizedPolygon.length < 3) continue;
       final path = Path()
@@ -1380,8 +2160,6 @@ class _SpotlightOverlayPainter extends CustomPainter {
           ..style = PaintingStyle.stroke,
       );
     }
-
-    // Crisp corner brackets on the spotlight reticle.
     final borderColor = isPaused ? Colors.amberAccent : const Color(0xFF10B981);
     final bracketPaint = Paint()
       ..color = borderColor
@@ -1389,17 +2167,12 @@ class _SpotlightOverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
     const corner = 22.0;
-
-    // Top-left
     canvas.drawLine(box.topLeft, box.topLeft + const Offset(corner, 0), bracketPaint);
     canvas.drawLine(box.topLeft, box.topLeft + const Offset(0, corner), bracketPaint);
-    // Top-right
     canvas.drawLine(box.topRight, box.topRight + const Offset(-corner, 0), bracketPaint);
     canvas.drawLine(box.topRight, box.topRight + const Offset(0, corner), bracketPaint);
-    // Bottom-left
     canvas.drawLine(box.bottomLeft, box.bottomLeft + const Offset(corner, 0), bracketPaint);
     canvas.drawLine(box.bottomLeft, box.bottomLeft + const Offset(0, -corner), bracketPaint);
-    // Bottom-right
     canvas.drawLine(box.bottomRight, box.bottomRight + const Offset(-corner, 0), bracketPaint);
     canvas.drawLine(box.bottomRight, box.bottomRight + const Offset(0, -corner), bracketPaint);
   }

@@ -1,0 +1,532 @@
+/// Individual Dish & Price Box Splitting, Kanji/Arabic Price Parsing,
+/// Role + Price-Anchor Auto-Merge, and Missing-Dictionary Fraction Calculator.
+library;
+
+import 'dart:math' as math;
+
+import '../models/contracts.dart';
+
+final RegExp kJpCharRe = RegExp(r'[\u3040-\u30ff\u4e00-\u9fffー々]');
+final RegExp kPriceOnlyRe = RegExp(
+  r'^[\s0-9.,，、・¥￥円()（）/\-~〜～+税込税抜YENyen一二三四五六七八九十〇零百千万]+$',
+);
+final RegExp kBrokenZeroPriceRe = RegExp(
+  r'[・…\s,，、]*[〇零0]{2,}\s*(?:円|えん|YEN|yen)',
+);
+final RegExp kPriceTokenRe = RegExp(
+  r'(?:[¥￥]\s*\d[\d,，、\.]{1,}(?:\s*(?:円|えん|YEN|yen|税込|税抜))?)'
+  r'|(?:\d[\d,，、\.]{2,}\s*(?:円|えん|YEN|yen|税込|税抜)?)'
+  r'|(?:[一二三四五六七八九十〇零百千万][一二三四五六七八九十〇零百千万,，、\.・]{1,}\s*(?:円|えん))'
+  r'|(?:[一二三四五六七八九][,，、\.・]?[〇零一二三四五六七八九]{2,})'
+  r'|(?:[一二三四五六七八九][百千][一二三四五六七八九十百〇零]*)',
+);
+
+const Map<String, int> _kKanjiDigit = {
+  '〇': 0, '零': 0, '一': 1, '二': 2, '三': 3, '四': 4,
+  '五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+};
+const Map<String, int> _kKanjiUnit = {
+  '十': 10, '百': 100, '千': 1000, '万': 10000,
+};
+
+const Set<String> _kModifierRoles = {
+  'qualifier',
+  'course_modifier',
+  'proper_origin',
+};
+const Set<String> _kDishRoles = {
+  'dish',
+  'ingredient',
+};
+final RegExp _kSectionHeaderRe = RegExp(r'(?:もの|類|の部|一品|おつまみ|お飲物|ドリンク)$');
+
+/// Parse an Arabic or Kanji Japanese price token (including , ， 、 . ・ separators) into JPY.
+int? parseJpyPrice(String token) {
+  final s = token.replaceAll(
+    RegExp(r'[\s,，、\.・…¥￥円えんYENyen税込税抜()（）]'),
+    '',
+  );
+  if (s.isEmpty) return null;
+  if (RegExp(r'^\d+$').hasMatch(s)) {
+    final val = int.tryParse(s);
+    if (val != null && val >= 50 && val <= 200000) return val;
+    return null;
+  }
+  // Positional kanji digits (e.g. 八五〇 -> 850, 二〇〇〇 -> 2000)
+  var allDigits = true;
+  for (var i = 0; i < s.length; i++) {
+    if (!_kKanjiDigit.containsKey(s[i])) {
+      allDigits = false;
+      break;
+    }
+  }
+  if (allDigits) {
+    var val = 0;
+    for (var i = 0; i < s.length; i++) {
+      val = val * 10 + _kKanjiDigit[s[i]]!;
+    }
+    return (val >= 50 && val <= 200000) ? val : null;
+  }
+  // Standard kanji numerals (e.g. 五百八十 -> 580, 千二百 -> 1200)
+  var total = 0;
+  var cur = 0;
+  for (var i = 0; i < s.length; i++) {
+    final ch = s[i];
+    if (_kKanjiDigit.containsKey(ch)) {
+      cur = _kKanjiDigit[ch]!;
+    } else if (_kKanjiUnit.containsKey(ch)) {
+      final u = _kKanjiUnit[ch]!;
+      if (u == 10000) {
+        total = (total + (cur == 0 ? 1 : cur)) * 10000;
+        cur = 0;
+      } else {
+        total += (cur == 0 ? 1 : cur) * u;
+        cur = 0;
+      }
+    } else {
+      return null;
+    }
+  }
+  total += cur;
+  return (total >= 50 && total <= 200000) ? total : null;
+}
+
+class SplitPriceBox {
+  const SplitPriceBox({
+    required this.id,
+    required this.sourceCropId,
+    required this.rawText,
+    required this.priceJpy,
+    required this.confidence,
+    required this.isVertical,
+    required this.polygon,
+    required this.cx,
+    required this.cy,
+  });
+
+  final String id;
+  final String sourceCropId;
+  final String rawText;
+  final int priceJpy;
+  final double confidence;
+  final bool isVertical;
+  final List<List<double>> polygon;
+  final double cx;
+  final double cy;
+}
+
+class SplitDishBox {
+  const SplitDishBox({
+    required this.id,
+    required this.sourceCrop,
+    required this.text,
+    required this.isVertical,
+    required this.polygon,
+    required this.cx,
+    required this.cy,
+    this.mergedFromIds = const [],
+    this.translationOverride,
+  });
+
+  final String id;
+  final CropResult sourceCrop;
+  final String text;
+  final bool isVertical;
+  final List<List<double>> polygon;
+  final double cx;
+  final double cy;
+  final List<String> mergedFromIds;
+  final String? translationOverride;
+
+  String get japanese => text;
+  String get translation =>
+      translationOverride ?? (sourceCrop.translation?.primaryEnglish ?? '');
+  double get confidence => sourceCrop.confidence;
+  List<String> get mergedIds =>
+      mergedFromIds.isEmpty ? <String>[id] : mergedFromIds;
+}
+
+/// Union bounding-box quad of two polygons (used for manual & auto box merging).
+List<List<double>> unionPolygonBbox(
+  List<List<double>> a,
+  List<List<double>> b,
+) {
+  final pts = [...a, ...b];
+  if (pts.isEmpty) return const [];
+  var minX = pts.first[0];
+  var maxX = pts.first[0];
+  var minY = pts.first[1];
+  var maxY = pts.first[1];
+  for (final p in pts) {
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  }
+  return [
+    [minX, minY],
+    [maxX, minY],
+    [maxX, maxY],
+    [minX, maxY],
+  ];
+}
+
+class SplitMenuResult {
+  const SplitMenuResult({
+    required this.dishes,
+    required this.prices,
+  });
+
+  final List<SplitDishBox> dishes;
+  final List<SplitPriceBox> prices;
+}
+
+String _cleanDishSegment(String raw) {
+  final noZero = raw.replaceAll(kBrokenZeroPriceRe, '');
+  return noZero
+      .replaceAll(RegExp(r'^[ ・….\-~〜～¥￥/()（）,，、]+'), '')
+      .replaceAll(RegExp(r'[ ・….\-~〜～¥￥/()（）,，、]+$'), '');
+}
+
+List<List<double>> _slicePoly(
+  List<List<double>> pts,
+  bool isVertical,
+  int c0,
+  int c1,
+  int totalLen,
+) {
+  if (pts.isEmpty) return pts;
+  final axis = isVertical ? 1 : 0;
+  var lo = double.infinity;
+  var hi = -double.infinity;
+  for (final p in pts) {
+    if (p[axis] < lo) lo = p[axis];
+    if (p[axis] > hi) hi = p[axis];
+  }
+  final span = math.max(1.0, hi - lo);
+  final n = math.max(1, totalLen);
+  final f0 = (c0 / n).clamp(0.0, 0.95);
+  final f1 = (c1 / n).clamp(f0 + 0.08, 1.0);
+  final clipLo = lo + f0 * span;
+  final clipHi = lo + f1 * span;
+  return pts.map((p) {
+    final nx = axis == 0 ? p[0].clamp(clipLo, clipHi) : p[0];
+    final ny = axis == 1 ? p[1].clamp(clipLo, clipHi) : p[1];
+    return <double>[nx, ny];
+  }).toList(growable: false);
+}
+
+({double cx, double cy}) _centroid(List<List<double>> pts) {
+  if (pts.isEmpty) return (cx: 0.0, cy: 0.0);
+  var sx = 0.0;
+  var sy = 0.0;
+  for (final p in pts) {
+    sx += p[0];
+    sy += p[1];
+  }
+  return (cx: sx / pts.length, cy: sy / pts.length);
+}
+
+/// Split completed `CropResult`s into individual dish boxes and individual price boxes,
+/// then run conservative Role + Price-Anchor auto-merge on pure modifier lines.
+SplitMenuResult splitDishesAndPrices(
+  List<CropResult> crops, {
+  required double imageWidth,
+  required double imageHeight,
+  bool enableAutoMerge = true,
+}) {
+  final dishes = <SplitDishBox>[];
+  final prices = <SplitPriceBox>[];
+  final w = math.max(1.0, imageWidth);
+  final h = math.max(1.0, imageHeight);
+
+  for (final crop in crops) {
+    if (crop.status != 'completed') continue;
+    final s = crop.decodedOcr.trim();
+    if (s.isEmpty || crop.polygon.isEmpty) continue;
+    final isVert = crop.orientation == 'vertical';
+    final matches = kPriceTokenRe
+        .allMatches(s)
+        .where((m) => parseJpyPrice(m.group(0) ?? '') != null)
+        .toList(growable: false);
+
+    if (matches.isEmpty) {
+      final cleaned = _cleanDishSegment(s);
+      if (cleaned.isEmpty || kPriceOnlyRe.hasMatch(cleaned) || !kJpCharRe.hasMatch(cleaned)) {
+        continue;
+      }
+      var poly = crop.polygon;
+      if (cleaned != s) {
+        final c0 = math.max(0, s.indexOf(cleaned));
+        poly = _slicePoly(crop.polygon, isVert, c0, c0 + cleaned.length, s.length);
+      }
+      final ctr = _centroid(poly);
+      dishes.add(SplitDishBox(
+        id: crop.cropId,
+        sourceCrop: crop,
+        text: cleaned,
+        isVertical: isVert,
+        polygon: poly,
+        cx: ctr.cx / w,
+        cy: ctr.cy / h,
+      ));
+      continue;
+    }
+
+    var cur = 0;
+    var subIdx = 0;
+    for (final m in matches) {
+      if (m.start > cur) {
+        final seg = _cleanDishSegment(s.substring(cur, m.start));
+        if (seg.isNotEmpty && kJpCharRe.hasMatch(seg) && !kPriceOnlyRe.hasMatch(seg)) {
+          final poly = _slicePoly(crop.polygon, isVert, cur, m.start, s.length);
+          final ctr = _centroid(poly);
+          dishes.add(SplitDishBox(
+            id: '${crop.cropId}_d${subIdx++}',
+            sourceCrop: crop,
+            text: seg,
+            isVertical: isVert,
+            polygon: poly,
+            cx: ctr.cx / w,
+            cy: ctr.cy / h,
+          ));
+        }
+      }
+      final rawTok = (m.group(0) ?? '').trim();
+      final val = parseJpyPrice(rawTok);
+      if (val != null) {
+        final poly = _slicePoly(crop.polygon, isVert, m.start, m.end, s.length);
+        final ctr = _centroid(poly);
+        prices.add(SplitPriceBox(
+          id: 'p_${prices.length}_${crop.cropId}',
+          sourceCropId: crop.cropId,
+          rawText: rawTok,
+          priceJpy: val,
+          confidence: crop.confidence,
+          isVertical: isVert,
+          polygon: poly,
+          cx: ctr.cx / w,
+          cy: ctr.cy / h,
+        ));
+      }
+      cur = m.end;
+    }
+
+    if (cur < s.length) {
+      final seg = _cleanDishSegment(s.substring(cur));
+      if (seg.isNotEmpty && kJpCharRe.hasMatch(seg) && !kPriceOnlyRe.hasMatch(seg)) {
+        final poly = _slicePoly(crop.polygon, isVert, cur, s.length, s.length);
+        final ctr = _centroid(poly);
+        dishes.add(SplitDishBox(
+          id: '${crop.cropId}_d${subIdx++}',
+          sourceCrop: crop,
+          text: seg,
+          isVertical: isVert,
+          polygon: poly,
+          cx: ctr.cx / w,
+          cy: ctr.cy / h,
+        ));
+      }
+    }
+  }
+
+  final finalDishes = enableAutoMerge
+      ? autoMergeModifierDishes(dishes, prices, imageWidth: w, imageHeight: h)
+      : dishes;
+  return SplitMenuResult(dishes: finalDishes, prices: prices);
+}
+
+/// Find the closest aligned high-confidence (`> 0.90`) price box for a dish.
+SplitPriceBox? findAutoPairedPrice(
+  SplitDishBox dish,
+  List<SplitPriceBox> prices, {
+  double minConfidence = 0.90,
+}) {
+  SplitPriceBox? best;
+  var bestScore = double.infinity;
+  for (final pr in prices) {
+    if (pr.confidence <= minConfidence) continue;
+    final dx = pr.cx - dish.cx;
+    final dy = pr.cy - dish.cy;
+    if (dish.isVertical) {
+      if (dx.abs() > 0.14 || dy < -0.06 || dy > 0.48) continue;
+      final sc = dx.abs() * 3.5 + dy.abs();
+      if (sc < bestScore) {
+        bestScore = sc;
+        best = pr;
+      }
+    } else {
+      if (dy.abs() > 0.08 || dx < -0.05 || dx > 0.58) continue;
+      final sc = dy.abs() * 4.0 + dx.abs();
+      if (sc < bestScore) {
+        bestScore = sc;
+        best = pr;
+      }
+    }
+  }
+  return best;
+}
+
+({double x0, double y0, double x1, double y1}) _aabb(List<List<double>> pts) {
+  var x0 = double.infinity, y0 = double.infinity;
+  var x1 = -double.infinity, y1 = -double.infinity;
+  for (final p in pts) {
+    if (p[0] < x0) x0 = p[0];
+    if (p[0] > x1) x1 = p[0];
+    if (p[1] < y0) y0 = p[1];
+    if (p[1] > y1) y1 = p[1];
+  }
+  return (x0: x0, y0: y0, x1: x1, y1: y1);
+}
+
+bool _isPureModifier(SplitDishBox box) {
+  if (_kSectionHeaderRe.hasMatch(box.text)) return false;
+  final comps = box.sourceCrop.translation?.components ?? const <TranslationComponent>[];
+  if (comps.isEmpty) return false;
+  var hasModifier = false;
+  for (final c in comps) {
+    if (c.kind == 'particle' || c.kind == 'symbol') continue;
+    if (_kDishRoles.contains(c.semanticRole) || c.semanticRole == 'meta_notice') {
+      return false;
+    }
+    if (_kModifierRoles.contains(c.semanticRole)) {
+      hasModifier = true;
+    }
+  }
+  return hasModifier;
+}
+
+bool _isMainDish(SplitDishBox box) {
+  final comps = box.sourceCrop.translation?.components ?? const <TranslationComponent>[];
+  if (comps.isEmpty) return true;
+  return comps.any((c) => _kDishRoles.contains(c.semanticRole));
+}
+
+/// Conservative Role + Price-Anchor Auto-Merge:
+/// Merges a pure non-dish modifier (with NO aligned price) into its immediately adjacent
+/// dish/ingredient neighbor (WITH an aligned price), skipping section headers and large-font titles.
+List<SplitDishBox> autoMergeModifierDishes(
+  List<SplitDishBox> dishes,
+  List<SplitPriceBox> prices, {
+  required double imageWidth,
+  required double imageHeight,
+}) {
+  if (dishes.length < 2) return dishes;
+  final consumed = <int>{};
+  final mergedInto = <int, List<int>>{};
+
+  for (var i = 0; i < dishes.length; i++) {
+    final mod = dishes[i];
+    if (!_isPureModifier(mod)) continue;
+    // Price-Anchor Guard: if modifier has its OWN aligned price (e.g. 特選 3,500円), never merge!
+    if (findAutoPairedPrice(mod, prices, minConfidence: 0.50) != null) continue;
+
+    final ba = _aabb(mod.polygon);
+    final modThick = mod.isVertical ? (ba.x1 - ba.x0) : (ba.y1 - ba.y0);
+
+    var bestJ = -1;
+    var bestGap = double.infinity;
+
+    for (var j = 0; j < dishes.length; j++) {
+      if (i == j || consumed.contains(j)) continue;
+      final target = dishes[j];
+      if (target.isVertical != mod.isVertical) continue;
+      if (!_isMainDish(target)) continue;
+      // Require target to have an aligned price (Price-Anchor Guard)
+      if (findAutoPairedPrice(target, prices, minConfidence: 0.50) == null) continue;
+
+      final bb = _aabb(target.polygon);
+      final tgtThick = target.isVertical ? (bb.x1 - bb.x0) : (bb.y1 - bb.y0);
+      // Header font-size guard
+      if (modThick > 1.35 * math.max(1.0, tgtThick)) continue;
+
+      if (mod.isVertical) {
+        // Vertical Japanese reads right-to-left: modifier sits immediately to the RIGHT of dish
+        final gap = ba.x0 - bb.x1;
+        if (gap < -0.35 * tgtThick || gap > 0.65 * tgtThick) continue;
+        final ov = math.min(ba.y1, bb.y1) - math.max(ba.y0, bb.y0);
+        final minSpan = math.max(1.0, math.min(ba.y1 - ba.y0, bb.y1 - bb.y0));
+        if (ov / minSpan < 0.50) continue;
+        if (gap.abs() < bestGap) {
+          bestGap = gap.abs();
+          bestJ = j;
+        }
+      } else {
+        // Horizontal Japanese reads top-to-bottom: modifier sits immediately ABOVE dish
+        final gap = bb.y0 - ba.y1;
+        if (gap < -0.35 * tgtThick || gap > 0.65 * tgtThick) continue;
+        final ov = math.min(ba.x1, bb.x1) - math.max(ba.x0, bb.x0);
+        final minSpan = math.max(1.0, math.min(ba.x1 - ba.x0, bb.x1 - bb.x0));
+        if (ov / minSpan < 0.50) continue;
+        if (gap.abs() < bestGap) {
+          bestGap = gap.abs();
+          bestJ = j;
+        }
+      }
+    }
+
+    if (bestJ >= 0) {
+      consumed.add(i);
+      mergedInto.putIfAbsent(bestJ, () => <int>[]).add(i);
+    }
+  }
+
+  if (consumed.isEmpty) return dishes;
+  final out = <SplitDishBox>[];
+  for (var j = 0; j < dishes.length; j++) {
+    if (consumed.contains(j)) continue;
+    final base = dishes[j];
+    final modIdxs = mergedInto[j];
+    if (modIdxs == null || modIdxs.isEmpty) {
+      out.add(base);
+      continue;
+    }
+    final allPts = <List<double>>[...base.polygon];
+    final prefixTexts = <String>[];
+    final mergedIds = <String>[base.id];
+    for (final mi in modIdxs) {
+      allPts.addAll(dishes[mi].polygon);
+      prefixTexts.add(dishes[mi].text);
+      mergedIds.add(dishes[mi].id);
+    }
+    final ub = _aabb(allPts);
+    final unionPoly = <List<double>>[
+      [ub.x0, ub.y0],
+      [ub.x1, ub.y0],
+      [ub.x1, ub.y1],
+      [ub.x0, ub.y1],
+    ];
+    final ctr = _centroid(unionPoly);
+    out.add(SplitDishBox(
+      id: base.id,
+      sourceCrop: base.sourceCrop,
+      text: '${prefixTexts.join(' ')} ${base.text}'.trim(),
+      isVertical: base.isVertical,
+      polygon: unionPoly,
+      cx: ctr.cx / math.max(1.0, imageWidth),
+      cy: ctr.cy / math.max(1.0, imageHeight),
+      mergedFromIds: mergedIds,
+    ));
+  }
+  return out;
+}
+
+/// Fraction of Japanese characters in `jp` that are missing/unmatched in our offline lexicon.
+double computeMissingDictFraction(CropResult crop) {
+  final jpChars = kJpCharRe.allMatches(crop.decodedOcr).length;
+  if (jpChars == 0) return 0.0;
+  final tr = crop.translation;
+  if (tr == null) return 1.0;
+  if (tr.translationStatus == 'exact_db_english' ||
+      tr.translationStatus == 'reviewed_whole_phrase') {
+    return 0.0;
+  }
+  var unknownChars = 0;
+  for (final sp in tr.unknownJpSpans) {
+    unknownChars += kJpCharRe.allMatches(sp).length;
+  }
+  if (unknownChars == 0 && tr.primaryEnglish.trim().isEmpty) {
+    return 1.0;
+  }
+  return (unknownChars / jpChars).clamp(0.0, 1.0);
+}
