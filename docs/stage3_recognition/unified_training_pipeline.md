@@ -94,3 +94,12 @@ Enforced in `src/recognition/trainer_v2.py` and `src/recognition/pipeline.py` (e
 - **No direct all-weight head expansion:** `trainer_v2.py` refuses `row_policy="all"` when `src_num_classes < target_num_classes` unless explicitly overridden, preventing Stage A bypass.
 - **Stage A (4 full epochs, row-only) & receipt:** Pending real crops (`new_character_pending`) are refused from Stage A manifests. Stage A publishes a checksummed `stage_a_receipt.json` bound to `ledger_sha256`, `final_ckpt_sha256` (`raw`), `target_vocab_sha256`, frozen old-weight/147-BN proof, nonzero updates on all new rows, and per-epoch synthetic coverage.
 - **Stage B (2 full epochs, all student weights + BN affine, ONLY 147 BN buffers frozen) & receipt:** Stage B verifies `stage_a_receipt.json` (chained via `"stage_a_receipt_path": "@prev_stage_receipt"` in `pipeline.py`) before any updates, enforces mandatory positive synthetic coverage for all newly added characters, and publishes `stage_b_receipt.json`. If zero TRAIN-only new characters exist (`status="no_new_characters"`), `skip_if_no_new_chars: true` explicitly skips Stage A and records `stage_a_skipped_reason="verified_no_new_characters"`.
+
+## 6. Standing Default Finetuning Recipe (2026-12-13)
+Canonical JSON template: `configs/recognition/default_dbnet_finetune_5ep_recipe.json` (built by `scripts/recognition/build_default_finetune_dbnet_dataset.py`). Unless the user explicitly overrides it, use this recipe for all future recognition finetuning runs over DBNet crops:
+- **Duration:** `5` full epochs (`batch_size=32`, `bf16=true`, `ema_decay=0.999`, `freeze_bn_buffers=true`, `freeze_bn_affine=false`).
+- **Moderate Learning Rate:** `encoder=2e-5`, `projection=3e-5`, `condition=3e-5`, `recurrent=3e-5`, `classifier=3e-5` (cosine schedule with 300-step warmup, `weight_decay=1e-4`).
+- **Data Mix (Positives + Standing 5% Blanks):**
+  - **Positives (`95%` of total):** **`50%` Real DBNet crops / `50%` Synthetic crops**.
+  - **Real DBNet Bucket Weights:** `Gold HW ×5`, `Rank 5 Standard ×4`, `Rank 5 Handwritten ×3`, `Rank 4 Standard ×3`, `Other Rank 3–4 ×1`, **`Unranked / Rank < 3 ×0` (excluded)**.
+  - **Verified Blank Negatives:** standing **`5%`** of total epoch presentations (`proc_blanks` + `real_blanks` + `dbnet_noise_blanks`).

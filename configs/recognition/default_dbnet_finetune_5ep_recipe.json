@@ -1,0 +1,59 @@
+{
+  "name": "default_dbnet_finetune_5ep",
+  "description": "Standing Default Recognition Finetuning Recipe (2026-12-13): 5 epochs over all available DBNet crops (Gold HW x5, Rank 5 Std x4, Rank 5 HW x3, Rank 4 Std x3, Other Rank 3-4 x1, No Unranked), 50% Real / 50% Synthetic positives + standing 5% verified blank negatives, moderate LR (encoder=2e-5, head/conformer=3e-5), pure 3-ch l5_mnv4m_h4_conformer2, frozen BN buffers, bf16.",
+  "schema_version": "recognition_manifest_v1",
+  "default_sampling_policy": {
+    "real_positive_ratio": 0.50,
+    "synthetic_positive_ratio": 0.50,
+    "verified_blank_negative_ratio": 0.05,
+    "real_bucket_weights": {
+      "gold_hw": 5,
+      "r5_std": 4,
+      "r5_hw": 3,
+      "r4_std": 3,
+      "other_r34": 1,
+      "unranked": 0
+    }
+  },
+  "render_jobs": [],
+  "assemble_jobs": [],
+  "stages": [
+    {
+      "stage_name": "l5_v10_default_ft_5ep",
+      "arch_name": "l5_mnv4m_h4_conformer2",
+      "source_ckpt": "D:/profolio/japanese_translation/checkpoints/l5_v09/epoch_03.pt",
+      "source_key": "ema",
+      "expected_source_sha": "cfb89c8708b2ef51e71576aeb3521ae829a0881c446beef909568289064d1b42",
+      "vocab_path": "D:/profolio/japanese_translation/checkpoints/l5_v09/vocab.json",
+      "rendered_manifest": "manifests/train_combined.jsonl",
+      "val_manifest": "manifests/val_3ch.jsonl",
+      "out_dir": "checkpoints/l5_v10_default_ft_5ep",
+      "row_policy": "all",
+      "frozen_modules": [],
+      "freeze_bn_buffers": true,
+      "freeze_bn_affine": false,
+      "module_lrs": {
+        "encoder": 2e-5,
+        "projection": 3e-5,
+        "condition": 3e-5,
+        "recurrent": 3e-5,
+        "classifier": 3e-5
+      },
+      "weight_decay": 0.0001,
+      "epochs": 5,
+      "batch_size": 32,
+      "warmup_steps": 300,
+      "grad_clip_norm": 1.0,
+      "ema_decay": 0.999,
+      "bf16": true,
+      "blank_nll_weight": 1.0,
+      "teacher_kl_weight": 0.0,
+      "expected_negative_fraction": 0.05,
+      "negative_fraction_tolerance": 0.005,
+      "ctc_zero_infinity": false,
+      "strict_finite_loss": true,
+      "preflight_strict": true,
+      "audit_scope": "full"
+    }
+  ]
+}
