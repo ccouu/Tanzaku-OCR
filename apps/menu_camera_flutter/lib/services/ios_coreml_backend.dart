@@ -2019,9 +2019,7 @@ class IosCoreMLBackend implements MenuBackend {
       }
     }
     if (out.length > 1) {
-      // Geometry sort: top-left -> bottom-right (X-axis first if vertical-majority, Y-axis first if horizontal)
       var vertCnt = 0;
-      final centers = <(double cx, double cy)>[];
       for (final it in out) {
         var minX = 1.0, maxX = 0.0, minY = 1.0, maxY = 0.0;
         for (final p in it.normalizedPolygon) {
@@ -2031,29 +2029,12 @@ class IosCoreMLBackend implements MenuBackend {
           if (p[1] > maxY) maxY = p[1];
         }
         if ((maxY - minY) > (maxX - minX) * 1.15) vertCnt++;
-        centers.add(((minX + maxX) * 0.5, (minY + maxY) * 0.5));
       }
-      final isVertMenu = vertCnt > out.length / 2;
-      final idxs = List<int>.generate(out.length, (i) => i);
-      const bandStep = 0.04;
-      idxs.sort((ia, ib) {
-        final a = centers[ia];
-        final b = centers[ib];
-        if (isVertMenu) {
-          final ax = (a.$1 / bandStep).floor();
-          final bx = (b.$1 / bandStep).floor();
-          if (ax != bx) return ax.compareTo(bx);
-          final cyCmp = a.$2.compareTo(b.$2);
-          return cyCmp != 0 ? cyCmp : a.$1.compareTo(b.$1);
-        } else {
-          final ay = (a.$2 / bandStep).floor();
-          final by = (b.$2 / bandStep).floor();
-          if (ay != by) return ay.compareTo(by);
-          final cxCmp = a.$1.compareTo(b.$1);
-          return cxCmp != 0 ? cxCmp : a.$2.compareTo(b.$2);
-        }
-      });
-      return [for (final idx in idxs) out[idx]];
+      return sortByGeometryOverlap<LiveSpotlightItem>(
+        out,
+        polygonOf: (it) => it.normalizedPolygon,
+        isVerticalMenu: vertCnt > out.length / 2,
+      );
     }
     return out;
   }

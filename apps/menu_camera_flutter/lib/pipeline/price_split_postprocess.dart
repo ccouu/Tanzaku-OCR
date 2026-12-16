@@ -306,31 +306,109 @@ List<PreTranslationSubBox> splitDecodedLineIntoSubBoxes(
       : out;
 }
 
-/// Sort dish boxes deterministically by geometry (top-left to bottom-right):
-///   - Vertical-majority menu: sort by X-axis first (quantized columns), then Y-axis.
-///   - Horizontal-majority menu: sort by Y-axis first (quantized rows), then X-axis.
+/// Generic deterministic overlap-chaining geometry sorter:
+///   - Vertical-majority menu: groups into columns by X-interval overlap (`>= 25%` of narrower box),
+///     draining each column top-to-bottom before jumping to the next column (left-to-right).
+///   - Horizontal-majority menu: groups into rows by Y-interval overlap (`>= 25%` of shorter box),
+///     draining each row left-to-right before jumping to the next row (top-to-bottom).
+List<T> sortByGeometryOverlap<T>(
+  List<T> items, {
+  required List<List<double>> Function(T) polygonOf,
+  required bool isVerticalMenu,
+}) {
+  if (items.length <= 1) return List<T>.from(items);
+  final boxes = List.generate(items.length, (i) {
+    final bb = _aabb(polygonOf(items[i]));
+    return (
+      idx: i,
+      p0: isVerticalMenu ? bb.x0 : bb.y0,
+      p1: isVerticalMenu ? bb.x1 : bb.y1,
+      s0: isVerticalMenu ? bb.y0 : bb.x0,
+      s1: isVerticalMenu ? bb.y1 : bb.x1,
+    );
+  });
+
+  final used = List<bool>.filled(items.length, false);
+  final orderedIndices = <int>[];
+
+  bool overlapsPrimary(
+    ({int idx, double p0, double p1, double s0, double s1}) anchor,
+    ({int idx, double p0, double p1, double s0, double s1}) cand,
+  ) {
+    final ov = math.min(anchor.p1, cand.p1) - math.max(anchor.p0, cand.p0);
+    if (ov <= 0) return false;
+    final aLen = math.max(1e-6, anchor.p1 - anchor.p0);
+    final cLen = math.max(1e-6, cand.p1 - cand.p0);
+    // Prevent a wide cross-column header from bridging separate columns/rows together
+    if (cLen > 2.5 * aLen || aLen > 2.5 * cLen) return false;
+    return (ov / math.min(aLen, cLen)) >= 0.25;
+  }
+
+  while (orderedIndices.length < items.length) {
+    // Pick the next unvisited alignment block seed: smallest primary leading edge (p0), tie-break by s0.
+    var seedIdx = -1;
+    for (var i = 0; i < boxes.length; i++) {
+      if (used[i]) continue;
+      if (seedIdx < 0) {
+        seedIdx = i;
+      } else {
+        final a = boxes[i];
+        final b = boxes[seedIdx];
+        if (a.p0 < b.p0 || (a.p0 == b.p0 && a.s0 < b.s0)) {
+          seedIdx = i;
+        }
+      }
+    }
+    if (seedIdx < 0) break;
+
+    // Drain this alignment block by chaining from current box to the next overlapping box
+    // along the secondary axis (Y top->bottom for vertical, X left->right for horizontal).
+    // Only jump to the next alignment block when no overlapping unvisited box remains.
+    final block = <int>[seedIdx];
+    used[seedIdx] = true;
+    var cur = boxes[seedIdx];
+    while (true) {
+      var nextIdx = -1;
+      for (var i = 0; i < boxes.length; i++) {
+        if (used[i]) continue;
+        if (!overlapsPrimary(cur, boxes[i]) && !overlapsPrimary(boxes[seedIdx], boxes[i])) {
+          continue;
+        }
+        if (nextIdx < 0 || boxes[i].s0 < boxes[nextIdx].s0 ||
+            (boxes[i].s0 == boxes[nextIdx].s0 && boxes[i].p0 < boxes[nextIdx].p0)) {
+          nextIdx = i;
+        }
+      }
+      if (nextIdx < 0) break;
+      used[nextIdx] = true;
+      block.add(nextIdx);
+      cur = boxes[nextIdx];
+    }
+
+    block.sort((ia, ib) {
+      final a = boxes[ia];
+      final b = boxes[ib];
+      final sc = a.s0.compareTo(b.s0);
+      return sc != 0 ? sc : a.p0.compareTo(b.p0);
+    });
+    orderedIndices.addAll(block);
+  }
+
+  return [for (final idx in orderedIndices) items[idx]];
+}
+
+/// Sort dish boxes deterministically by overlap-chained geometry blocks (top-left to bottom-right):
+///   - Vertical-majority menu: X-overlapping columns left-to-right, drained top-to-bottom.
+///   - Horizontal-majority menu: Y-overlapping rows top-to-bottom, drained left-to-right.
 List<SplitDishBox> sortDishesByGeometry(List<SplitDishBox> dishes) {
   if (dishes.length <= 1) return dishes;
   final vertCount = dishes.where((d) => d.isVertical).length;
   final isVerticalMenu = vertCount > dishes.length / 2;
-  final sorted = List<SplitDishBox>.from(dishes);
-  const bandStep = 0.04; // 4% page band tolerance for slight camera tilt
-  sorted.sort((a, b) {
-    if (isVerticalMenu) {
-      final axBand = (a.cx / bandStep).floor();
-      final bxBand = (b.cx / bandStep).floor();
-      if (axBand != bxBand) return axBand.compareTo(bxBand);
-      final cyCmp = a.cy.compareTo(b.cy);
-      return cyCmp != 0 ? cyCmp : a.cx.compareTo(b.cx);
-    } else {
-      final ayBand = (a.cy / bandStep).floor();
-      final byBand = (b.cy / bandStep).floor();
-      if (ayBand != byBand) return ayBand.compareTo(byBand);
-      final cxCmp = a.cx.compareTo(b.cx);
-      return cxCmp != 0 ? cxCmp : a.cy.compareTo(b.cy);
-    }
-  });
-  return sorted;
+  return sortByGeometryOverlap<SplitDishBox>(
+    dishes,
+    polygonOf: (d) => d.polygon,
+    isVerticalMenu: isVerticalMenu,
+  );
 }
 
 /// Split completed `CropResult`s into individual dish boxes and individual price boxes,
@@ -445,23 +523,12 @@ SplitMenuResult splitDishesAndPrices(
   final isVertMenu = finalDishes.isNotEmpty
       ? vertCount > finalDishes.length / 2
       : prices.where((p) => p.isVertical).length > prices.length / 2;
-  const bandStep = 0.04;
-  prices.sort((a, b) {
-    if (isVertMenu) {
-      final ax = (a.cx / bandStep).floor();
-      final bx = (b.cx / bandStep).floor();
-      if (ax != bx) return ax.compareTo(bx);
-      final cyCmp = a.cy.compareTo(b.cy);
-      return cyCmp != 0 ? cyCmp : a.cx.compareTo(b.cx);
-    } else {
-      final ay = (a.cy / bandStep).floor();
-      final by = (b.cy / bandStep).floor();
-      if (ay != by) return ay.compareTo(by);
-      final cxCmp = a.cx.compareTo(b.cx);
-      return cxCmp != 0 ? cxCmp : a.cy.compareTo(b.cy);
-    }
-  });
-  return SplitMenuResult(dishes: finalDishes, prices: prices);
+  final finalPrices = sortByGeometryOverlap<SplitPriceBox>(
+    prices,
+    polygonOf: (p) => p.polygon,
+    isVerticalMenu: isVertMenu,
+  );
+  return SplitMenuResult(dishes: finalDishes, prices: finalPrices);
 }
 
 /// Find the closest aligned high-confidence (`> 0.90`) price box for a dish.
