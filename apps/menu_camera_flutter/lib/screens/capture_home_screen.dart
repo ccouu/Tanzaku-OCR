@@ -1170,10 +1170,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     setState(() => _settings = updated);
     await widget.settingsStore.save(updated);
     await widget.backend.setRecognizerVariant(next);
-    if (!mounted) return;
-    if (_activeRun != null) {
-      unawaited(_onReprocess());
-    }
   }
 
   void _openDiagnostics() {
@@ -1240,16 +1236,6 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         backgroundColor: const Color(0xFF0F172A),
         foregroundColor: Colors.white,
         actions: [
-          if (inResultView && settingsChanged)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: FilledButton.tonalIcon(
-                key: const Key('reprocess_btn'),
-                onPressed: _onReprocess,
-                icon: const Icon(Icons.refresh, size: 16),
-                label: const Text('Reprocess', style: TextStyle(fontSize: 12)),
-              ),
-            ),
           // Dual warm-loaded Recognizer Model Switch (L5 <-> L6)
           TextButton(
             key: const Key('model_hud_switch'),
@@ -1342,6 +1328,54 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
       ),
       body: Column(
         children: [
+          if (inResultView && settingsChanged)
+            Container(
+              width: double.infinity,
+              color: const Color(0xFF172554),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _runSettings != null &&
+                              _runSettings!.recognizerVariant !=
+                                  _settings.recognizerVariant
+                          ? 'Switched to ${_settings.recognizerVariant.toUpperCase()} — tap Reprocess to re-run on this image'
+                          : 'Settings changed — tap Reprocess to apply',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    key: const Key('reprocess_btn'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _settings.recognizerVariant == 'l6'
+                          ? const Color(0xFF10B981)
+                          : const Color(0xFF3B82F6),
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 4,
+                      ),
+                      minimumSize: const Size(0, 30),
+                    ),
+                    onPressed: _onReprocess,
+                    icon: const Icon(Icons.refresh, size: 15),
+                    label: Text(
+                      'Reprocess (${_settings.recognizerVariant.toUpperCase()})',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           if (_settings.developerMode)
             Container(
               width: double.infinity,
