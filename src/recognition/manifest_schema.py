@@ -179,7 +179,7 @@ def adapt_legacy_record(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         or (str(raw.get("vlm_verified_by")) if has_explicit_verdict else None)
     )
 
-    return make_manifest_record(
+    rec = make_manifest_record(
         record_id=rec_id,
         original_text=str(orig),
         canonical_text=str(canon),
@@ -206,6 +206,10 @@ def adapt_legacy_record(raw: dict[str, Any], index: int = 0) -> dict[str, Any]:
         recipe_version=raw.get("recipe_version", "legacy_adapted"),
         width_adjustment=raw.get("width_adjustment"),
     )
+    for opt_k in ("crop_x0", "crop_x1", "aug_mode", "mask_rel", "aux_mask_rel"):
+        if raw.get(opt_k) is not None:
+            rec[opt_k] = raw[opt_k]
+    return rec
 
 
 def load_manifest_records(path: Path) -> list[dict[str, Any]]:
@@ -472,21 +476,31 @@ def validate_manifest_preflight(
                 if actual_sha != str(expected_sha):
                     _add_err("image_sha256_mismatch", rid, f"expected {expected_sha}, got {actual_sha}")
 
+            is_vslice = r.get("crop_x1") is not None
+            if is_vslice:
+                cx0 = int(r.get("crop_x0", 0))
+                cx1 = int(r["crop_x1"])
+                if cx0 < 0 or cx1 <= cx0 or cx1 > actual_w:
+                    _add_err("invalid_virtual_slice", rid, f"crop_x0={cx0}, crop_x1={cx1} out of parent actual_w={actual_w}")
+                eff_w = int(bkt if bkt is not None else (phys_w if phys_w is not None else (cx1 - cx0)))
+            else:
+                eff_w = actual_w
+
             if actual_h != target_height:
                 _add_err("invalid_image_height", rid, f"actual_h={actual_h} != target_height={target_height}")
-            if actual_w <= 0 or actual_w > max_width:
-                _add_err("invalid_physical_width", rid, f"actual_w={actual_w} out of bounds (1..{max_width})")
+            if eff_w <= 0 or eff_w > max_width:
+                _add_err("invalid_physical_width", rid, f"actual_w={eff_w} out of bounds (1..{max_width})")
             if vw is None:
                 _add_err("missing_valid_width", rid, "valid_width is None")
                 continue
-            if vw <= 0 or vw > actual_w:
-                _add_err("valid_width_exceeds_physical", rid, f"valid_width={vw} not in 1..actual_w({actual_w})")
-            if phys_w is not None and phys_w != actual_w:
-                _add_err("physical_width_header_mismatch", rid, f"manifest physical_width={phys_w} != actual_w={actual_w}")
+            if vw <= 0 or vw > eff_w:
+                _add_err("valid_width_exceeds_physical", rid, f"valid_width={vw} not in 1..actual_w({eff_w})")
+            if phys_w is not None and phys_w != eff_w:
+                _add_err("physical_width_header_mismatch", rid, f"manifest physical_width={phys_w} != actual_w={eff_w}")
             if phys_h is not None and phys_h != actual_h:
                 _add_err("physical_height_header_mismatch", rid, f"manifest physical_height={phys_h} != actual_h={actual_h}")
-            if bkt is not None and bkt != actual_w:
-                _add_err("bucket_physical_width_mismatch", rid, f"bucket={bkt} != actual_w={actual_w}")
+            if bkt is not None and bkt != eff_w:
+                _add_err("bucket_physical_width_mismatch", rid, f"bucket={bkt} != actual_w={eff_w}")
             if vw > 0:
                 vt = model_output_frames(vw, width_stride)
                 if not is_neg and canon:

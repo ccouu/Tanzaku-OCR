@@ -229,6 +229,110 @@ List<List<double>> _slicePoly(
   return (cx: sx / pts.length, cy: sy / pts.length);
 }
 
+/// A sub-box produced by breaking a multi-segment decoded crop (e.g. "唐揚げ 600円" or
+/// "生ビール 550円 枝豆 380円") into independent dish/price boxes BEFORE translation.
+class PreTranslationSubBox {
+  const PreTranslationSubBox({
+    required this.text,
+    required this.polygon,
+    required this.isPrice,
+  });
+
+  final String text;
+  final List<List<double>> polygon;
+  final bool isPrice;
+}
+
+/// Break a single decoded OCR crop into separate sub-boxes (each with its sliced polygon)
+/// BEFORE Lexicon lookup and Apple On-Device Translation, so split lines never remain
+/// trapped inside one bounding box sharing a single merged translation.
+List<PreTranslationSubBox> splitDecodedLineIntoSubBoxes(
+  String text,
+  List<List<double>> polygon, {
+  required bool isVertical,
+}) {
+  final s = text.trim();
+  if (s.isEmpty || polygon.isEmpty) {
+    return [PreTranslationSubBox(text: s, polygon: polygon, isPrice: false)];
+  }
+  final matches = kPriceTokenRe
+      .allMatches(s)
+      .where((m) => parseJpyPrice(m.group(0) ?? '') != null)
+      .toList(growable: false);
+  if (matches.isEmpty) {
+    return [PreTranslationSubBox(text: s, polygon: polygon, isPrice: false)];
+  }
+  // If the entire string is just one standalone price token, keep it as a single box.
+  if (matches.length == 1 && matches.first.start == 0 && matches.first.end == s.length) {
+    return [PreTranslationSubBox(text: s, polygon: polygon, isPrice: true)];
+  }
+
+  final out = <PreTranslationSubBox>[];
+  var cur = 0;
+  for (final m in matches) {
+    if (m.start > cur) {
+      final rawSeg = s.substring(cur, m.start);
+      final seg = _cleanDishSegment(rawSeg);
+      if (seg.isNotEmpty && kJpCharRe.hasMatch(seg) && !kPriceOnlyRe.hasMatch(seg)) {
+        out.add(PreTranslationSubBox(
+          text: seg,
+          polygon: _slicePoly(polygon, isVertical, cur, m.start, s.length),
+          isPrice: false,
+        ));
+      }
+    }
+    final rawTok = (m.group(0) ?? '').trim();
+    if (rawTok.isNotEmpty) {
+      out.add(PreTranslationSubBox(
+        text: rawTok,
+        polygon: _slicePoly(polygon, isVertical, m.start, m.end, s.length),
+        isPrice: true,
+      ));
+    }
+    cur = m.end;
+  }
+  if (cur < s.length) {
+    final seg = _cleanDishSegment(s.substring(cur));
+    if (seg.isNotEmpty && kJpCharRe.hasMatch(seg) && !kPriceOnlyRe.hasMatch(seg)) {
+      out.add(PreTranslationSubBox(
+        text: seg,
+        polygon: _slicePoly(polygon, isVertical, cur, s.length, s.length),
+        isPrice: false,
+      ));
+    }
+  }
+  return out.isEmpty
+      ? [PreTranslationSubBox(text: s, polygon: polygon, isPrice: false)]
+      : out;
+}
+
+/// Sort dish boxes deterministically by geometry (top-left to bottom-right):
+///   - Vertical-majority menu: sort by X-axis first (quantized columns), then Y-axis.
+///   - Horizontal-majority menu: sort by Y-axis first (quantized rows), then X-axis.
+List<SplitDishBox> sortDishesByGeometry(List<SplitDishBox> dishes) {
+  if (dishes.length <= 1) return dishes;
+  final vertCount = dishes.where((d) => d.isVertical).length;
+  final isVerticalMenu = vertCount > dishes.length / 2;
+  final sorted = List<SplitDishBox>.from(dishes);
+  const bandStep = 0.04; // 4% page band tolerance for slight camera tilt
+  sorted.sort((a, b) {
+    if (isVerticalMenu) {
+      final axBand = (a.cx / bandStep).floor();
+      final bxBand = (b.cx / bandStep).floor();
+      if (axBand != bxBand) return axBand.compareTo(bxBand);
+      final cyCmp = a.cy.compareTo(b.cy);
+      return cyCmp != 0 ? cyCmp : a.cx.compareTo(b.cx);
+    } else {
+      final ayBand = (a.cy / bandStep).floor();
+      final byBand = (b.cy / bandStep).floor();
+      if (ayBand != byBand) return ayBand.compareTo(byBand);
+      final cxCmp = a.cx.compareTo(b.cx);
+      return cxCmp != 0 ? cxCmp : a.cy.compareTo(b.cy);
+    }
+  });
+  return sorted;
+}
+
 /// Split completed `CropResult`s into individual dish boxes and individual price boxes,
 /// then run conservative Role + Price-Anchor auto-merge on pure modifier lines.
 SplitMenuResult splitDishesAndPrices(
@@ -333,9 +437,30 @@ SplitMenuResult splitDishesAndPrices(
     }
   }
 
-  final finalDishes = enableAutoMerge
+  final mergedDishes = enableAutoMerge
       ? autoMergeModifierDishes(dishes, prices, imageWidth: w, imageHeight: h)
       : dishes;
+  final finalDishes = sortDishesByGeometry(mergedDishes);
+  final vertCount = finalDishes.where((d) => d.isVertical).length;
+  final isVertMenu = finalDishes.isNotEmpty
+      ? vertCount > finalDishes.length / 2
+      : prices.where((p) => p.isVertical).length > prices.length / 2;
+  const bandStep = 0.04;
+  prices.sort((a, b) {
+    if (isVertMenu) {
+      final ax = (a.cx / bandStep).floor();
+      final bx = (b.cx / bandStep).floor();
+      if (ax != bx) return ax.compareTo(bx);
+      final cyCmp = a.cy.compareTo(b.cy);
+      return cyCmp != 0 ? cyCmp : a.cx.compareTo(b.cx);
+    } else {
+      final ay = (a.cy / bandStep).floor();
+      final by = (b.cy / bandStep).floor();
+      if (ay != by) return ay.compareTo(by);
+      final cxCmp = a.cx.compareTo(b.cx);
+      return cxCmp != 0 ? cxCmp : a.cy.compareTo(b.cy);
+    }
+  });
   return SplitMenuResult(dishes: finalDishes, prices: prices);
 }
 

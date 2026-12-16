@@ -83,6 +83,12 @@ class _FailingRunBackend implements MenuBackend {
   String get backendLabel => 'Failing Test Backend';
 
   @override
+  bool get hasL6Recognizer => false;
+
+  @override
+  Future<bool> setRecognizerVariant(String variant) async => false;
+
+  @override
   Future<Map<String, dynamic>> initialize() async => {'status': 'ok'};
 
   @override

@@ -52,7 +52,8 @@ class TrainConfig:
     conformer_heads: int = 4
     conformer_ffn_mult: float = 1.5
     conformer_conv_kernel: int = 9
-    conformer_dropout: float = 0.1
+    conformer_dropout: float | None = None
+    conformer_alibi_x: bool = False
     column_attention: bool = False
     width_stride: int = 4
 
@@ -68,6 +69,9 @@ class TrainConfig:
     teacher_vocab_path: Path | None = None
     teacher_kl_weight: float = 1.0
     teacher_kl_temperature: float = 2.0
+    teacher_kl_exact_only: bool = False  # apply KL only on samples where teacher greedy pred == y_true
+    teacher_kl_max_blank_prob: float | None = None  # frame-level gate: only apply KL where P_teacher(blank) < thresh
+    teacher_arch_name: str | None = None  # optional distinct ARCH_SPECS key for cross-arch distillation (e.g. L5 -> L6)
 
     # Mixed CTC + verified blank NLL & preflight/coverage policies
     blank_nll_weight: float = 1.0
@@ -159,7 +163,9 @@ class TrainConfig:
             self.height_pool = spec["height_pool"]
             self.stage_strides = tuple(tuple(s) for s in spec["stage_strides"])
             self.expected_h = int(spec["expected_h"])
-            self.bilstm_layers = int(spec["bilstm_layers"])
+            self.bilstm_layers = int(spec.get("bilstm_layers", 0))
+            if "use_bilstm" in spec:
+                self.use_bilstm = bool(spec["use_bilstm"])
             if "temporal" in spec:
                 self.temporal = bool(spec["temporal"])
             if "sequence_head" in spec:
@@ -172,8 +178,10 @@ class TrainConfig:
                 self.conformer_ffn_mult = float(spec["conformer_ffn_mult"])
             if "conformer_conv_kernel" in spec:
                 self.conformer_conv_kernel = int(spec["conformer_conv_kernel"])
-            if "conformer_dropout" in spec:
-                self.conformer_dropout = float(spec["conformer_dropout"])
+            if self.conformer_dropout is None:
+                self.conformer_dropout = float(spec.get("conformer_dropout", 0.1))
+            if "conformer_alibi_x" in spec:
+                self.conformer_alibi_x = bool(spec["conformer_alibi_x"])
             if "column_attention" in spec:
                 self.column_attention = bool(spec["column_attention"])
             if "backbone" in spec:
@@ -186,6 +194,8 @@ class TrainConfig:
                 self.aux_spatial_head = bool(spec["aux_spatial_head"])
             if "aux_spatial_gate" in spec:
                 self.aux_spatial_gate = bool(spec["aux_spatial_gate"])
+        if self.conformer_dropout is None:
+            self.conformer_dropout = 0.1
         if self.row_policy not in ("all", "new_rows_only", "selected_rows"):
             raise ValueError(f"Unknown row_policy={self.row_policy!r}")
         if self.row_policy in ("new_rows_only", "selected_rows"):

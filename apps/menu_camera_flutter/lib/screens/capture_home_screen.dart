@@ -1164,6 +1164,18 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     });
   }
 
+  Future<void> _toggleRecognizerVariant() async {
+    final next = _settings.recognizerVariant == 'l6' ? 'l5' : 'l6';
+    final updated = _settings.copyWith(recognizerVariant: next);
+    setState(() => _settings = updated);
+    await _settingsStore.save(updated);
+    await widget.backend.setRecognizerVariant(next);
+    if (!mounted) return;
+    if (_activeRun != null) {
+      unawaited(_onReprocess());
+    }
+  }
+
   void _openDiagnostics() {
     final backend = widget.backend;
     if (backend is! IosCoreMLBackend) return;
@@ -1238,6 +1250,34 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                 label: const Text('Reprocess', style: TextStyle(fontSize: 12)),
               ),
             ),
+          // Dual warm-loaded Recognizer Model Switch (L5 <-> L6)
+          TextButton(
+            key: const Key('model_hud_switch'),
+            style: TextButton.styleFrom(
+              foregroundColor: _settings.recognizerVariant == 'l6'
+                  ? const Color(0xFF34D399)
+                  : const Color(0xFF93C5FD),
+              backgroundColor: _settings.recognizerVariant == 'l6'
+                  ? const Color(0xFF34D399).withValues(alpha: 0.16)
+                  : const Color(0xFF93C5FD).withValues(alpha: 0.12),
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              minimumSize: const Size(0, 28),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: _settings.recognizerVariant == 'l6'
+                      ? const Color(0xFF34D399)
+                      : const Color(0xFF60A5FA),
+                  width: 1,
+                ),
+              ),
+            ),
+            onPressed: _toggleRecognizerVariant,
+            child: Text(
+              _settings.recognizerVariant == 'l6' ? 'L6' : 'L5',
+              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ),
           // Currency selector pill
           TextButton(
             key: const Key('currency_hud_btn'),

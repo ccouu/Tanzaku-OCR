@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 from pathlib import Path
 import random
 import time
@@ -65,6 +66,30 @@ from src.recognition.strategies import (
 from src.recognition.vocabulary import ExtendedCTCHead, split_existing_classifier
 
 
+def _load_crop_rgb_f32(img_path: Path, r: dict[str, Any]) -> np.ndarray:
+    """Load RGB crop as float32 [0, 1], optionally applying virtual horizontal slice `[crop_x0, crop_x1]`
+    and edge-padding to the record's target bucket width for uniform bucketed batching."""
+    with Image.open(img_path) as im:
+        im_rgb = im.convert("RGB")
+        if r.get("crop_x1") is not None:
+            if im_rgb.height != 64:
+                nw = max(8, int(round(im_rgb.width * 64.0 / im_rgb.height)))
+                im_rgb = im_rgb.resize((nw, 64), Image.BILINEAR)
+            cx0 = max(0, int(r.get("crop_x0", 0)))
+            cx1 = min(im_rgb.width, int(r["crop_x1"]))
+            if cx1 > cx0 + 4:
+                im_rgb = im_rgb.crop((cx0, 0, cx1, im_rgb.height))
+            arr = np.asarray(im_rgb, dtype=np.float32) / 255.0
+            target_w = int(r.get("bucket") or r.get("physical_width") or arr.shape[1])
+            if arr.shape[1] < target_w:
+                pad = np.repeat(arr[:, -1:, :], target_w - arr.shape[1], axis=1)
+                arr = np.concatenate([arr, pad], axis=1)
+            elif arr.shape[1] > target_w:
+                arr = arr[:, :target_w, :]
+            return arr
+        return np.asarray(im_rgb, dtype=np.float32) / 255.0
+
+
 def _resolve_record_image(base_dir: Path, images_dir: Path, image_rel: str) -> Path:
     p = Path(image_rel)
     if p.is_absolute():
@@ -79,11 +104,77 @@ def _resolve_record_image(base_dir: Path, images_dir: Path, image_rel: str) -> P
 
 
 
-def _apply_online_aug(raw_chw: torch.Tensor, aug_mode: str) -> torch.Tensor:
-    """Fast, geometry-preserving online photometric augmentation for real menu crops."""
-    if aug_mode not in ("mild", "very_mild"):
+def _apply_online_aug(raw_chw: torch.Tensor, aug_mode: str, valid_width: int | None = None) -> torch.Tensor:
+    """Online augmentation for real menu crops.
+
+    `mild` / `very_mild`: fast geometry-preserving photometric jitter.
+    `heavy_real`: spatial + structural augmentation that survives `per_crop_std` normalization:
+      - Mild random affine (rotation +/-2.5 deg, shear +/-0.06, scale 0.93-1.05, y-shift +/-4%)
+      - Random downsize->upsize camera blur (0.50-0.82x)
+      - Random Cutout / Erasing (1-3 small 5-13px patches filled with local mean)
+      - Non-linear gamma (0.65-1.55) + uneven lighting gradient + channel tint + noise
+    """
+    if aug_mode not in ("mild", "very_mild", "heavy_real"):
         return raw_chw
     x = raw_chw.clone()
+    C, H, W = x.shape
+    vw = min(W, int(valid_width)) if (valid_width is not None and valid_width > 0) else W
+    if aug_mode == "heavy_real":
+        xv = x[:, :, :vw]  # (3, H, vw)
+        # 1. Mild random affine (rotation, shear, scale, y-shift) strictly inside valid_width
+        if vw >= 24 and random.random() < 0.70:
+            ang = math.radians(random.uniform(-2.5, 2.5))
+            shear = random.uniform(-0.06, 0.06)
+            sx = random.uniform(0.93, 1.05)
+            sy = random.uniform(0.93, 1.05)
+            ty = random.uniform(-0.06, 0.06)
+            ca, sa = math.cos(ang), math.sin(ang)
+            theta = torch.tensor(
+                [[[ca / sx, (-sa + shear) / sy, 0.0], [sa / sx, ca / sy, ty]]],
+                dtype=torch.float32,
+            )
+            grid = torch.nn.functional.affine_grid(theta, (1, C, H, vw), align_corners=False)
+            xv = torch.nn.functional.grid_sample(
+                xv.unsqueeze(0), grid, mode="bilinear", padding_mode="border", align_corners=False
+            ).squeeze(0)
+        # 2. Random downsize->upsize camera blur (survives per_crop_std!)
+        if vw >= 16 and random.random() < 0.60:
+            sc = random.uniform(0.50, 0.82)
+            dh = max(12, int(round(H * sc)))
+            dw = max(8, int(round(vw * sc)))
+            xv = torch.nn.functional.interpolate(
+                xv.unsqueeze(0), size=(dh, dw), mode="area"
+            )
+            xv = torch.nn.functional.interpolate(
+                xv, size=(H, vw), mode="bilinear", align_corners=False
+            ).squeeze(0)
+        # 3. Non-linear gamma + uneven lighting gradient + channel tint + sensor noise
+        if random.random() < 0.65:
+            gamma = random.uniform(0.65, 1.55)
+            xv = xv.clamp(1e-4, 1.0).pow(gamma)
+        if random.random() < 0.55:
+            gx = torch.linspace(random.uniform(-0.12, 0.08), random.uniform(-0.08, 0.12), vw).view(1, 1, vw)
+            gy = torch.linspace(random.uniform(-0.10, 0.06), random.uniform(-0.06, 0.10), H).view(1, H, 1)
+            xv = xv + gx + gy
+        if random.random() < 0.45:
+            tint = torch.tensor([random.uniform(0.90, 1.10) for _ in range(3)], dtype=torch.float32).view(3, 1, 1)
+            xv = xv * tint
+        if random.random() < 0.55:
+            xv = xv + torch.randn_like(xv) * random.uniform(0.008, 0.035)
+        # 4. Random Cutout / Erasing (1-3 small patches filled with local crop mean)
+        if vw >= 28 and random.random() < 0.55:
+            fill_val = xv.mean(dim=(1, 2), keepdim=True)
+            n_holes = random.randint(1, 3)
+            for _ in range(n_holes):
+                hh = random.randint(5, 13)
+                ww = random.randint(5, min(14, max(6, vw // 6)))
+                y0 = random.randint(0, max(0, H - hh))
+                x0 = random.randint(0, max(0, vw - ww))
+                xv[:, y0 : y0 + hh, x0 : x0 + ww] = fill_val
+        x[:, :, :vw] = xv.clamp(0.0, 1.0)
+        if vw < W:
+            x[:, :, vw:] = x[:, :, vw - 1 : vw]
+        return x
     if aug_mode == "mild":
         # Brightness / contrast / gamma / mild Gaussian noise / mild channel tint
         c_scale = random.uniform(0.82, 1.18)
@@ -152,14 +243,13 @@ class RenderedLineDataset(Dataset):
     def __getitem__(self, idx: int) -> dict[str, Any]:
         r = self.records[idx]
         img_path = _resolve_record_image(self.base_dir, self.images_dir, str(r["image_rel"]))
-        with Image.open(img_path) as im:
-            arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+        arr = _load_crop_rgb_f32(img_path, r)
         raw_chw = torch.from_numpy(arr).permute(2, 0, 1)
         is_neg = bool(r.get("is_negative", False))
+        valid_width = min(int(r.get("valid_width") or arr.shape[1]), arr.shape[1])
         aug_mode = str(r.get("aug_mode") or "none")
-        if not is_neg and aug_mode in ("mild", "very_mild"):
-            raw_chw = _apply_online_aug(raw_chw, aug_mode)
-        valid_width = int(r["valid_width"])
+        if not is_neg and aug_mode in ("mild", "very_mild", "heavy_real"):
+            raw_chw = _apply_online_aug(raw_chw, aug_mode, valid_width=valid_width)
         img = normalize_crop_tensor(
             raw_chw,
             self.input_norm_mode,
@@ -428,6 +518,7 @@ def _build_recognizer(num_classes: int, config: TrainConfig) -> MenuRecognizer:
         conformer_ffn_mult=config.conformer_ffn_mult,
         conformer_conv_kernel=config.conformer_conv_kernel,
         conformer_dropout=config.conformer_dropout,
+        conformer_alibi_x=config.conformer_alibi_x,
         column_attention=config.column_attention,
         backbone=config.backbone,
         drop_path_rate=config.drop_path_rate,
@@ -746,10 +837,9 @@ def _eval_val_cer(
             orients = []
             for rec in batch_recs:
                 img_path = _resolve_record_image(config.base_dir, images_dir, str(rec["image_rel"]))
-                with Image.open(img_path) as im:
-                    arr = np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+                arr = _load_crop_rgb_f32(img_path, rec)
                 raw_chw = torch.from_numpy(arr).permute(2, 0, 1)
-                vw = int(rec.get("valid_width") or raw_chw.shape[-1])
+                vw = min(int(rec.get("valid_width") or raw_chw.shape[-1]), raw_chw.shape[-1])
                 t_img = normalize_crop_tensor(
                     raw_chw,
                     config.input_norm_mode,
@@ -953,7 +1043,12 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
             config.teacher_ckpt, arm_key=config.teacher_key, expected_sha256=config.expected_teacher_sha
         )
         t_classes = int(t_state["classifier.weight"].shape[0])
-        teacher = _build_recognizer(t_classes, config).to(device).eval()
+        if config.teacher_arch_name is not None:
+            if config.teacher_arch_name not in ARCH_SPECS:
+                raise ValueError(f"Unknown teacher_arch_name={config.teacher_arch_name!r}")
+            teacher = MenuRecognizer(t_classes, pretrained=False, **ARCH_SPECS[config.teacher_arch_name]).to(device).eval()
+        else:
+            teacher = _build_recognizer(t_classes, config).to(device).eval()
         teacher.load_state_dict(t_state, strict=True)
         for p in teacher.parameters():
             p.requires_grad_(False)
@@ -1283,6 +1378,8 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
                 teacher_char_to_id,
                 temperature=config.teacher_kl_temperature,
                 strict_finite=config.strict_finite_loss,
+                max_teacher_blank_prob=config.teacher_kl_max_blank_prob,
+                teacher_exact_targets=batch["targets_list"] if config.teacher_kl_exact_only else None,
             )
             total_loss = sup_loss + float(config.teacher_kl_weight) * kl_loss
             if config.aux_spatial_head and float(config.aux_spatial_loss_weight) > 0.0:
@@ -1678,7 +1775,7 @@ def _parse_cli() -> tuple[TrainConfig, argparse.Namespace]:
         height_pool=arch_spec["height_pool"],
         stage_strides=arch_spec["stage_strides"],
         expected_h=arch_spec["expected_h"],
-        bilstm_layers=arch_spec["bilstm_layers"],
+        bilstm_layers=int(arch_spec.get("bilstm_layers", 0)),
         frozen_modules=tuple(args.freeze) if args.freeze is not None else tuple(policy["frozen_modules"]),
         freeze_bn_affine=args.freeze_bn_affine if args.freeze_bn_affine is not None else bool(policy["freeze_bn_affine"]),
         freeze_bn_buffers=not args.no_freeze_bn_buffers,

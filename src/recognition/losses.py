@@ -211,8 +211,12 @@ def compute_masked_canonical_teacher_kl(
     *,
     temperature: float = 2.0,
     strict_finite: bool = True,
+    max_teacher_blank_prob: float | None = None,
+    teacher_exact_targets: list[list[int]] | None = None,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
-    """Masked full-softmax teacher KL with temperature-time alias pooling and append-only teacher prefix validation."""
+    """Masked full-softmax teacher KL with temperature-time alias pooling, append-only teacher prefix validation,
+    and optional selective gates (`teacher_exact_targets` for teacher_pred == y_true and `max_teacher_blank_prob`
+    for frame-level P_teacher(blank) < threshold)."""
     if temperature <= 0:
         raise ValueError(f"temperature must be > 0, got {temperature}")
     device = student_logits.device
@@ -256,6 +260,32 @@ def compute_masked_canonical_teacher_kl(
             "(e.g. student appended a missing ASCII/wide parenthesis counterpart); refusing misaligned teacher KL"
         )
 
+    # Optional sample-level exact-match gate: only apply KL when teacher greedy decode == y_true
+    if teacher_exact_targets is not None:
+        t_raw_folded, t_raw_remap = _fold_logits_consistent(teacher_logits.detach().float(), t_map, drop_aliases=True)
+        t_arg = t_raw_folded.argmax(dim=-1)  # [T, B]
+        exact_mask = torch.zeros_like(mask_b)
+        for b in range(batch_size):
+            if not bool(mask_b[b].item()):
+                continue
+            tgt = teacher_exact_targets[b]
+            if not tgt:
+                continue
+            vt = int(in_lens[b].item())
+            seq = t_arg[:vt, b].tolist()
+            pred_ids: list[int] = []
+            prev = 0
+            for cid in seq:
+                if cid != 0 and cid != prev:
+                    pred_ids.append(cid)
+                prev = cid
+            tgt_mapped = [t_raw_remap[tid] for tid in tgt] if t_raw_remap is not None else tgt
+            if pred_ids == tgt_mapped:
+                exact_mask[b] = True
+        mask_b = exact_mask
+        if not bool(mask_b.any().item()):
+            return zero_scalar, {"kl_sample_count": 0, "kl_valid_frames": 0, "kl_value": 0.0}
+
     s_logp = s_folded.log_softmax(dim=-1)
     t_prob = t_folded.softmax(dim=-1)
     if t_prob.shape[-1] < s_logp.shape[-1]:
@@ -267,6 +297,10 @@ def compute_masked_canonical_teacher_kl(
     kl_per_frame = F.kl_div(s_logp, t_prob, reduction="none").sum(dim=-1) * (float(temperature) ** 2)
     valid_t = torch.arange(t_max, device=device)[:, None] < in_lens[None, :]
     valid_mask = valid_t & mask_b[None, :]
+    if max_teacher_blank_prob is not None and float(max_teacher_blank_prob) < 1.0:
+        # Frame-level gate on raw (T=1) teacher blank probability: P_teacher(blank) < max_teacher_blank_prob
+        t_blank_p = teacher_logits.detach().float().softmax(dim=-1)[..., 0]
+        valid_mask = valid_mask & (t_blank_p < float(max_teacher_blank_prob))
     n_valid = int(valid_mask.sum().item())
     if n_valid == 0:
         return zero_scalar, {"kl_sample_count": int(mask_b.sum().item()), "kl_valid_frames": 0, "kl_value": 0.0}

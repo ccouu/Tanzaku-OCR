@@ -219,6 +219,196 @@ class CompactConformerStack(nn.Module):
         return x.transpose(1, 2)
 
 
+def _apply_rope_2d(q: torch.Tensor, k: torch.Tensor, H: int, W: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Apply parameter-free 2D Rotary Position Embeddings to q, k of shape (B, heads, H*W, D).
+    Splits D evenly into D/2 for vertical height y in [0..H-1] and D/2 for horizontal time x in [0..W-1].
+    """
+    D = q.shape[3]
+    d_y = D // 2
+    d_x = D - d_y
+    half_y, half_x = d_y // 2, d_x // 2
+
+    inv_y = 1.0 / (10000.0 ** (torch.arange(0, half_y, device=q.device, dtype=torch.float32) / float(max(1, half_y))))
+    inv_x = 1.0 / (10000.0 ** (torch.arange(0, half_x, device=q.device, dtype=torch.float32) / float(max(1, half_x))))
+    pos_y = torch.arange(H, device=q.device, dtype=torch.float32)
+    pos_x = torch.arange(W, device=q.device, dtype=torch.float32)
+
+    fy = torch.outer(pos_y, inv_y)  # (H, half_y)
+    fx = torch.outer(pos_x, inv_x)  # (W, half_x)
+    cos_y = fy.cos()[:, None, :].expand(H, W, half_y).reshape(1, 1, H * W, half_y).to(q.dtype)
+    sin_y = fy.sin()[:, None, :].expand(H, W, half_y).reshape(1, 1, H * W, half_y).to(q.dtype)
+    cos_x = fx.cos()[None, :, :].expand(H, W, half_x).reshape(1, 1, H * W, half_x).to(q.dtype)
+    sin_x = fx.sin()[None, :, :].expand(H, W, half_x).reshape(1, 1, H * W, half_x).to(q.dtype)
+
+    def _rot2d(x: torch.Tensor) -> torch.Tensor:
+        xy, xx = x[..., :d_y], x[..., d_y:]
+        y1, y2 = xy[..., :half_y], xy[..., half_y:]
+        x1, x2 = xx[..., :half_x], xx[..., half_x:]
+        ry = torch.cat((y1 * cos_y - y2 * sin_y, y1 * sin_y + y2 * cos_y), dim=-1)
+        rx = torch.cat((x1 * cos_x - x2 * sin_x, x1 * sin_x + x2 * cos_x), dim=-1)
+        return torch.cat((ry, rx), dim=-1)
+
+    return _rot2d(q), _rot2d(k)
+
+
+class CompactConformer2DBlock(nn.Module):
+    """2D Conformer block (LayerNorm-only) operating on (B, C, H, T) with 2D RoPE MHSA and DWConv2d."""
+
+    def __init__(
+        self,
+        dim: int = 256,
+        num_heads: int = 4,
+        ffn_mult: float = 1.5,
+        conv_kernel_h: int = 3,
+        conv_kernel_w: int = 7,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        if dim % num_heads != 0 or (dim // num_heads) % 4 != 0:
+            raise ValueError(f'dim={dim} must be divisible by num_heads={num_heads} with head_dim % 4 == 0 for 2D RoPE')
+        self.dim = dim
+        self.num_heads = num_heads
+        self.head_dim = dim // num_heads
+        ffn_dim = int(round(dim * ffn_mult))
+
+        self.ffn1_norm = nn.LayerNorm(dim)
+        self.ffn1 = nn.Sequential(
+            nn.Linear(dim, ffn_dim), nn.SiLU(), nn.Dropout(dropout),
+            nn.Linear(ffn_dim, dim), nn.Dropout(dropout),
+        )
+
+        self.attn_norm = nn.LayerNorm(dim)
+        self.qkv = nn.Linear(dim, dim * 3, bias=False)
+        self.attn_out = nn.Linear(dim, dim)
+        self.attn_drop_p = float(dropout)
+        self.attn_out_drop = nn.Dropout(dropout)
+
+        # 2D Conformer Conv Module (LayerNorm only — zero BatchNorm buffers)
+        self.conv_norm = nn.LayerNorm(dim)
+        self.conv_pw1 = nn.Conv2d(dim, dim * 2, kernel_size=1)
+        self.conv_dw = nn.Conv2d(
+            dim, dim,
+            kernel_size=(conv_kernel_h, conv_kernel_w),
+            padding=(conv_kernel_h // 2, conv_kernel_w // 2),
+            groups=dim,
+            bias=False,
+        )
+        self.conv_dw_norm = nn.LayerNorm(dim)
+        self.conv_pw2 = nn.Conv2d(dim, dim, kernel_size=1)
+        self.conv_drop = nn.Dropout(dropout)
+
+        self.ffn2_norm = nn.LayerNorm(dim)
+        self.ffn2 = nn.Sequential(
+            nn.Linear(dim, ffn_dim), nn.SiLU(), nn.Dropout(dropout),
+            nn.Linear(ffn_dim, dim), nn.Dropout(dropout),
+        )
+        self.final_norm = nn.LayerNorm(dim)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        H: int,
+        T: int,
+        valid_mask_2d: torch.Tensor,
+        attn_mask_2d: torch.Tensor,
+    ) -> torch.Tensor:
+        # x: (B, H*T, C); valid_mask_2d: (B, 1, 1, T); attn_mask_2d: (B, 1, 1, H*T)
+        B, N, C = x.shape
+        x = x + 0.5 * self.ffn1(self.ffn1_norm(x))
+
+        h = self.attn_norm(x)
+        qkv = self.qkv(h).reshape(B, N, 3, self.num_heads, self.head_dim).permute(2, 0, 3, 1, 4)
+        q, k = _apply_rope_2d(qkv[0], qkv[1], H=H, W=T)
+        v = qkv[2]
+        attn = F.scaled_dot_product_attention(
+            q, k, v,
+            attn_mask=attn_mask_2d.to(q.dtype),
+            dropout_p=self.attn_drop_p if self.training else 0.0,
+        )
+        x = x + self.attn_out_drop(self.attn_out(attn.transpose(1, 2).reshape(B, N, C)))
+
+        # Padding-masked 2D depthwise conv
+        vm4 = valid_mask_2d.to(x.dtype)  # (B, 1, 1, T)
+        c_in = self.conv_norm(x).reshape(B, H, T, C).permute(0, 3, 1, 2) * vm4  # (B, C, H, T)
+        c_in = F.glu(self.conv_pw1(c_in), dim=1) * vm4
+        c_dw = self.conv_dw(c_in) * vm4
+        c_dw = F.silu(self.conv_dw_norm(c_dw.permute(0, 2, 3, 1)).permute(0, 3, 1, 2))
+        c_out = self.conv_drop(self.conv_pw2(c_dw)) * vm4
+        x = x + c_out.permute(0, 2, 3, 1).reshape(B, N, C)
+
+        x = x + 0.5 * self.ffn2(self.ffn2_norm(x))
+        vm_tok = vm4.expand(B, 1, H, T).permute(0, 2, 3, 1).reshape(B, N, 1)
+        return self.final_norm(x) * vm_tok
+
+
+class CompactConformer2DStack(nn.Module):
+    """L6 2D Conformer neck accepting (B, C, H=4, T) + lengths (B,) and collapsing H->1 right before CTC."""
+
+    def __init__(
+        self,
+        dim: int = 256,
+        num_layers: int = 2,
+        num_heads: int = 4,
+        ffn_mult: float = 1.5,
+        conv_kernel_h: int = 3,
+        conv_kernel_w: int = 7,
+        dropout: float = 0.1,
+        height: int = 4,
+        use_alibi_x: bool = False,
+    ):
+        super().__init__()
+        self.num_layers = int(num_layers)
+        self.height = int(height)
+        self.use_alibi_x = bool(use_alibi_x)
+        if self.use_alibi_x:
+            # Geometric head slopes along sequence axis X (e.g. 4 heads -> [0.5, 0.25, 0.125, 0.0625]);
+            # persistent=False keeps checkpoint state_dict 100% compatible with L6 weights.
+            slopes = torch.tensor([2.0 ** (-(i + 1)) for i in range(int(num_heads))], dtype=torch.float32)
+            self.register_buffer("alibi_slopes", slopes, persistent=False)
+        self.blocks = nn.ModuleList([
+            CompactConformer2DBlock(
+                dim=dim,
+                num_heads=num_heads,
+                ffn_mult=ffn_mult,
+                conv_kernel_h=conv_kernel_h,
+                conv_kernel_w=conv_kernel_w,
+                dropout=dropout,
+            )
+            for _ in range(self.num_layers)
+        ])
+        self.height_collapse = nn.Conv2d(dim, dim, kernel_size=(self.height, 1), stride=(self.height, 1), padding=0)
+
+    def forward(self, features_4d: torch.Tensor, lengths: torch.Tensor | None) -> torch.Tensor:
+        B, C, H, T = features_4d.shape
+        if H != self.height:
+            raise ValueError(f'Expected 2D Conformer height H={self.height}, got {H}')
+        if lengths is None:
+            lengths_t = torch.full((B,), T, device=features_4d.device, dtype=torch.int64)
+        else:
+            lengths_t = torch.as_tensor(lengths, device=features_4d.device, dtype=torch.int64)
+            if lengths_t.ndim != 1 or len(lengths_t) != B or torch.any(lengths_t < 1) or torch.any(lengths_t > T):
+                raise ValueError('Invalid 2D conformer sequence lengths')
+
+        valid_t = torch.arange(T, device=features_4d.device)[None, :] < lengths_t[:, None]  # (B, T)
+        valid_mask_2d = valid_t[:, None, None, :]  # (B, 1, 1, T)
+        valid_tok = valid_t[:, None, :].expand(B, H, T).reshape(B, H * T)
+        attn_mask_2d = torch.zeros((B, 1, 1, H * T), device=features_4d.device, dtype=torch.float32)
+        attn_mask_2d.masked_fill_(~valid_tok[:, None, None, :], float('-inf'))
+        if self.use_alibi_x:
+            # Horizontal-only ALiBi (-m_h * |x_i - x_j|): enforces local sequence attention while keeping
+            # full intra-character 2D vertical attention (|dy| penalty = 0) across H=4 height rows.
+            xs = torch.arange(T, device=features_4d.device, dtype=torch.float32)[None, :].expand(H, T).reshape(H * T)
+            dist_x = (xs[:, None] - xs[None, :]).abs()  # (H*T, H*T)
+            alibi = -self.alibi_slopes.to(features_4d.device)[:, None, None] * dist_x[None, :, :]  # (num_heads, H*T, H*T)
+            attn_mask_2d = attn_mask_2d + alibi[None, :, :, :]  # (B, num_heads, H*T, H*T)
+
+        x = features_4d.permute(0, 2, 3, 1).reshape(B, H * T, C)
+        for blk in self.blocks:
+            x = blk(x, H, T, valid_mask_2d, attn_mask_2d)
+        feat_4d = x.reshape(B, H, T, C).permute(0, 3, 1, 2)
+        return self.height_collapse(feat_4d).squeeze(2)  # (B, C, T)
+
+
 class ColumnAttention4x4(nn.Module):
     """Bottleneck pre-LN 4x4 self-attention along encoder height H=4 before Conv2d(4,1) contraction.
 
@@ -430,6 +620,84 @@ ARCH_SPECS = {
         'aux_spatial_head': True,
         'aux_spatial_gate': True,
     },
+    'l6_mnv4m_2d_conformer2': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'none_2d',
+        'temporal': False,
+        'sequence_head': 'conformer2d',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 7,
+        'conformer_dropout': 0.1,
+    },
+    'l6_mnv4m_2d_conformer2_aux2d': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'none_2d',
+        'temporal': False,
+        'sequence_head': 'conformer2d',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 7,
+        'conformer_dropout': 0.1,
+        'aux_spatial_head': True,
+        'aux_spatial_gate': False,
+    },
+    'l6_mnv4m_2d_conformer2_aux2d_gate': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'none_2d',
+        'temporal': False,
+        'sequence_head': 'conformer2d',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 7,
+        'conformer_dropout': 0.1,
+        'aux_spatial_head': True,
+        'aux_spatial_gate': True,
+    },
+    'l6_mnv4m_2d_conformer2_alibi': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'none_2d',
+        'temporal': False,
+        'sequence_head': 'conformer2d',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 7,
+        'conformer_dropout': 0.1,
+        'conformer_alibi_x': True,
+    },
+    'l6_mnv4m_2d_conformer2_alibi_aux2d': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'none_2d',
+        'temporal': False,
+        'sequence_head': 'conformer2d',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 7,
+        'conformer_dropout': 0.1,
+        'conformer_alibi_x': True,
+        'aux_spatial_head': True,
+        'aux_spatial_gate': False,
+    },
 }
 
 
@@ -452,6 +720,7 @@ class MenuRecognizer(nn.Module):
         conformer_ffn_mult=1.5,
         conformer_conv_kernel=9,
         conformer_dropout=0.1,
+        conformer_alibi_x=False,
         column_attention=False,
         backbone=BACKBONE,
         drop_path_rate=0.0,
@@ -461,7 +730,7 @@ class MenuRecognizer(nn.Module):
     ):
         super().__init__()
         import timm
-        if height_pool not in ('mean', 'conv2d', 'conv2d_h4'):
+        if height_pool not in ('mean', 'conv2d', 'conv2d_h4', 'none_2d'):
             raise ValueError(f'Unsupported height_pool={height_pool!r}')
         if len(stage_strides) != 5:
             raise ValueError(f'Expected 5 stage_strides, got {stage_strides}')
@@ -510,11 +779,16 @@ class MenuRecognizer(nn.Module):
             self.projection = nn.Conv2d(960, 256, kernel_size=(2, 1), stride=(2, 1), padding=0, bias=True)
         elif height_pool == 'conv2d_h4':
             self.projection = nn.Conv2d(960, 256, kernel_size=(4, 1), stride=(4, 1), padding=0, bias=True)
+        elif height_pool == 'none_2d':
+            self.projection = nn.Conv2d(960, 256, kernel_size=1, stride=1, padding=0, bias=True)
         else:
             self.projection = nn.Conv1d(960, 256, 1)
         self.temporal_norm=temporal_norm
         self.use_orientation = orientation
-        self.condition = nn.Sequential(nn.Conv1d(257, 256, 1), nn.ReLU())
+        if height_pool == 'none_2d':
+            self.condition = nn.Sequential(nn.Conv2d(257, 256, kernel_size=1), nn.ReLU())
+        else:
+            self.condition = nn.Sequential(nn.Conv1d(257, 256, 1), nn.ReLU())
         self.temporal = nn.Sequential(TemporalBlock(norm=temporal_norm), TemporalBlock(norm=temporal_norm)) if temporal else nn.Identity()
         self.classifier = nn.Conv1d(256, classes, 1)
         self.sequence_head = sequence_head
@@ -526,6 +800,18 @@ class MenuRecognizer(nn.Module):
                 ffn_mult=conformer_ffn_mult,
                 conv_kernel=conformer_conv_kernel,
                 dropout=conformer_dropout,
+            )
+        elif sequence_head == 'conformer2d':
+            self.recurrent = CompactConformer2DStack(
+                dim=256,
+                num_layers=conformer_layers,
+                num_heads=conformer_heads,
+                ffn_mult=conformer_ffn_mult,
+                conv_kernel_h=3,
+                conv_kernel_w=conformer_conv_kernel,
+                dropout=conformer_dropout,
+                height=self.expected_h,
+                use_alibi_x=bool(conformer_alibi_x),
             )
         elif sequence_head == 'bilstm':
             self.recurrent = ResidualBiLSTM(num_layers=bilstm_layers) if use_bilstm else None
@@ -569,6 +855,18 @@ class MenuRecognizer(nn.Module):
         else:
             self.last_aux_spatial_logits = None
             feat_4d = self.encoder.forward_features(images)
+        if self.height_pool == 'none_2d':
+            if feat_4d.shape[2] != self.expected_h:
+                raise ValueError(
+                    f'Expected encoder height H={self.expected_h} before 2D projection, got {tuple(feat_4d.shape)}'
+                )
+            feat_2d = self.projection(feat_4d)  # (B, 256, H=4, T)
+            flag_2d = orientation.to(feat_2d.dtype).reshape(-1, 1, 1, 1).expand(-1, 1, feat_2d.shape[2], feat_2d.shape[3])
+            if not self.use_orientation:
+                flag_2d = torch.zeros_like(flag_2d)
+            feat_2d = self.condition(torch.cat((feat_2d, flag_2d), dim=1))
+            features = self.recurrent(feat_2d, lengths)  # (B, 256, T)
+            return self.classifier(features).permute(2, 0, 1)
         if self.height_pool in ('conv2d', 'conv2d_h4'):
             if feat_4d.shape[2] != self.expected_h:
                 raise ValueError(

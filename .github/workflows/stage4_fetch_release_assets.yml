@@ -14,6 +14,14 @@ on:
       second_sha:
         required: true
         type: string
+      third_url:
+        required: false
+        default: ""
+        type: string
+      third_sha:
+        required: false
+        default: ""
+        type: string
 jobs:
   download:
     runs-on: ubuntu-latest
@@ -27,6 +35,8 @@ jobs:
           SECOND_URL: ${{ inputs.second_url }}
           FIRST_SHA: ${{ inputs.first_sha }}
           SECOND_SHA: ${{ inputs.second_sha }}
+          THIRD_URL: ${{ inputs.third_url }}
+          THIRD_SHA: ${{ inputs.third_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -40,9 +50,12 @@ jobs:
           }
           fetch "$FIRST_URL" "$FIRST_SHA" archives/first.tar.gz
           fetch "$SECOND_URL" "$SECOND_SHA" archives/second.tar.gz
+          if [ -n "$THIRD_URL" ]; then
+            fetch "$THIRD_URL" "$THIRD_SHA" archives/third.pt
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: verified-release-downloads
-          path: archives/*.tar.gz
+          path: archives/*
           retention-days: 1
           compression-level: 0

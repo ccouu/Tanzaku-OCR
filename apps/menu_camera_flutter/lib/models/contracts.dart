@@ -48,6 +48,7 @@ class AppSettings {
     this.autoPriceDishPair = false,
     this.coffeePurchased = false,
     this.developerMode = false,
+    this.recognizerVariant = 'l5',
   });
 
   static const AppSettings defaults = AppSettings();
@@ -70,6 +71,7 @@ class AppSettings {
   final bool autoPriceDishPair; // Pre-fill aligned >90% price into +Order sheet
   final bool coffeePurchased; // One-time Buy Me a Coffee IAP entitlement
   final bool developerMode; // Default OFF: hides timings, diagnostics & advanced OCR thresholds
+  final String recognizerVariant; // 'l5' | 'l6' (dual warm-loaded Core ML model switch in HUD)
 
   AppSettings copyWith({
     double? yoloConfidence,
@@ -90,6 +92,7 @@ class AppSettings {
     bool? autoPriceDishPair,
     bool? coffeePurchased,
     bool? developerMode,
+    String? recognizerVariant,
   }) {
     return AppSettings(
       yoloConfidence: yoloConfidence ?? this.yoloConfidence,
@@ -114,6 +117,7 @@ class AppSettings {
       autoPriceDishPair: autoPriceDishPair ?? this.autoPriceDishPair,
       coffeePurchased: coffeePurchased ?? this.coffeePurchased,
       developerMode: developerMode ?? this.developerMode,
+      recognizerVariant: recognizerVariant ?? this.recognizerVariant,
     );
   }
 
@@ -137,7 +141,8 @@ class AppSettings {
       other.alwaysShowMaskButton == alwaysShowMaskButton &&
       other.autoPriceDishPair == autoPriceDishPair &&
       other.coffeePurchased == coffeePurchased &&
-      other.developerMode == developerMode;
+      other.developerMode == developerMode &&
+      other.recognizerVariant == recognizerVariant;
 
   @override
   int get hashCode => Object.hash(
@@ -159,6 +164,7 @@ class AppSettings {
         autoPriceDishPair,
         coffeePurchased,
         developerMode,
+        recognizerVariant,
       );
 }
 

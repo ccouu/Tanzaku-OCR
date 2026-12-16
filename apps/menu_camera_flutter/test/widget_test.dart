@@ -61,6 +61,12 @@ class _FakeBackend implements MenuBackend {
   int cancelCalls = 0;
   String? lastCancelledRunId;
 
+  @override
+  bool get hasL6Recognizer => true;
+
+  @override
+  Future<bool> setRecognizerVariant(String variant) async => true;
+
   PageRun _makeRun(String runId, String status, String cacheStatus) => PageRun(
         runId: runId,
         captureId: 'cap_001',

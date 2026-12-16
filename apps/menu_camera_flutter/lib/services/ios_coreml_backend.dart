@@ -26,6 +26,7 @@ import '../pipeline/layout_grouping.dart';
 import '../pipeline/lexicon_lookup.dart';
 import '../pipeline/obb_postprocess.dart';
 import '../pipeline/ppv6_postprocess.dart';
+import '../pipeline/price_split_postprocess.dart';
 import 'menu_backend.dart';
 
 /// MethodChannel byte views need not start at a four-byte boundary.
@@ -613,11 +614,35 @@ class IosCoreMLBackend implements MenuBackend {
   String? _activeRunId;
   Future<void> _serialChain = Future<void>.value();
 
+  bool _hasL6Recognizer = false;
+  String _activeRecognizerVariant = 'l5';
+
+  @override
+  bool get hasL6Recognizer => _hasL6Recognizer;
+
+  @override
+  Future<bool> setRecognizerVariant(String variant) async {
+    final norm = variant.toLowerCase() == 'l6' ? 'l6' : 'l5';
+    _activeRecognizerVariant = norm;
+    try {
+      final res = await const MethodChannel('com.menucamera.stage4/coreml_backend')
+          .invokeMapMethod<String, dynamic>('setRecognizerVariant', {'variant': norm});
+      if (res != null) {
+        _hasL6Recognizer = res['l6_recognizer_present'] == true;
+        _activeRecognizerVariant =
+            (res['active_recognizer_variant'] as String?) ?? norm;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Live Spotlight stability dwell, keyframe tracking, progressive (3->4->3) queue, & stale rejection
   bool _spotlightHasActiveKeyframe = false;
   bool _spotlightTargetDrained = false;
   List<ObbDetection> _spotlightKeyframeDets = const [];
-  List<LiveSpotlightItem?> _spotlightKeyframeItems = const [];
+  List<List<({LiveSpotlightItem item, List<List<double>> roiPoly})>?> _spotlightKeyframeItems = const [];
   List<int> _spotlightPendingIndices = const [];
   List<int> _spotlightBatchPlan = const [];
   DateTime? _spotlightStableSince;
@@ -647,7 +672,7 @@ class IosCoreMLBackend implements MenuBackend {
   String _confKey(AppSettings s) =>
       '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}';
   String _configId(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}_rec_${s.recognizerVariant}';
 
   @override
   Future<Map<String, dynamic>> initialize() async {
@@ -655,6 +680,12 @@ class IosCoreMLBackend implements MenuBackend {
     _deviceName = (info['device_name'] as String?) ?? _deviceName;
     _bundleId = (info['bundle_id'] as String?) ?? _bundleId;
     _status = (info['status'] as String?) ?? 'unknown';
+    final caps = info['capabilities'];
+    if (caps is Map) {
+      _hasL6Recognizer = caps['l6_recognizer_present'] == true;
+      _activeRecognizerVariant =
+          (caps['active_recognizer_variant'] as String?) ?? _activeRecognizerVariant;
+    }
     if (_status == 'ready') {
       // Background pre-load vocab, CharLM, and Lexicon while the user aims the camera.
       unawaited(_ensureTextAssetsLoaded().catchError((_) {}));
@@ -1201,6 +1232,9 @@ class IosCoreMLBackend implements MenuBackend {
                 },
               )
               .toList(growable: false);
+          if (_activeRecognizerVariant != settings.recognizerVariant) {
+            await setRecognizerVariant(settings.recognizerVariant);
+          }
           final batchOut = useNativeFrame
               ? await (_bridge as NativeFrameCapableIosCoreMLBridge)
                   .runRecognizerBatchByNativeFrame(
@@ -1495,48 +1529,58 @@ class IosCoreMLBackend implements MenuBackend {
             decMs += decSw.elapsedMicroseconds / 1000.0;
           }
 
-          final lkSw = Stopwatch()..start();
-          final tr = await lexPipe.lookupAndFormat(
+          final isVertCrop = item.detection.orientationLabel == 'vertical';
+          final subBoxes = splitDecodedLineIntoSubBoxes(
             decodedTxt,
-            logpTC: item.multiWindow ? null : item.logpTC,
-            charToId: _charToId,
-            idToChar: idToChar,
-            minProb: pass1MinProb[i],
-            minMargin: pass1MinMargin[i],
-            targetLanguage: settings.targetLanguage,
-            sectionCategory: ann?.sectionCategory,
+            item.detection.points,
+            isVertical: isVertCrop,
           );
-          lookMs += lkSw.elapsedMicroseconds / 1000.0;
-
           final marginVal = pass1MinMargin[i];
           final charOcrConf = (marginVal != null && marginVal.isFinite)
               ? (1.0 / (1.0 + math.exp(-marginVal))).clamp(0.0, 1.0)
               : null;
 
-          cropsOut.add(
-            CropResult(
-              cropId: cropId,
-              cropIndex: i + 1,
-              status: 'completed',
-              confidence: item.detection.confidence,
-              orientation: item.detection.orientationLabel,
-              polygon: item.detection.points,
-              windowCount: item.windowCount,
-              multiWindowFallback: item.multiWindow,
-              cropPreviewPngB64: item.previewPngB64,
-              greedyOcr: greedyTxt,
-              decodedOcr: decodedTxt,
-              decoderRoute: routeUsed,
-              numericDisagreement: numDisagree,
-              translation: tr,
-              error: null,
-              layoutRole: ann?.role,
-              linkedPrices: ann?.linkedPriceTexts ?? const [],
-              linkedDish: ann?.linkedDishText,
+          final isMultiSub = subBoxes.length > 1;
+          for (var subIdx = 0; subIdx < subBoxes.length; subIdx++) {
+            final sub = subBoxes[subIdx];
+            final lkSw = Stopwatch()..start();
+            final tr = await lexPipe.lookupAndFormat(
+              sub.text,
+              logpTC: (!isMultiSub && !item.multiWindow) ? item.logpTC : null,
+              charToId: _charToId,
+              idToChar: idToChar,
+              minProb: pass1MinProb[i],
+              minMargin: pass1MinMargin[i],
+              targetLanguage: settings.targetLanguage,
               sectionCategory: ann?.sectionCategory,
-              ocrConfidence: charOcrConf,
-            ),
-          );
+            );
+            lookMs += lkSw.elapsedMicroseconds / 1000.0;
+
+            cropsOut.add(
+              CropResult(
+                cropId: isMultiSub ? '${cropId}_s$subIdx' : cropId,
+                cropIndex: cropsOut.length + 1,
+                status: 'completed',
+                confidence: item.detection.confidence,
+                orientation: item.detection.orientationLabel,
+                polygon: sub.polygon,
+                windowCount: item.windowCount,
+                multiWindowFallback: item.multiWindow,
+                cropPreviewPngB64: item.previewPngB64,
+                greedyOcr: isMultiSub ? sub.text : greedyTxt,
+                decodedOcr: sub.text,
+                decoderRoute: routeUsed,
+                numericDisagreement: numDisagree,
+                translation: tr,
+                error: null,
+                layoutRole: sub.isPrice ? 'price' : ann?.role,
+                linkedPrices: ann?.linkedPriceTexts ?? const [],
+                linkedDish: ann?.linkedDishText,
+                sectionCategory: ann?.sectionCategory,
+                ocrConfidence: charOcrConf,
+              ),
+            );
+          }
           completed++;
         } catch (e) {
           cropsOut.add(
@@ -1949,27 +1993,67 @@ class IosCoreMLBackend implements MenuBackend {
     if (streamW <= 0 || streamH <= 0) return const [];
     final out = <LiveSpotlightItem>[];
     for (var i = 0; i < _spotlightKeyframeItems.length; i++) {
-      final item = _spotlightKeyframeItems[i];
-      if (item == null) continue;
-      final pts = _spotlightKeyframeDets[i].points;
-      final normPoly = pts
-          .map(
-            (p) => <double>[
-              ((roiPxX + p[0] + dxPx) / streamW).clamp(0.0, 1.0),
-              ((roiPxY + p[1] + dyPx) / streamH).clamp(0.0, 1.0),
-            ],
-          )
-          .toList(growable: false);
-      out.add(
-        LiveSpotlightItem(
-          japanese: item.japanese,
-          english: item.english,
-          reading: item.reading,
-          matchMethod: item.matchMethod,
-          confidence: item.confidence,
-          normalizedPolygon: normPoly,
-        ),
-      );
+      final group = _spotlightKeyframeItems[i];
+      if (group == null) continue;
+      for (final entry in group) {
+        final item = entry.item;
+        final pts = entry.roiPoly;
+        final normPoly = pts
+            .map(
+              (p) => <double>[
+                ((roiPxX + p[0] + dxPx) / streamW).clamp(0.0, 1.0),
+                ((roiPxY + p[1] + dyPx) / streamH).clamp(0.0, 1.0),
+              ],
+            )
+            .toList(growable: false);
+        out.add(
+          LiveSpotlightItem(
+            japanese: item.japanese,
+            english: item.english,
+            reading: item.reading,
+            matchMethod: item.matchMethod,
+            confidence: item.confidence,
+            normalizedPolygon: normPoly,
+          ),
+        );
+      }
+    }
+    if (out.length > 1) {
+      // Geometry sort: top-left -> bottom-right (X-axis first if vertical-majority, Y-axis first if horizontal)
+      var vertCnt = 0;
+      final centers = <(double cx, double cy)>[];
+      for (final it in out) {
+        var minX = 1.0, maxX = 0.0, minY = 1.0, maxY = 0.0;
+        for (final p in it.normalizedPolygon) {
+          if (p[0] < minX) minX = p[0];
+          if (p[0] > maxX) maxX = p[0];
+          if (p[1] < minY) minY = p[1];
+          if (p[1] > maxY) maxY = p[1];
+        }
+        if ((maxY - minY) > (maxX - minX) * 1.15) vertCnt++;
+        centers.add(((minX + maxX) * 0.5, (minY + maxY) * 0.5));
+      }
+      final isVertMenu = vertCnt > out.length / 2;
+      final idxs = List<int>.generate(out.length, (i) => i);
+      const bandStep = 0.04;
+      idxs.sort((ia, ib) {
+        final a = centers[ia];
+        final b = centers[ib];
+        if (isVertMenu) {
+          final ax = (a.$1 / bandStep).floor();
+          final bx = (b.$1 / bandStep).floor();
+          if (ax != bx) return ax.compareTo(bx);
+          final cyCmp = a.$2.compareTo(b.$2);
+          return cyCmp != 0 ? cyCmp : a.$1.compareTo(b.$1);
+        } else {
+          final ay = (a.$2 / bandStep).floor();
+          final by = (b.$2 / bandStep).floor();
+          if (ay != by) return ay.compareTo(by);
+          final cxCmp = a.$1.compareTo(b.$1);
+          return cxCmp != 0 ? cxCmp : a.$2.compareTo(b.$2);
+        }
+      });
+      return [for (final idx in idxs) out[idx]];
     }
     return out;
   }
@@ -1999,6 +2083,9 @@ class IosCoreMLBackend implements MenuBackend {
           },
         )
         .toList(growable: false);
+    if (_activeRecognizerVariant != settings.recognizerVariant) {
+      await setRecognizerVariant(settings.recognizerVariant);
+    }
     final batchOut = await liveBridge.runLiveSpotlightRecognizeBatch(
       crops: batchReq,
     );
@@ -2063,71 +2150,90 @@ class IosCoreMLBackend implements MenuBackend {
       );
     }
 
-    final results = <int, LiveSpotlightItem>{};
+    final results = <int, List<({LiveSpotlightItem item, List<List<double>> roiPoly})>>{};
     for (var k = 0; k < decodedTexts.length; k++) {
       final rawText = decodedTexts[k].trim();
       if (rawText.isEmpty) continue;
       final selIdx = indices[k];
-      final tr = await lexPipe.lookupAndFormat(
+      final det = _spotlightKeyframeDets[selIdx];
+      final subBoxes = splitDecodedLineIntoSubBoxes(
         rawText,
-        logpTC: decodedLogps[k],
-        charToId: charToId,
-        idToChar: idToChar,
-        minProb: decodedMinProbs[k],
-        minMargin: decodedMinMargins[k],
-        targetLanguage: settings.targetLanguage,
+        det.points,
+        isVertical: det.orientationLabel == 'vertical',
       );
-      if (startEpoch != _spotlightSessionEpoch) {
-        return (
-          recMs: recMs,
-          decodeLookupMs: dlSw.elapsedMicroseconds / 1000.0,
-          count: 0,
-          stale: true,
+      final isMultiSub = subBoxes.length > 1;
+      final groupOut = <({LiveSpotlightItem item, List<List<double>> roiPoly})>[];
+      for (final sub in subBoxes) {
+        if (isMultiSub && sub.isPrice) continue;
+        final tr = await lexPipe.lookupAndFormat(
+          sub.text,
+          logpTC: isMultiSub ? null : decodedLogps[k],
+          charToId: charToId,
+          idToChar: idToChar,
+          minProb: decodedMinProbs[k],
+          minMargin: decodedMinMargins[k],
+          targetLanguage: settings.targetLanguage,
         );
+        if (startEpoch != _spotlightSessionEpoch) {
+          return (
+            recMs: recMs,
+            decodeLookupMs: dlSw.elapsedMicroseconds / 1000.0,
+            count: 0,
+            stale: true,
+          );
+        }
+        final normPoly = sub.polygon
+            .map(
+              (p) => <double>[
+                ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
+                ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
+              ],
+            )
+            .toList(growable: false);
+        final bestEn =
+            (tr.reviewedWholePhraseEn != null &&
+                tr.reviewedWholePhraseEn!.isNotEmpty)
+            ? tr.reviewedWholePhraseEn!
+            : tr.primaryEnglish;
+        final reading = tr.components
+            .map((c) => c.reading)
+            .where((r) => r.isNotEmpty)
+            .join(' ');
+        groupOut.add((
+          item: LiveSpotlightItem(
+            japanese: sub.text,
+            english: bestEn,
+            reading: reading,
+            matchMethod: tr.translationStatus,
+            confidence: decodedConfs[k],
+            normalizedPolygon: normPoly,
+          ),
+          roiPoly: sub.polygon,
+        ));
       }
-      final normPoly = _spotlightKeyframeDets[selIdx].points
-          .map(
-            (p) => <double>[
-              ((roiPxX + p[0]) / streamW).clamp(0.0, 1.0),
-              ((roiPxY + p[1]) / streamH).clamp(0.0, 1.0),
-            ],
-          )
-          .toList(growable: false);
-      final bestEn =
-          (tr.reviewedWholePhraseEn != null &&
-              tr.reviewedWholePhraseEn!.isNotEmpty)
-          ? tr.reviewedWholePhraseEn!
-          : tr.primaryEnglish;
-      final reading = tr.components
-          .map((c) => c.reading)
-          .where((r) => r.isNotEmpty)
-          .join(' ');
-      results[selIdx] = LiveSpotlightItem(
-        japanese: rawText,
-        english: bestEn,
-        reading: reading,
-        matchMethod: tr.translationStatus,
-        confidence: decodedConfs[k],
-        normalizedPolygon: normPoly,
-      );
+      if (groupOut.isNotEmpty) {
+        results[selIdx] = groupOut;
+      }
     }
     if (settings.appleTranslationMode != 'off' && results.isNotEmpty) {
-      final appleKeys = <int>[];
+      final appleRefs = <({int key, int subIdx})>[];
       final appleTexts = <String>[];
       for (final entry in results.entries) {
-        final it = entry.value;
-        if (it.matchMethod == 'numeric_or_symbol_only' ||
-            it.matchMethod == 'no_readable_text') {
-          continue;
-        }
-        final needApple = settings.appleTranslationMode == 'always' ||
-            (settings.appleTranslationMode == 'fallback' &&
-                (it.matchMethod == 'no_lexicon_match' ||
-                    it.matchMethod == 'partial_segment_english' ||
-                    it.matchMethod == 'fuzzy_suggestion_english'));
-        if (needApple) {
-          appleKeys.add(entry.key);
-          appleTexts.add(it.japanese);
+        for (var si = 0; si < entry.value.length; si++) {
+          final it = entry.value[si].item;
+          if (it.matchMethod == 'numeric_or_symbol_only' ||
+              it.matchMethod == 'no_readable_text') {
+            continue;
+          }
+          final needApple = settings.appleTranslationMode == 'always' ||
+              (settings.appleTranslationMode == 'fallback' &&
+                  (it.matchMethod == 'no_lexicon_match' ||
+                      it.matchMethod == 'partial_segment_english' ||
+                      it.matchMethod == 'fuzzy_suggestion_english'));
+          if (needApple) {
+            appleRefs.add((key: entry.key, subIdx: si));
+            appleTexts.add(it.japanese);
+          }
         }
       }
       if (appleTexts.isNotEmpty) {
@@ -2135,20 +2241,24 @@ class IosCoreMLBackend implements MenuBackend {
           appleTexts,
           targetLanguage: settings.targetLanguage,
         );
-        for (var j = 0; j < appleKeys.length && j < appleRes.length; j++) {
+        for (var j = 0; j < appleRefs.length && j < appleRes.length; j++) {
           final translated = appleRes[j];
           if (translated.isEmpty) continue;
-          final key = appleKeys[j];
-          final prev = results[key]!;
-          results[key] = LiveSpotlightItem(
-            japanese: prev.japanese,
-            english: translated,
-            reading: prev.reading,
-            matchMethod: settings.appleTranslationMode == 'always'
-                ? 'apple_on_device'
-                : 'apple_fallback',
-            confidence: prev.confidence,
-            normalizedPolygon: prev.normalizedPolygon,
+          final ref = appleRefs[j];
+          final grp = results[ref.key]!;
+          final prev = grp[ref.subIdx];
+          grp[ref.subIdx] = (
+            item: LiveSpotlightItem(
+              japanese: prev.item.japanese,
+              english: translated,
+              reading: prev.item.reading,
+              matchMethod: settings.appleTranslationMode == 'always'
+                  ? 'apple_on_device'
+                  : 'apple_fallback',
+              confidence: prev.item.confidence,
+              normalizedPolygon: prev.item.normalizedPolygon,
+            ),
+            roiPoly: prev.roiPoly,
           );
         }
       }
@@ -2538,7 +2648,7 @@ class IosCoreMLBackend implements MenuBackend {
 
     _spotlightHasActiveKeyframe = true;
     _spotlightKeyframeDets = selected;
-    _spotlightKeyframeItems = List<LiveSpotlightItem?>.filled(selected.length, null);
+    _spotlightKeyframeItems = List<List<({LiveSpotlightItem item, List<List<double>> roiPoly})>?>.filled(selected.length, null);
     _spotlightPendingIndices = List<int>.generate(selected.length, (i) => i);
     _spotlightBatchPlan = batchPlan;
     _spotlightTargetDrained = false;

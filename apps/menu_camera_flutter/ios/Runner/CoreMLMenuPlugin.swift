@@ -263,6 +263,8 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                             "coreml_obb_1024_detector": true,
                             "readonly_sqlite_store": sqliteReady,
                             "compiled_models_present": missing.isEmpty,
+                            "l6_recognizer_present": self.inference.hasL6Recognizer,
+                            "active_recognizer_variant": self.inference.activeRecognizerVariant,
                         ],
                     ])
                 }
@@ -271,6 +273,22 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                     self.inferenceQueue.async { [weak self] in
                         self?.inference.warmupModelsIfNeeded()
                     }
+                }
+            }
+
+        case "setRecognizerVariant":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let variant = (args["variant"] as? String) ?? "l5"
+            inferenceQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.inference.setRecognizerVariant(variant)
+                let active = self.inference.activeRecognizerVariant
+                let hasL6 = self.inference.hasL6Recognizer
+                DispatchQueue.main.async {
+                    result([
+                        "active_recognizer_variant": active,
+                        "l6_recognizer_present": hasL6,
+                    ])
                 }
             }
 
@@ -424,11 +442,16 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 }
                 parsed.append((polygon: poly, orientationFlag: ori))
             }
+            let reqVariant = args["recognizer_variant"] as? String
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 do {
                     let uiImg = try self.resolveSourceImage(args: args)
-                    let batchOut = try self.inference.recognizeCropBatch(sourceImage: uiImg, crops: parsed)
+                    let batchOut = try self.inference.recognizeCropBatch(
+                        sourceImage: uiImg,
+                        crops: parsed,
+                        recognizerVariant: reqVariant
+                    )
                     DispatchQueue.main.async { result(batchOut) }
                 } catch let err as Stage4PluginError {
                     DispatchQueue.main.async { result(err.flutterError) }
@@ -653,6 +676,7 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 }
                 parsed.append((polygon: poly, orientationFlag: ori))
             }
+            let reqVariant = args["recognizer_variant"] as? String
             inferenceQueue.async { [weak self] in
                 guard let self = self else { return }
                 guard let roiUI = self.lastSpotlightRoiImage else {
@@ -663,7 +687,8 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                     let batchOut = try self.inference.recognizeCropBatch(
                         sourceImage: roiUI,
                         crops: parsed,
-                        includePreviewPng: false
+                        includePreviewPng: false,
+                        recognizerVariant: reqVariant
                     )
                     DispatchQueue.main.async { result(batchOut) }
                 } catch let err as Stage4PluginError {

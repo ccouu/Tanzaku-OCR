@@ -76,6 +76,21 @@ on:
         required: false
         default: ""
         type: string
+      l6_recognizer_arch:
+        description: "Optional secondary L6 recognizer arch (e.g. l6_mnv4m_2d_conformer2_alibi) when l6_epoch.pt is bundled"
+        required: false
+        default: ""
+        type: string
+      l6_checkpoint_url:
+        description: "Optional HTTPS GitHub release asset API URL to secondary L6 checkpoint .pt"
+        required: false
+        default: ""
+        type: string
+      l6_checkpoint_sha256:
+        description: "Optional expected SHA-256 of l6_epoch.pt"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -94,6 +109,8 @@ jobs:
       first_sha: ${{ inputs.l4_assets_bundle_sha256 }}
       second_url: ${{ inputs.ppv6_mlpackages_bundle_url }}
       second_sha: ${{ inputs.ppv6_mlpackages_bundle_sha256 }}
+      third_url: ${{ inputs.l6_checkpoint_url }}
+      third_sha: ${{ inputs.l6_checkpoint_sha256 }}
 
   build_l4_unsigned_ipa:
     needs: fetch_assets
@@ -162,6 +179,28 @@ jobs:
             --expected-sha256 "$CKPT_SHA" \
             --out-dir "$RUNNER_TEMP/l4_coreml_out"
 
+      - name: Export optional secondary L6 recognizer Core ML & run Mac parity gate
+        if: ${{ inputs.l6_recognizer_arch != '' }}
+        env:
+          L6_SHA: ${{ inputs.l6_checkpoint_sha256 }}
+          REC_PREC: ${{ inputs.recognizer_precision }}
+          L6_ARCH: ${{ inputs.l6_recognizer_arch }}
+        run: |
+          set -euo pipefail
+          source "$RUNNER_TEMP/coreml_venv/bin/activate"
+          if [ -f "$RUNNER_TEMP/release-downloads/third.pt" ]; then
+            cp "$RUNNER_TEMP/release-downloads/third.pt" "$RUNNER_TEMP/l4_assets/l6_epoch.pt"
+          fi
+          python3 -X faulthandler -u scripts/deployment/export_and_verify_l4_coreml.py \
+            --checkpoint "$RUNNER_TEMP/l4_assets/l6_epoch.pt" \
+            --vocab "$RUNNER_TEMP/l4_assets/vocab.json" \
+            --arch "$L6_ARCH" \
+            --arm ema \
+            --precision "$REC_PREC" \
+            --output-name RecognizerL6Unified_fp32.mlpackage \
+            --expected-sha256 "$L6_SHA" \
+            --out-dir "$RUNNER_TEMP/l6_coreml_out"
+
       - name: Export MNv4-Med DBNet Core ML & run Mac parity gate (when detector_backend == mnv4_med_dbnet)
         if: ${{ inputs.detector_backend == 'mnv4_med_dbnet' }}
         env:
@@ -195,6 +234,9 @@ jobs:
           else
             xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerFeatureExtractor_fp32.mlpackage" "$STAGE_RES"
             xcrun coremlcompiler compile "$RUNNER_TEMP/l4_coreml_out/fp32/RecognizerRecurrentHead_fp32.mlpackage" "$STAGE_RES"
+          fi
+          if [ -d "$RUNNER_TEMP/l6_coreml_out/fp32/RecognizerL6Unified_fp32.mlpackage" ]; then
+            xcrun coremlcompiler compile "$RUNNER_TEMP/l6_coreml_out/fp32/RecognizerL6Unified_fp32.mlpackage" "$STAGE_RES"
           fi
 
           cp "$RUNNER_TEMP/l4_assets/vocab.json" "$STAGE_RES/target_vocab_active.json"
@@ -256,4 +298,5 @@ jobs:
             ${{ runner.temp }}/unsigned_l4_out/*.ipa
             ${{ runner.temp }}/unsigned_l4_out/SHA256SUMS.txt
             ${{ runner.temp }}/l4_coreml_out/l4_v8_coreml_parity_fp32.json
+            ${{ runner.temp }}/l6_coreml_out/l4_v8_coreml_parity_fp32.json
             ${{ runner.temp }}/det_coreml_out/mnv4_dbnet_coreml_parity.json

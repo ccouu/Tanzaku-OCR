@@ -23,6 +23,7 @@ class SettingsStore {
   static const _kAutoPair = 'stage4_auto_price_dish_pair';
   static const _kCoffeePurchased = 'stage4_coffee_iap_purchased';
   static const _kDeveloperMode = 'stage4_developer_mode';
+  static const _kRecognizerVariant = 'stage4_recognizer_variant';
 
   Future<AppSettings> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -59,6 +60,8 @@ class SettingsStore {
         AppSettings.defaults.coffeePurchased;
     final developerMode = prefs.getBool(_kDeveloperMode) ??
         AppSettings.defaults.developerMode;
+    final recVar = prefs.getString(_kRecognizerVariant) ??
+        AppSettings.defaults.recognizerVariant;
     return AppSettings(
       yoloConfidence: conf.clamp(0.10, 0.95),
       detPixelThresh: pixThresh.clamp(0.10, 0.75),
@@ -86,6 +89,7 @@ class SettingsStore {
       autoPriceDishPair: autoPair,
       coffeePurchased: coffeePurchased,
       developerMode: developerMode,
+      recognizerVariant: (recVar == 'l6' || recVar == 'l5') ? recVar : 'l5',
     );
   }
 
@@ -110,6 +114,7 @@ class SettingsStore {
     await prefs.setBool(_kAutoPair, settings.autoPriceDishPair);
     await prefs.setBool(_kCoffeePurchased, settings.coffeePurchased);
     await prefs.setBool(_kDeveloperMode, settings.developerMode);
+    await prefs.setString(_kRecognizerVariant, settings.recognizerVariant);
   }
 
   Future<AppSettings> reset() async {

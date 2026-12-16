@@ -53,6 +53,8 @@ abstract class MenuBackend {
   Stream<PageRun>? watchRun(String runId) => null;
   Future<void> cancelRun(String runId);
   Future<Uint8List> fetchCaptureImage(String captureId);
+  bool get hasL6Recognizer => false;
+  Future<bool> setRecognizerVariant(String variant) async => false;
 }
 
 class DesktopReferenceBackend implements MenuBackend {
@@ -72,6 +74,12 @@ class DesktopReferenceBackend implements MenuBackend {
   @override
   String get backendLabel =>
       'Desktop Python Reference ($_deviceName)${_bundleId.isNotEmpty ? ' • $_bundleId' : ''}';
+
+  @override
+  bool get hasL6Recognizer => false;
+
+  @override
+  Future<bool> setRecognizerVariant(String variant) async => false;
 
   Map<String, String> get _authHeaders => {
         'X-Stage4-Token': ?_token,

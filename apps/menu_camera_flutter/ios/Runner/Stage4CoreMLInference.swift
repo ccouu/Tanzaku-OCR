@@ -25,10 +25,21 @@ final class Stage4CoreMLInference {
     private var detectorCPUOnly = false
     private(set) var lastDetectorDiagnostics: [String: Any] = [:]
     private var unifiedRecognizerModel: MLModel?
+    private var unifiedL6RecognizerModel: MLModel?
     private var featExtractorModel: MLModel?
     private var recurrentHeadModel: MLModel?
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private(set) var modelsLoaded = false
+    private(set) var activeRecognizerVariant: String = "l5"
+
+    var hasL6Recognizer: Bool {
+        return unifiedL6RecognizerModel != nil || bundledResourceURL("RecognizerL6Unified_fp32.mlmodelc") != nil
+    }
+
+    func setRecognizerVariant(_ variant: String) {
+        let norm = variant.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        activeRecognizerVariant = (norm == "l6") ? "l6" : "l5"
+    }
 
     func bundledResourceURL(_ filename: String) -> URL? {
         let ns = filename as NSString
@@ -85,6 +96,10 @@ final class Stage4CoreMLInference {
         } else {
             throw Stage4PluginError.assetsNotBundled(missing: missingRequiredResources())
         }
+        // Optional dual-model warm load: load L6D-CTCSl-S2e4 alongside L5 into RAM for instant HUD toggle
+        if let l6URL = bundledResourceURL("RecognizerL6Unified_fp32.mlmodelc") {
+            unifiedL6RecognizerModel = try? MLModel(contentsOf: l6URL, configuration: cfg)
+        }
         modelsLoaded = true
     }
 
@@ -112,6 +127,10 @@ final class Stage4CoreMLInference {
                     "valid_lengths": MLFeatureValue(multiArray: lens),
                 ])
                 _ = try? unified.prediction(from: prov)
+                // Warm-load L6 unified model into RAM as well so HUD toggle is instant
+                if let unifiedL6 = unifiedL6RecognizerModel {
+                    _ = try? unifiedL6.prediction(from: prov)
+                }
             } else {
                 if let feat = featExtractorModel {
                     let img = try MLMultiArray(shape: [1, 3, 64, 128], dataType: .float32)
@@ -415,13 +434,17 @@ final class Stage4CoreMLInference {
     func recognizeCropBatch(
         sourceImage: UIImage,
         crops: [(polygon: [[Double]], orientationFlag: Int)],
-        includePreviewPng: Bool = false
+        includePreviewPng: Bool = false,
+        recognizerVariant: String? = nil
     ) throws -> [[String: Any]] {
         try loadModelsIfNeeded()
         guard let cg = sourceImage.cgImage else {
             throw Stage4PluginError.inferenceFailure("Source CGImage unavailable.")
         }
-        let unifiedModel = unifiedRecognizerModel
+        let reqVar = (recognizerVariant ?? activeRecognizerVariant).lowercased()
+        let unifiedModel: MLModel? = (reqVar == "l6" && unifiedL6RecognizerModel != nil)
+            ? unifiedL6RecognizerModel
+            : unifiedRecognizerModel
         if unifiedModel == nil && (featExtractorModel == nil || recurrentHeadModel == nil) {
             throw Stage4PluginError.inferenceFailure("Recognizer Core ML model unavailable.")
         }

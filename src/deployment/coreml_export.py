@@ -228,13 +228,17 @@ class RecognizerUnifiedWrapper(nn.Module):
         num_classes: int | None = None,
     ) -> None:
         super().__init__()
-        if source_model.height_pool != "conv2d_h4" or source_model.expected_h != 4:
+        seq_head = getattr(source_model, "sequence_head", "bilstm")
+        if seq_head not in ("conformer", "conformer2d") or source_model.recurrent is None:
+            raise ValueError(f"RecognizerUnifiedWrapper requires sequence_head in ('conformer', 'conformer2d'), got {seq_head!r}")
+        self.is_2d_conformer = seq_head == "conformer2d"
+        if not self.is_2d_conformer and (source_model.height_pool != "conv2d_h4" or source_model.expected_h != 4):
             raise ValueError(
                 f"Expected h4 conv2d_h4 recognizer, got height_pool={source_model.height_pool!r}, "
                 f"expected_h={source_model.expected_h}"
             )
-        if getattr(source_model, "sequence_head", "bilstm") != "conformer" or source_model.recurrent is None:
-            raise ValueError("RecognizerUnifiedWrapper requires sequence_head='conformer'")
+        if self.is_2d_conformer and source_model.expected_h != 4:
+            raise ValueError(f"Expected 2D Conformer expected_h=4, got {source_model.expected_h}")
         self.encoder = source_model.encoder
         self.projection = source_model.projection
         self.condition = source_model.condition
@@ -264,56 +268,140 @@ class RecognizerUnifiedWrapper(nn.Module):
         orientation: torch.Tensor,
         valid_lengths: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        # 1. Backbone + H4 Conv2d projection + orientation conditioning
-        feat_4d = self.encoder.forward_features(image)
-        features = self.projection(feat_4d).squeeze(2)  # [B, 256, T]
-        zeros_flag = torch.zeros_like(features[:, :1, :])
-        if self.use_orientation:
-            flag = zeros_flag + orientation.to(features.dtype).reshape(-1, 1, 1)
+        if self.is_2d_conformer:
+            # L6 2D Conformer path: [B, 960, 4, T] -> projection -> 2D condition -> 2D Conformer (RoPE-2D + optional ALiBi-X) -> height_collapse
+            feat_4d = self.encoder.forward_features(image)
+            features = self.projection(feat_4d)  # [B, 256, 4, T]
+            zeros_flag = torch.zeros_like(features[:, :1, :, :])
+            if self.use_orientation:
+                flag = zeros_flag + orientation.to(features.dtype).reshape(-1, 1, 1, 1)
+            else:
+                flag = zeros_flag
+            features = self.condition(torch.cat((features, flag), dim=1))  # [B, 256, 4, T]
+
+            B_dyn = features.shape[0]
+            H_st = int(self.conformer.height)  # static 4
+            T_dyn = features.shape[3]
+            N_dyn = H_st * T_dyn
+            C_dim = features.shape[1]
+
+            # Dynamic-B, Dynamic-T padding masks (zero Python ints baked into trace!)
+            pos = torch.cumsum(torch.ones_like(features[:, 0, 0, :]), dim=1) - 1.0  # [B, T]
+            pos_x = pos[0]  # [T]
+            b_idx = torch.cumsum(torch.ones_like(features[:, 0, 0, 0]), dim=0).to(torch.int64) - 1  # [B]
+            lens = torch.index_select(valid_lengths.to(features.dtype), 0, b_idx).unsqueeze(1)  # [B, 1]
+            vm_2d = (pos < lens).to(features.dtype)  # [B, T]
+            vm4 = vm_2d.unsqueeze(1).unsqueeze(2)  # [B, 1, 1, T]
+            vm_tok = vm_2d.unsqueeze(1).expand(B_dyn, H_st, T_dyn).reshape(B_dyn, N_dyn)  # [B, H*T]
+            vm_tok_3d = vm_tok.unsqueeze(2)  # [B, H*T, 1]
+            attn_mask = (1.0 - vm_tok).unsqueeze(1).unsqueeze(2) * (-1e4)  # [B, 1, 1, H*T]
+            if getattr(self.conformer, "use_alibi_x", False):
+                xs = pos_x.unsqueeze(0).expand(H_st, T_dyn).reshape(N_dyn)  # [H*T]
+                dist_x = (xs.unsqueeze(1) - xs.unsqueeze(0)).abs()  # [H*T, H*T]
+                alibi = -self.conformer.alibi_slopes.to(features.device).to(features.dtype).unsqueeze(1).unsqueeze(2) * dist_x.unsqueeze(0)
+                attn_mask = attn_mask + alibi.unsqueeze(0)  # [B, heads, H*T, H*T]
+
+            x = features.permute(0, 2, 3, 1).reshape(B_dyn, N_dyn, C_dim)
+            pos_y = torch.arange(H_st, device=features.device, dtype=torch.float32)
+            for blk in self.conformer.blocks:
+                x = x + 0.5 * blk.ffn1(blk.ffn1_norm(x))
+                h = blk.attn_norm(x)
+                qkv = blk.qkv(h).reshape(B_dyn, N_dyn, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
+                q, k, v = qkv[0], qkv[1], qkv[2]
+                d_y = blk.head_dim // 2
+                d_x = blk.head_dim - d_y
+                half_y, half_x = d_y // 2, d_x // 2
+                inv_y = 1.0 / (10000.0 ** (torch.arange(0, half_y, device=q.device, dtype=torch.float32) / float(max(1, half_y))))
+                inv_x = 1.0 / (10000.0 ** (torch.arange(0, half_x, device=q.device, dtype=torch.float32) / float(max(1, half_x))))
+                fy = pos_y.unsqueeze(1) * inv_y.unsqueeze(0)  # [H, half_y]
+                fx = pos_x.float().unsqueeze(1) * inv_x.unsqueeze(0)  # [T, half_x]
+                cos_y = fy.cos().unsqueeze(1).expand(H_st, T_dyn, half_y).reshape(1, 1, N_dyn, half_y).to(q.dtype)
+                sin_y = fy.sin().unsqueeze(1).expand(H_st, T_dyn, half_y).reshape(1, 1, N_dyn, half_y).to(q.dtype)
+                cos_x = fx.cos().unsqueeze(0).expand(H_st, T_dyn, half_x).reshape(1, 1, N_dyn, half_x).to(q.dtype)
+                sin_x = fx.sin().unsqueeze(0).expand(H_st, T_dyn, half_x).reshape(1, 1, N_dyn, half_x).to(q.dtype)
+                qy, qx = q[..., :d_y], q[..., d_y:]
+                ky, kx = k[..., :d_y], k[..., d_y:]
+                q = torch.cat((
+                    qy[..., :half_y] * cos_y - qy[..., half_y:] * sin_y,
+                    qy[..., :half_y] * sin_y + qy[..., half_y:] * cos_y,
+                    qx[..., :half_x] * cos_x - qx[..., half_x:] * sin_x,
+                    qx[..., :half_x] * sin_x + qx[..., half_x:] * cos_x,
+                ), dim=-1)
+                k = torch.cat((
+                    ky[..., :half_y] * cos_y - ky[..., half_y:] * sin_y,
+                    ky[..., :half_y] * sin_y + ky[..., half_y:] * cos_y,
+                    kx[..., :half_x] * cos_x - kx[..., half_x:] * sin_x,
+                    kx[..., :half_x] * sin_x + kx[..., half_x:] * cos_x,
+                ), dim=-1)
+                scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5) + attn_mask.to(q.dtype)
+                attn = torch.matmul(torch.softmax(scores, dim=-1), v)
+                x = x + blk.attn_out(attn.transpose(1, 2).reshape(B_dyn, N_dyn, blk.dim))
+
+                c_in = blk.conv_norm(x).reshape(B_dyn, H_st, T_dyn, blk.dim).permute(0, 3, 1, 2) * vm4
+                c_pw1 = blk.conv_pw1(c_in)
+                c_a, c_b = c_pw1.chunk(2, dim=1)
+                c_in = (c_a * torch.sigmoid(c_b)) * vm4
+                c_dw = blk.conv_dw(c_in) * vm4
+                c_dw = torch.nn.functional.silu(blk.conv_dw_norm(c_dw.permute(0, 2, 3, 1)).permute(0, 3, 1, 2))
+                c_out = blk.conv_pw2(c_dw) * vm4
+                x = x + c_out.permute(0, 2, 3, 1).reshape(B_dyn, N_dyn, blk.dim)
+
+                x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
+                x = blk.final_norm(x) * vm_tok_3d
+
+            feat_out = x.reshape(B_dyn, H_st, T_dyn, C_dim).permute(0, 3, 1, 2)
+            x = self.conformer.height_collapse(feat_out).squeeze(2).transpose(1, 2)  # [B, T, 256]
         else:
-            flag = zeros_flag
-        features = self.condition(torch.cat((features, flag), dim=1))
-        features = self.temporal(features)
+            # 1. Backbone + H4 Conv2d projection + orientation conditioning
+            feat_4d = self.encoder.forward_features(image)
+            features = self.projection(feat_4d).squeeze(2)  # [B, 256, T]
+            zeros_flag = torch.zeros_like(features[:, :1, :])
+            if self.use_orientation:
+                flag = zeros_flag + orientation.to(features.dtype).reshape(-1, 1, 1)
+            else:
+                flag = zeros_flag
+            features = self.condition(torch.cat((features, flag), dim=1))
+            features = self.temporal(features)
 
-        # 2. Dynamic-B, Dynamic-T padding masks (zero Python ints baked into trace!)
-        x = features.transpose(1, 2)  # [B, T, 256]
-        pos = torch.cumsum(torch.ones_like(x[:, :, 0]), dim=1) - 1.0  # [B, T]
-        b_idx = torch.cumsum(torch.ones_like(x[:, 0, 0]), dim=0).to(torch.int64) - 1  # [B]
-        lens = torch.index_select(valid_lengths.to(x.dtype), 0, b_idx).unsqueeze(1)  # [B, 1]
-        vm_2d = (pos < lens).to(x.dtype)  # [B, T]
-        vm = vm_2d.unsqueeze(2)  # [B, T, 1]
-        vm_ct = vm_2d.unsqueeze(1)  # [B, 1, T]
-        attn_mask = (1.0 - vm_2d).unsqueeze(1).unsqueeze(2) * (-1e4)  # [B, 1, 1, T]
+            # 2. Dynamic-B, Dynamic-T padding masks (zero Python ints baked into trace!)
+            x = features.transpose(1, 2)  # [B, T, 256]
+            pos = torch.cumsum(torch.ones_like(x[:, :, 0]), dim=1) - 1.0  # [B, T]
+            b_idx = torch.cumsum(torch.ones_like(x[:, 0, 0]), dim=0).to(torch.int64) - 1  # [B]
+            lens = torch.index_select(valid_lengths.to(x.dtype), 0, b_idx).unsqueeze(1)  # [B, 1]
+            vm_2d = (pos < lens).to(x.dtype)  # [B, T]
+            vm = vm_2d.unsqueeze(2)  # [B, T, 1]
+            vm_ct = vm_2d.unsqueeze(1)  # [B, 1, T]
+            attn_mask = (1.0 - vm_2d).unsqueeze(1).unsqueeze(2) * (-1e4)  # [B, 1, 1, T]
 
-        # 3. Masked Conformer stack (exact parity with CompactConformerBlock)
-        B_dyn = x.shape[0]
-        T_dyn = x.shape[1]
-        for blk in self.conformer.blocks:
-            x = x + 0.5 * blk.ffn1(blk.ffn1_norm(x))
-            h = blk.attn_norm(x)
-            qkv = blk.qkv(h).reshape(B_dyn, T_dyn, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
-            q, k, v = qkv[0], qkv[1], qkv[2]
-            half = blk.head_dim // 2
-            inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, device=q.device, dtype=torch.float32) / float(half)))
-            freqs = pos.unsqueeze(-1) * inv_freq.reshape(1, 1, half)  # [B, T, half]
-            cos = freqs.cos().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
-            sin = freqs.sin().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
-            q = torch.cat((q[..., :half] * cos - q[..., half:] * sin, q[..., :half] * sin + q[..., half:] * cos), dim=-1)
-            k = torch.cat((k[..., :half] * cos - k[..., half:] * sin, k[..., :half] * sin + k[..., half:] * cos), dim=-1)
-            scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5) + attn_mask
-            attn = torch.matmul(torch.softmax(scores, dim=-1), v)
-            attn = attn.transpose(1, 2).reshape(B_dyn, T_dyn, blk.dim)
-            x = x + blk.attn_out(attn)
+            # 3. Masked Conformer stack (exact parity with CompactConformerBlock)
+            B_dyn = x.shape[0]
+            T_dyn = x.shape[1]
+            for blk in self.conformer.blocks:
+                x = x + 0.5 * blk.ffn1(blk.ffn1_norm(x))
+                h = blk.attn_norm(x)
+                qkv = blk.qkv(h).reshape(B_dyn, T_dyn, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
+                q, k, v = qkv[0], qkv[1], qkv[2]
+                half = blk.head_dim // 2
+                inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, device=q.device, dtype=torch.float32) / float(half)))
+                freqs = pos.unsqueeze(-1) * inv_freq.reshape(1, 1, half)  # [B, T, half]
+                cos = freqs.cos().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
+                sin = freqs.sin().unsqueeze(1).to(q.dtype)                # [B, 1, T, half]
+                q = torch.cat((q[..., :half] * cos - q[..., half:] * sin, q[..., :half] * sin + q[..., half:] * cos), dim=-1)
+                k = torch.cat((k[..., :half] * cos - k[..., half:] * sin, k[..., :half] * sin + k[..., half:] * cos), dim=-1)
+                scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5) + attn_mask
+                attn = torch.matmul(torch.softmax(scores, dim=-1), v)
+                attn = attn.transpose(1, 2).reshape(B_dyn, T_dyn, blk.dim)
+                x = x + blk.attn_out(attn)
 
-            c_in = (blk.conv_norm(x) * vm).transpose(1, 2)  # [B, 256, T]
-            c_pw1 = blk.conv_pw1(c_in)
-            c_a, c_b = c_pw1.chunk(2, dim=1)
-            c_in = (c_a * torch.sigmoid(c_b)) * vm_ct
-            c_in = torch.nn.functional.silu(blk.conv_dw_norm(blk.conv_dw(c_in)))
-            x = x + blk.conv_pw2(c_in).transpose(1, 2) * vm
+                c_in = (blk.conv_norm(x) * vm).transpose(1, 2)  # [B, 256, T]
+                c_pw1 = blk.conv_pw1(c_in)
+                c_a, c_b = c_pw1.chunk(2, dim=1)
+                c_in = (c_a * torch.sigmoid(c_b)) * vm_ct
+                c_in = torch.nn.functional.silu(blk.conv_dw_norm(blk.conv_dw(c_in)))
+                x = x + blk.conv_pw2(c_in).transpose(1, 2) * vm
 
-            x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
-            x = blk.final_norm(x) * vm
+                x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
+                x = blk.final_norm(x) * vm
 
         # 4. Classifier + fused fold_parenthesis + log_softmax -> [B, T, C]
         logits = self.classifier(x.transpose(1, 2)).transpose(1, 2)  # [B, T, C]

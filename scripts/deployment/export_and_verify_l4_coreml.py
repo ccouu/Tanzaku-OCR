@@ -82,6 +82,7 @@ def load_l4_recognizer(
     )
     spec = {"temporal": True, **ARCH_SPECS[arch]}
     model = MenuRecognizer(len(chars) + 1, use_bilstm=True, **spec)
+    sd = {k: v for k, v in sd.items() if not k.startswith("aux_spatial.") and k != "spatial_gate_alpha"}
     load_recognizer_state(model, sd)
     model.eval()
     bn_count = len(snapshot_bn_buffers(model))
@@ -465,12 +466,13 @@ def export_unified_coreml(
     out_fp32_dir: Path,
     *,
     precision: str = "fp16",
+    output_name: str = "RecognizerUnified_fp32.mlpackage",
 ) -> Path:
     import coremltools as ct  # type: ignore
 
     ct_prec = ct.precision.FLOAT16 if precision == "fp16" else ct.precision.FLOAT32
     out_fp32_dir.mkdir(parents=True, exist_ok=True)
-    unified_path = out_fp32_dir / "RecognizerUnified_fp32.mlpackage"
+    unified_path = out_fp32_dir / output_name
 
     img_shapes = ct.EnumeratedShapes(
         shapes=[(n, 3, 64, bw) for n in (1, 8) for bw in BUCKETS],
@@ -608,6 +610,7 @@ def main() -> int:
     ap.add_argument("--precision", choices=("fp32", "fp16"), default="fp32")
     ap.add_argument("--split", action="store_true", help="Export legacy 2-model split instead of unified Top-K model")
     ap.add_argument("--topk", type=int, default=12)
+    ap.add_argument("--output-name", type=str, default="RecognizerUnified_fp32.mlpackage")
     ap.add_argument("--trace-only", action="store_true")
     args = ap.parse_args()
 
@@ -621,7 +624,7 @@ def main() -> int:
     bn_ref = snapshot_bn_buffers(model)
     print(f"[INFO] Loaded {args.arch} ({args.arm}), classes={len(i2c)+1}, bn_buffers={bn_count}, state_sha={state_sha[:16]}")
 
-    use_unified = (not args.split) and (getattr(model, "sequence_head", "bilstm") == "conformer")
+    use_unified = (not args.split) and (getattr(model, "sequence_head", "bilstm") in ("conformer", "conformer2d"))
     if use_unified:
         traced_unified = trace_unified_wrapper(model, i2c, topk=args.topk, fuse_log_softmax=True)
         trace_rep = verify_unified_traced_parity(model, traced_unified, i2c, topk=args.topk, fuse_log_softmax=True)
@@ -658,7 +661,9 @@ def main() -> int:
 
     parity_atol = 0.25 if args.precision == "fp16" else 1e-2
     if use_unified:
-        unified_path = export_unified_coreml(traced_unified, args.out_dir / "fp32", precision=args.precision)
+        unified_path = export_unified_coreml(
+            traced_unified, args.out_dir / "fp32", precision=args.precision, output_name=args.output_name
+        )
         print(f"[EXPORT] Saved {unified_path.name} (compute_precision={args.precision}, topk={args.topk})")
         coreml_rep = verify_unified_coreml_predict_parity(
             model, unified_path, i2c, topk=args.topk, atol=parity_atol, fuse_log_softmax=True
