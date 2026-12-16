@@ -1168,7 +1168,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     final next = _settings.recognizerVariant == 'l6' ? 'l5' : 'l6';
     final updated = _settings.copyWith(recognizerVariant: next);
     setState(() => _settings = updated);
-    await _settingsStore.save(updated);
+    await widget.settingsStore.save(updated);
     await widget.backend.setRecognizerVariant(next);
     if (!mounted) return;
     if (_activeRun != null) {
