@@ -159,7 +159,7 @@ jobs:
           source "$RUNNER_TEMP/coreml_venv/bin/activate"
           pip install --upgrade pip
           if [ "$(uname -m)" = "x86_64" ]; then
-            pip install "coremltools>=8.1,<9.0" "torch==2.2.2" "torchvision==0.17.2" "timm==1.0.31" "numpy>=1.26,<2.0" "pillow>=10.0"
+            pip install "setuptools<75" "coremltools>=8.1,<9.0" "torch==2.2.2" "torchvision==0.17.2" "timm==1.0.31" "numpy>=1.26,<2.0" "pillow>=10.0"
           else
             pip install -r scripts/deployment/export_requirements_macos_linux.txt
           fi
