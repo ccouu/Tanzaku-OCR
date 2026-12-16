@@ -91,6 +91,15 @@ on:
         required: false
         default: ""
         type: string
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+          - macos-latest
 
 permissions:
   contents: read
@@ -117,7 +126,7 @@ jobs:
     permissions:
       contents: read
     name: Export L4_v8 Core ML + Mac Parity + Functional Unsigned IPA
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - name: Checkout repository
