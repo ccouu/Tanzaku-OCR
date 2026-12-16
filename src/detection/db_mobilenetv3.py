@@ -555,6 +555,72 @@ def make_anisotropic_quad(
     )
 
 
+def _shrink_concave_ribbon(
+    a_coord: np.ndarray,
+    c_coord: np.ndarray,
+    center: np.ndarray,
+    u_along: np.ndarray,
+    u_cross: np.ndarray,
+    *,
+    cross_scale: float,
+    along_scale: float,
+    min_cross_px: float,
+) -> np.ndarray | None:
+    """Proportional per-slice inward shrink for multi-vertex concave tight polygons.
+
+    Prevents pyclipper from severing pinched Japanese text lines at narrow kana characters
+    while keeping the shrunk core ribbon tightly inside the concave envelope.
+    """
+    n = len(a_coord)
+    if n < 3:
+        return None
+    a_min, a_max = float(a_coord.min()), float(a_coord.max())
+    span = a_max - a_min
+    if span < 2.0:
+        return None
+    a_mid = 0.5 * (a_min + a_max)
+    half_span = 0.5 * span * float(along_scale)
+    a0, a1 = a_mid - half_span, a_mid + half_span
+    n_slices = min(16, max(5, n // 2 + 2))
+    a_samples = np.linspace(a0, a1, n_slices)
+
+    # Precompute polygon edges in (a, c)
+    a_next = np.roll(a_coord, -1)
+    c_next = np.roll(c_coord, -1)
+
+    top_pts: list[tuple[float, float]] = []
+    bot_pts: list[tuple[float, float]] = []
+    for a_s in a_samples:
+        # Find all edge intersections with line a = a_s
+        cs: list[float] = []
+        for i in range(n):
+            ai, aj = float(a_coord[i]), float(a_next[i])
+            if (ai <= a_s <= aj) or (aj <= a_s <= ai):
+                denom = aj - ai
+                if abs(denom) < 1e-6:
+                    cs.append(float(c_coord[i]))
+                    cs.append(float(c_next[i]))
+                else:
+                    t = (a_s - ai) / denom
+                    cs.append(float(c_coord[i] + t * (c_next[i] - c_coord[i])))
+        if len(cs) < 2:
+            continue
+        c_lo, c_hi = min(cs), max(cs)
+        c_mid = 0.5 * (c_lo + c_hi)
+        local_w = max(min_cross_px, (c_hi - c_lo) * float(cross_scale))
+        # Clamp strictly inside local [c_lo, c_hi] if polygon is narrower than min_cross_px
+        half_w = min(0.5 * local_w, max(0.5, 0.5 * (c_hi - c_lo) - 0.25))
+        top_pts.append((float(a_s), c_mid - half_w))
+        bot_pts.append((float(a_s), c_mid + half_w))
+
+    if len(top_pts) < 2:
+        return None
+    ribbon = top_pts + list(reversed(bot_pts))
+    a_out = np.array([p[0] for p in ribbon], dtype=np.float32)
+    c_out = np.array([p[1] for p in ribbon], dtype=np.float32)
+    return (center + np.outer(a_out, u_along) + np.outer(c_out, u_cross)).astype(np.float32)
+
+
 def anisotropic_offset_polygon(
     pts: np.ndarray,
     ori_flag: int,
@@ -612,6 +678,24 @@ def anisotropic_offset_polygon(
     pco = pyclipper.PyclipperOffset()
     pco.AddPath(poly_int, pyclipper.JT_ROUND, pyclipper.ET_CLOSEDPOLYGON)
     res = pco.Execute(d_cross * scale_int)
+
+    # Guard against pyclipper severing concave multi-vertex tight polygons at narrow kana pinches
+    if cross_scale < 1.0 and len(arr) > 4:
+        orig_span = float(a_coord.max() - a_coord.min())
+        severed = (len(res) != 1)
+        if not severed and len(res) == 1:
+            b0 = np.asarray(res[0], dtype=np.float32) / scale_int
+            sh_span = float(b0[:, 0].max() - b0[:, 0].min()) / s_a
+            if orig_span > 16.0 and sh_span < 0.78 * orig_span * float(along_scale):
+                severed = True
+        if severed:
+            rib = _shrink_concave_ribbon(
+                a_coord, c_coord, center, u_along, u_cross,
+                cross_scale=cross_scale, along_scale=along_scale, min_cross_px=min_cross_px,
+            )
+            if rib is not None and len(rib) >= 4:
+                return rib
+
     if not res:
         return make_anisotropic_quad(arr, ori_flag, cross_scale=cross_scale, along_scale=along_scale, min_cross_px=min_cross_px)
 
@@ -704,10 +788,12 @@ def build_anisotropic_db_targets(
         exp_bin = np.zeros((roi_h, roi_w), dtype=np.uint8)
         cv2.fillPoly(exp_bin, [np.rint(expanded - shift).astype(np.int32)], 1)
 
-        # Distance to polygon boundary -> peaks at 1.0 on boundary; separate inner/outer decay scales
-        dist_in = cv2.distanceTransform(poly_bin, cv2.DIST_L2, 3)
+        # Distance to polygon boundary -> peaks at 1.0 on boundary; separate inner/outer decay scales.
+        # Pad by 1px zero border so polygons touching image edges never produce infinite distances.
+        poly_pad = np.pad(poly_bin, ((1, 1), (1, 1)), mode="constant", constant_values=0)
+        dist_in = cv2.distanceTransform(poly_pad, cv2.DIST_L2, 3)[1:-1, 1:-1]
         dist_out = cv2.distanceTransform(1 - poly_bin, cv2.DIST_L2, 3)
-        max_d_in = max(2.0, float(dist_in.max()) * 1.1)
+        max_d_in = max(2.0, float(np.nan_to_num(dist_in, nan=0.0, posinf=0.0).max()) * 1.1)
         norm_in = np.clip(1.0 - dist_in / max_d_in, 0.0, 1.0)
         norm_out = np.clip(1.0 - dist_out / max_outer_decay, 0.0, 1.0)
         norm_d = np.where(poly_bin > 0, norm_in, norm_out)

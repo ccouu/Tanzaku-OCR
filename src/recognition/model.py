@@ -902,6 +902,10 @@ def load_recognizer_state(model,state,initialize_recurrent=False):
                 key=name+'.'+suffix
                 if key in state:
                     state.pop(key);removed.append(key)
+    if getattr(model,'aux_spatial',None) is None:
+        for k in list(state.keys()):
+            if k.startswith('aux_spatial.') or k=='spatial_gate_alpha':
+                state.pop(k);removed.append(k)
     if initialize_recurrent:
         if getattr(model,'recurrent',None) is None or any(k.startswith('recurrent.') for k in state):
             raise ValueError('Recurrent initialization requires a base checkpoint and a recurrent model')

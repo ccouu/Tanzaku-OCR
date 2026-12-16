@@ -28,6 +28,12 @@ from src.recognition.manifest_schema import (
     model_output_frames,
     write_manifest_records,
 )
+from src.recognition.render.calligraphic_brush import (
+    CALLIGRAPHIC_MODES,
+    apply_menu_distractors_and_blur,
+    composite_packed_neighbors_into_strip,
+    render_calligraphic_mask,
+)
 from src.recognition.render.heavy_appearance import HEAVY_MODES, apply_heavy_appearance
 from src.recognition.render.stressor_bench import _make_border_sliver, apply_stressors_to_base
 from src.recognition.render.menu_background_v58 import BG_FAMILIES, BG_TIERS
@@ -134,6 +140,15 @@ def _spec_cache_key(spec: dict[str, Any], cfg_hash: str, font_pool_hash: str, re
         payload["blank_mode"] = str(spec["blank_mode"])
         if spec.get("border_sliver_px") is not None:
             payload["border_sliver_px"] = int(spec["border_sliver_px"])
+    if spec.get("calligraphic_mode"):
+        payload["calligraphic_mode"] = str(spec["calligraphic_mode"])
+        payload["brush_bucket"] = str(spec.get("brush_bucket", "auto"))
+    if spec.get("apply_menu_distractors") or spec.get("menu_distractors"):
+        payload["apply_menu_distractors"] = True
+    if spec.get("neighbor_texts"):
+        payload["neighbor_texts"] = list(spec["neighbor_texts"])
+    if spec.get("emit_aux_mask"):
+        payload["emit_aux_mask"] = True
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
@@ -463,7 +478,39 @@ def _render_one_spec(spec: dict[str, Any]) -> dict[str, Any]:
     bg_tier = str(spec.get("bg_tier") or rng.choice(cfg.bg_tiers))
     target_gh = _sample_target_gh(str(spec.get("target_gh_bin", "replay")), rng)
 
-    if ori_flag == 1:
+    calli_mode = spec.get("calligraphic_mode")
+    brush_bucket = str(spec.get("brush_bucket", "auto"))
+    if calli_mode is not None and str(calli_mode) not in CALLIGRAPHIC_MODES:
+        raise ValueError(f"Unsupported calligraphic_mode={calli_mode!r}; expected one of {CALLIGRAPHIC_MODES}")
+
+    if calli_mode:
+        mask_arr = render_calligraphic_mask(
+            orig_text,
+            font_path=font_path,
+            mode=str(calli_mode),
+            brush_bucket=brush_bucket,
+            is_vertical=(ori_flag == 1),
+            seed=seed_val,
+        )
+        if ori_flag == 1:
+            rot_mask = np.asarray(Image.fromarray(mask_arr).transpose(Image.Transpose.ROTATE_90))
+            rh, rw = rot_mask.shape
+            nat_w, nat_h = int(mask_arr.shape[1]), int(mask_arr.shape[0])
+            target_h = min(56, max(28, target_gh))
+            scale = min(target_h / float(max(1, rh)), 488.0 / float(max(1, rw)))
+            scaled_w = max(4, int(round(rw * scale)))
+            scaled_h = max(4, min(58, int(round(rh * scale))))
+            alpha_im = Image.fromarray(rot_mask).resize((scaled_w, scaled_h), Image.Resampling.BICUBIC)
+            y_off = max(2, min(cfg.target_height - scaled_h - 2, (cfg.target_height - scaled_h) // 2 + rng.randint(-2, 2)))
+        else:
+            mh, mw = mask_arr.shape
+            nat_w, nat_h = int(mw), int(mh)
+            scale = min(target_gh / float(max(1, mh)), 488.0 / float(max(1, mw)))
+            scaled_w = max(4, int(round(mw * scale)))
+            scaled_h = max(4, min(58, int(round(mh * scale))))
+            alpha_im = Image.fromarray(mask_arr).resize((scaled_w, scaled_h), Image.Resampling.BICUBIC)
+            y_off = max(2, min(cfg.target_height - scaled_h - 2, (cfg.target_height - scaled_h) // 2 + rng.randint(-3, 3)))
+    elif ori_flag == 1:
         step = min(46, max(28, int(round(460.0 / max(1, len(orig_text))))))
         mask_arr = _render_vertical_mask(orig_text, font_path, step, _W_FONT_CMAPS[font_path])
         if appearance == "dilate":
@@ -568,16 +615,64 @@ def _render_one_spec(spec: dict[str, Any]) -> dict[str, Any]:
             rng,
             np_rng,
         )
-        if is_heavy:
+        emit_aux = bool(spec.get("emit_aux_mask", False))
+        nb_texts = [str(t) for t in (spec.get("neighbor_texts") or []) if str(t).strip()]
+        want_distractors = bool(spec.get("apply_menu_distractors") or spec.get("menu_distractors"))
+
+        alpha_full = None
+        if is_heavy or nb_texts or emit_aux:
             alpha_full = np.zeros((cfg.target_height, valid_w), dtype=np.uint8)
             end_x = min(valid_w, left_margin + scaled_w)
             alpha_full[:, left_margin:end_x] = alpha_64[:, : end_x - left_margin]
+        if is_heavy:
             strip, _ = apply_heavy_appearance(strip, alpha_full, appearance, rng, np_rng)
+
+        nb_mask = np.zeros((cfg.target_height, valid_w), dtype=np.uint8)
+        if nb_texts:
+            nb_alphas: list[np.ndarray] = []
+            for nb_i, nb_txt in enumerate(nb_texts[:2]):
+                nb_mode = str(calli_mode) if calli_mode else ("approach_a" if ((seed_val + nb_i) % 2 == 0) else "approach_b")
+                nb_raw = render_calligraphic_mask(
+                    nb_txt,
+                    font_path=font_path,
+                    mode=nb_mode,
+                    brush_bucket=brush_bucket if brush_bucket != "auto" else rng.choice(["medium", "thick", "extra_thick"]),
+                    is_vertical=(ori_flag == 1),
+                    seed=seed_val + 997 * (nb_i + 1),
+                )
+                if ori_flag == 1:
+                    nb_raw = np.asarray(Image.fromarray(nb_raw).transpose(Image.Transpose.ROTATE_90))
+                nh, nw = nb_raw.shape
+                n_sc = min(50.0 / float(max(1, nh)), 420.0 / float(max(1, nw)))
+                nb_im = Image.fromarray(nb_raw).resize((max(8, int(round(nw * n_sc))), max(8, int(round(nh * n_sc)))), Image.Resampling.BICUBIC)
+                nb_alphas.append(np.asarray(nb_im, dtype=np.uint8))
+            strip, nb_mask = composite_packed_neighbors_into_strip(strip, alpha_full, nb_alphas, rng=np_rng)
+
+        dist_mask = np.zeros((cfg.target_height, valid_w), dtype=np.uint8)
+        if want_distractors:
+            if emit_aux:
+                strip, dist_mask = apply_menu_distractors_and_blur(
+                    strip, is_vertical=(ori_flag == 1), rng=np_rng, return_distractor_mask=True
+                )
+            else:
+                strip = apply_menu_distractors_and_blur(strip, is_vertical=(ori_flag == 1), rng=np_rng)
+
         if valid_w < bkt:
             strip = np.pad(strip, ((0, 0), (0, bkt - valid_w), (0, 0)), mode="edge")
         rgb_im = Image.fromarray(strip, mode="RGB")
         sha = _save_or_verify_cached_png(rgb_im, out_p, (bkt, cfg.target_height), cfg.reuse_cached)
-    return make_manifest_record(
+
+        aux_mask_rel = None
+        if emit_aux and alpha_full is not None:
+            aux_m = np.zeros((cfg.target_height, bkt), dtype=np.uint8)
+            aux_m[:, :valid_w][(nb_mask >= 35) | (dist_mask >= 35)] = 2
+            aux_m[:, :valid_w][alpha_full >= 40] = 1
+            aux_name = f"{rec_id}_auxmask.png"
+            aux_p = out_p.parent / aux_name
+            Image.fromarray(aux_m, mode="L").save(aux_p)
+            rel_dir = Path(rel_p).parent.as_posix()
+            aux_mask_rel = f"{rel_dir}/{aux_name}" if rel_dir and rel_dir != "." else aux_name
+    rec = make_manifest_record(
         record_id=rec_id,
         original_text=orig_text,
         canonical_text=canon_text,
@@ -604,6 +699,9 @@ def _render_one_spec(spec: dict[str, Any]) -> dict[str, Any]:
         recipe_version=cfg.recipe_version,
         width_adjustment=width_adj,
     )
+    if not stressor_list and aux_mask_rel is not None:
+        rec["aux_mask_rel"] = aux_mask_rel
+    return rec
 
 
 def render_specs(

@@ -718,7 +718,10 @@ def _configure_model_and_optimizer(
         model.load_state_dict(fused, strict=True)
     elif src_num_classes == target_num_classes:
         model = _build_recognizer(target_num_classes, config)
-        model.load_state_dict(_maybe_expand_stem_state(source_state, model), strict=True)
+        st_load = _maybe_expand_stem_state(source_state, model)
+        if getattr(model, "aux_spatial", None) is None:
+            st_load = {k: v for k, v in st_load.items() if not k.startswith("aux_spatial.") and k != "spatial_gate_alpha"}
+        model.load_state_dict(st_load, strict=True)
     else:
         raise ValueError(f"Source checkpoint classes ({src_num_classes}) > target classes ({target_num_classes})")
 
