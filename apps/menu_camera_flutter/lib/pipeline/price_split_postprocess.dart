@@ -587,16 +587,37 @@ List<SplitDishBox> autoMergeModifierDishes(
 
       final bb = _aabb(target.polygon);
       final tgtThick = target.isVertical ? (bb.x1 - bb.x0) : (bb.y1 - bb.y0);
+      final refThick = math.max(1.0, math.min(modThick, tgtThick));
+      const maxMergeGapPx = 5.0; // Hard 5px max gap so distant topics/modifiers never merge across columns/rows
+      final maxGap = math.min(maxMergeGapPx, 0.55 * refThick);
       // Header font-size guard
       if (modThick > 1.35 * math.max(1.0, tgtThick)) continue;
 
       if (mod.isVertical) {
         // Vertical Japanese reads right-to-left: modifier sits immediately to the RIGHT of dish
         final gap = ba.x0 - bb.x1;
-        if (gap < -0.35 * tgtThick || gap > 0.65 * tgtThick) continue;
+        if (gap < -0.30 * refThick || gap > maxGap) continue;
         final ov = math.min(ba.y1, bb.y1) - math.max(ba.y0, bb.y0);
         final minSpan = math.max(1.0, math.min(ba.y1 - ba.y0, bb.y1 - bb.y0));
         if (ov / minSpan < 0.50) continue;
+        // Intervening-box guard: NEVER jump across another dish box sitting between mod and target!
+        final corrX0 = math.min(bb.x1, ba.x0);
+        final corrX1 = math.max(bb.x1, ba.x0);
+        final corrY0 = math.max(ba.y0, bb.y0);
+        final corrY1 = math.min(ba.y1, bb.y1);
+        var blocked = false;
+        for (var k = 0; k < dishes.length; k++) {
+          if (k == i || k == j) continue;
+          final bk = _aabb(dishes[k].polygon);
+          final kcx = 0.5 * (bk.x0 + bk.x1);
+          final ovY = math.min(corrY1, bk.y1) - math.max(corrY0, bk.y0);
+          if (ovY > 0.25 * math.max(1.0, corrY1 - corrY0) &&
+              ((kcx > bb.x0 && kcx < ba.x1) || (bk.x1 > corrX0 && bk.x0 < corrX1))) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
         if (gap.abs() < bestGap) {
           bestGap = gap.abs();
           bestJ = j;
@@ -604,10 +625,28 @@ List<SplitDishBox> autoMergeModifierDishes(
       } else {
         // Horizontal Japanese reads top-to-bottom: modifier sits immediately ABOVE dish
         final gap = bb.y0 - ba.y1;
-        if (gap < -0.35 * tgtThick || gap > 0.65 * tgtThick) continue;
+        if (gap < -0.30 * refThick || gap > maxGap) continue;
         final ov = math.min(ba.x1, bb.x1) - math.max(ba.x0, bb.x0);
         final minSpan = math.max(1.0, math.min(ba.x1 - ba.x0, bb.x1 - bb.x0));
         if (ov / minSpan < 0.50) continue;
+        // Intervening-box guard: NEVER jump across another dish box sitting between mod and target!
+        final corrY0 = math.min(ba.y1, bb.y0);
+        final corrY1 = math.max(ba.y1, bb.y0);
+        final corrX0 = math.max(ba.x0, bb.x0);
+        final corrX1 = math.min(ba.x1, bb.x1);
+        var blocked = false;
+        for (var k = 0; k < dishes.length; k++) {
+          if (k == i || k == j) continue;
+          final bk = _aabb(dishes[k].polygon);
+          final kcy = 0.5 * (bk.y0 + bk.y1);
+          final ovX = math.min(corrX1, bk.x1) - math.max(corrX0, bk.x0);
+          if (ovX > 0.25 * math.max(1.0, corrX1 - corrX0) &&
+              ((kcy > ba.y0 && kcy < bb.y1) || (bk.y1 > corrY0 && bk.y0 < corrY1))) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
         if (gap.abs() < bestGap) {
           bestGap = gap.abs();
           bestJ = j;
