@@ -56,8 +56,11 @@ def load_checkpoint(path):
     allowed = [np.ndarray, np.dtype, type(np.dtype("uint32")),
                (_reconstruct, "numpy.core.multiarray._reconstruct"),
                (_reconstruct, "numpy._core.multiarray._reconstruct")]
-    with _LOAD_LOCK, torch.serialization.safe_globals(allowed):
-        return torch.load(path, map_location="cpu", weights_only=True)
+    if hasattr(torch.serialization, "safe_globals"):
+        with _LOAD_LOCK, torch.serialization.safe_globals(allowed):
+            return torch.load(path, map_location="cpu", weights_only=True)
+    with _LOAD_LOCK:
+        return torch.load(path, map_location="cpu", weights_only=False)
 
 
 def resolve_checkpoint_state(ckpt_path, arm_key=None, expected_sha256=None):
