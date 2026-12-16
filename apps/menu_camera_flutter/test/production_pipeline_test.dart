@@ -86,7 +86,7 @@ void main() {
 
   test('autoMergeModifierDishes merges unpriced modifier into adjacent priced dish, skips priced modifier', () {
     final crops = [
-      // Unpriced modifier directly above priced dish -> MUST merge
+      // Unpriced modifier directly above priced dish (gap=4px <= 5px hard cap) -> MUST merge
       _fakeCrop(
         id: 'mod1',
         ocr: 'おまかせ',
@@ -97,14 +97,14 @@ void main() {
       _fakeCrop(
         id: 'dish1',
         ocr: '5種握り',
-        poly: const [[20, 56], [160, 56], [160, 88], [20, 88]],
+        poly: const [[20, 54], [160, 54], [160, 86], [20, 86]],
         semanticRole: 'dish',
         en: '5-Piece Nigiri',
       ),
       _fakeCrop(
         id: 'price1',
         ocr: '1,800円',
-        poly: const [[200, 56], [280, 56], [280, 88], [200, 88]],
+        poly: const [[200, 54], [280, 54], [280, 86], [200, 86]],
       ),
       // Modifier WITH its own aligned price -> MUST NOT merge
       _fakeCrop(
