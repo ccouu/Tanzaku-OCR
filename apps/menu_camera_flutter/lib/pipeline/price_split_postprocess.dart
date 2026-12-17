@@ -306,19 +306,14 @@ List<PreTranslationSubBox> splitDecodedLineIntoSubBoxes(
       : out;
 }
 
-/// Generic deterministic overlap-chaining geometry sorter:
-///   - Vertical-majority menu: groups into columns by X-interval overlap (`>= 25%` of narrower box),
-///     draining each column top-to-bottom before jumping to the next column (left-to-right).
-///   - Horizontal-majority menu: groups into rows by Y-interval overlap (`>= 25%` of shorter box),
-///     draining each row left-to-right before jumping to the next row (top-to-bottom).
-/// Deterministic overlap-chaining geometry sorter:
+/// Deterministic non-expanding Y-shelf/row geometry sorter:
 /// - Vertical-majority Japanese menu (`isVerticalMenu == true`):
-///   Groups boxes into horizontal shelves (Y-overlapping rows, top -> bottom),
+///   Groups boxes into horizontal Y-shelves (top -> bottom),
 ///   then drains each shelf Right-to-Left (`cx` descending, tie-break `y0` ascending)
 ///   matching traditional vertical Japanese reading order (e.g. お飲み物 -> 麦酒 -> 瓶ビール -> ...).
 /// - Horizontal-majority menu (`isVerticalMenu == false`):
-///   Groups boxes into vertical columns (X-overlapping blocks, left -> right),
-///   then drains each column Top-to-Bottom (`y0` ascending, tie-break `x0` ascending).
+///   Groups boxes into horizontal Y-rows (top -> bottom),
+///   then drains each row Left-to-Right (`cx` ascending, tie-break `y0` ascending).
 List<T> sortByGeometryOverlap<T>(
   List<T> items, {
   required List<List<double>> Function(T) polygonOf,
@@ -329,13 +324,13 @@ List<T> sortByGeometryOverlap<T>(
     final bb = _aabb(polygonOf(items[i]));
     return (
       idx: i,
-      // Primary axis defines the alignment block (Y-shelf for vertical menus, X-column for horizontal menus).
-      p0: isVerticalMenu ? bb.y0 : bb.x0,
-      p1: isVerticalMenu ? bb.y1 : bb.x1,
-      // Secondary axis defines the scan order inside each block.
-      s0: isVerticalMenu ? bb.x0 : bb.y0,
-      s1: isVerticalMenu ? bb.x1 : bb.y1,
-      sc: isVerticalMenu ? 0.5 * (bb.x0 + bb.x1) : 0.5 * (bb.y0 + bb.y1),
+      // Primary axis is always Y (horizontal shelves/rows top -> bottom).
+      p0: bb.y0,
+      p1: bb.y1,
+      // Secondary axis is X (Right -> Left for vertical Japanese menus, Left -> Right for horizontal).
+      s0: bb.x0,
+      s1: bb.x1,
+      sc: 0.5 * (bb.x0 + bb.x1),
     );
   });
 
@@ -351,15 +346,11 @@ List<T> sortByGeometryOverlap<T>(
     if (ov <= 0) return false;
     final cLen = math.max(1e-6, cand.p1 - cand.p0);
     final bLen = math.max(1e-6, blockP1 - blockP0);
-    if (!isVerticalMenu && (cLen > 2.5 * bLen || bLen > 2.5 * cLen)) {
-      // Prevent wide full-page horizontal banners from bridging separate left/right columns
-      return false;
-    }
     return (ov / math.min(bLen, cLen)) >= 0.30;
   }
 
   while (orderedIndices.length < items.length) {
-    // Pick the next unvisited block seed: smallest primary leading edge (top-most Y for vertical, left-most X for horizontal).
+    // Pick the next unvisited shelf/row seed: top-most leading edge (smallest y0).
     var seedIdx = -1;
     for (var i = 0; i < boxes.length; i++) {
       if (used[i]) continue;
@@ -368,17 +359,17 @@ List<T> sortByGeometryOverlap<T>(
       } else {
         final a = boxes[i];
         final b = boxes[seedIdx];
-        if (a.p0 < b.p0 || (a.p0 == b.p0 && (isVerticalMenu ? a.sc > b.sc : a.s0 < b.s0))) {
+        if (a.p0 < b.p0 || (a.p0 == b.p0 && (isVerticalMenu ? a.sc > b.sc : a.sc < b.sc))) {
           seedIdx = i;
         }
       }
     }
     if (seedIdx < 0) break;
 
-    // Collect every unvisited box whose primary interval overlaps this block's FIXED seed span.
+    // Collect every unvisited box whose Y-interval overlaps this block's FIXED seed Y-span.
     // Anchoring strictly to the seed (no transitive expansion) keeps short top-shelf headers
     // (e.g. 麦酒) and tall items (ノンアルコールビール) in the same Y-shelf while preventing a
-    // single tall box from transitively bridging two distinct shelves/columns into one block.
+    // single tall box from transitively bridging two distinct shelves into one block.
     final block = <int>[seedIdx];
     used[seedIdx] = true;
     final blkP0 = boxes[seedIdx].p0;
@@ -391,18 +382,14 @@ List<T> sortByGeometryOverlap<T>(
       }
     }
 
-    // Sort within the block:
+    // Sort within the shelf/row:
     // - Vertical Japanese menu: Right-to-Left (X center descending), tie-break top-to-bottom (Y0 ascending).
-    // - Horizontal menu: Top-to-Bottom (Y0 ascending), tie-break left-to-right (X0 ascending).
+    // - Horizontal menu: Left-to-Right (X center ascending), tie-break top-to-bottom (Y0 ascending).
     block.sort((ia, ib) {
       final a = boxes[ia];
       final b = boxes[ib];
-      if (isVerticalMenu) {
-        final xc = b.sc.compareTo(a.sc);
-        return xc != 0 ? xc : a.p0.compareTo(b.p0);
-      }
-      final yc = a.s0.compareTo(b.s0);
-      return yc != 0 ? yc : a.p0.compareTo(b.p0);
+      final xc = isVerticalMenu ? b.sc.compareTo(a.sc) : a.sc.compareTo(b.sc);
+      return xc != 0 ? xc : a.p0.compareTo(b.p0);
     });
     orderedIndices.addAll(block);
   }
