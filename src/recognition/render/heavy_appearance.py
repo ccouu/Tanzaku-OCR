@@ -155,7 +155,7 @@ def apply_heavy_appearance(
     illum_min, illum_max = 1.0, 1.0
 
     if mode == "heavy_low_contrast":
-        target_c = rng.uniform(11.0, 17.0) if extreme else rng.uniform(18.0, 58.0)
+        target_c = rng.uniform(34.0, 46.0) if extreme else rng.uniform(44.0, 82.0)
         arr = _apply_low_contrast(arr, fg_mask, bg_mask, alpha_f, target_c)
         # Subtle sensor/paper noise (2-5/255)
         arr = np.clip(arr + np_rng.normal(0.0, rng.uniform(1.5, 4.5), size=arr.shape).astype(np.float32), 0.0, 255.0)
@@ -169,7 +169,7 @@ def apply_heavy_appearance(
         arr, blur_sigma = _apply_blur(arr, rng, min_sigma=lo_s, max_sigma=hi_s)
     elif mode == "heavy_combined":
         # Moderate combination (never stacking all extremes simultaneously)
-        target_c = rng.uniform(18.0, 28.0) if extreme else rng.uniform(24.0, 60.0)
+        target_c = rng.uniform(38.0, 52.0) if extreme else rng.uniform(48.0, 85.0)
         arr = _apply_low_contrast(arr, fg_mask, bg_mask, alpha_f, target_c)
         arr, illum_min, illum_max = _apply_uneven_illumination(arr, rng, np_rng, lo_mul=0.72, hi_mul=1.15)
         arr, blur_sigma = _apply_blur(arr, rng, min_sigma=0.30, max_sigma=0.80 if extreme else 0.70)
@@ -192,8 +192,8 @@ def apply_heavy_appearance(
             bg_layer = bg_layer * tint[None, None, :] + np_rng.normal(0.0, rng.uniform(2.5, 6.0), size=(h, w, 3)).astype(np.float32)
         bg_blend = np.clip(1.0 - alpha_f, 0.0, 1.0)[:, :, None] * rng.uniform(0.45, 0.85)
         arr = np.clip(arr * (1.0 - bg_blend) + bg_layer * bg_blend, 0.0, 255.0)
-        # 2. Low-contrast (down to 0.2) & gamma shifts (0.6 to 1.8)
-        c_factor = rng.uniform(0.20, 0.75)
+        # 2. Bounded low-contrast (min 0.45 so strokes remain human-readable) & gamma shifts
+        c_factor = rng.uniform(0.45, 0.85)
         mean_val = arr.mean(axis=(0, 1), keepdims=True)
         arr = np.clip((arr - mean_val) * c_factor + mean_val, 0.0, 255.0)
         gamma = rng.uniform(0.60, 1.80)
@@ -211,16 +211,16 @@ def apply_heavy_appearance(
         # 4. Mild Gaussian blur (sigma 0.3-1.0) matching phone camera focus
         arr, blur_sigma = _apply_blur(arr, rng, min_sigma=0.30, max_sigma=1.00)
 
-    # Legibility safety floor: ensure post-perturbation ink-vs-background luminance contrast >= 9.0/255
+    # Legibility safety floor: ensure post-perturbation ink-vs-background luminance contrast >= 30.0/255
     lum_post = _luma(arr)
     post_c = abs(float(lum_post[fg_mask].mean()) - float(lum_post[bg_mask].mean()))
-    if post_c < 9.0:
-        # Blend gently back toward clean strip until contrast >= 10.0/255
-        for blend in (0.25, 0.50, 0.75, 1.0):
+    if post_c < 30.0:
+        # Blend gently back toward clean strip until contrast >= 32.0/255
+        for blend in (0.20, 0.35, 0.50, 0.65, 0.80, 1.0):
             cand = arr * (1.0 - blend) + arr_orig * blend
             lc = _luma(cand)
             c_val = abs(float(lc[fg_mask].mean()) - float(lc[bg_mask].mean()))
-            if c_val >= 10.0 or blend == 1.0:
+            if c_val >= 32.0 or blend == 1.0:
                 arr = cand
                 post_c = c_val
                 break

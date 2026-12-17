@@ -99,7 +99,53 @@ def _apply_appearance_and_composite(
     a_f = alpha_64.astype(np.float32)[..., None] / 255.0
     fg_arr = np.array(ink, dtype=np.float32)[None, None, :]
     roi = strip[:, left_margin : left_margin + scaled_w].astype(np.float32)
-    strip[:, left_margin : left_margin + scaled_w] = np.clip(roi * (1.0 - a_f) + fg_arr * a_f, 0, 255).astype(np.uint8)
+
+    # Variable blending modes so the same glyph has diverse ink/paper/chalk interactions
+    r_blend = rng.random()
+    if polarity == "dark_on_light":
+        if r_blend < 0.30:
+            # Standard linear alpha compositing
+            comp = roi * (1.0 - a_f) + fg_arr * a_f
+        elif r_blend < 0.58:
+            # Multiply blend: sumi ink soaking into washi/wood grain (paper texture shows through)
+            mul_fg = (roi * np.clip(fg_arr / 255.0, 0.04, 0.95))
+            mix_w = rng.uniform(0.65, 1.0)
+            blended_fg = mul_fg * mix_w + fg_arr * (1.0 - mix_w)
+            comp = roi * (1.0 - a_f) + blended_fg * a_f
+        elif r_blend < 0.78:
+            # Color-burn / darken blend: wet marker or fude pen darkening textured paper
+            burn_fg = np.clip(1.0 - (1.0 - roi / 255.0) / np.maximum(fg_arr / 255.0, 0.14), 0.0, 1.0) * 255.0
+            darken_fg = np.minimum(roi, fg_arr)
+            w_b = rng.uniform(0.35, 0.75)
+            blended_fg = burn_fg * w_b + darken_fg * (1.0 - w_b)
+            comp = roi * (1.0 - a_f) + blended_fg * a_f
+        else:
+            # Ink-bleed / fibrous feathering halo behind core stroke
+            halo_r = rng.uniform(0.7, 1.45)
+            halo_a = np.asarray(Image.fromarray(alpha_64).filter(ImageFilter.GaussianBlur(radius=halo_r)), dtype=np.float32)[..., None] / 255.0
+            halo_w = halo_a * rng.uniform(0.28, 0.52)
+            base_bleed = roi * (1.0 - halo_w) + fg_arr * halo_w
+            comp = base_bleed * (1.0 - a_f) + fg_arr * a_f
+    else:
+        if r_blend < 0.45:
+            # Standard opaque white/light paint on dark menu board
+            comp = roi * (1.0 - a_f) + fg_arr * a_f
+        elif r_blend < 0.78:
+            # Chalk / textured paint on blackboard (grain modulates effective opacity)
+            grain = np.clip(1.0 + np_rng.normal(0.0, rng.uniform(0.10, 0.22), size=a_f.shape), 0.50, 1.12).astype(np.float32)
+            a_chalk = np.clip(a_f * grain, 0.0, 1.0)
+            screen_fg = 255.0 - (255.0 - roi) * (1.0 - np.clip(fg_arr / 255.0, 0.2, 1.0))
+            w_s = rng.uniform(0.4, 0.85)
+            blended_fg = screen_fg * w_s + fg_arr * (1.0 - w_s)
+            comp = roi * (1.0 - a_chalk) + blended_fg * a_chalk
+        else:
+            # Soft neon/paint glow halo on dark background
+            halo_r = rng.uniform(0.7, 1.4)
+            halo_a = np.asarray(Image.fromarray(alpha_64).filter(ImageFilter.GaussianBlur(radius=halo_r)), dtype=np.float32)[..., None] / 255.0
+            halo_w = halo_a * rng.uniform(0.22, 0.45)
+            base_glow = roi * (1.0 - halo_w) + fg_arr * halo_w
+            comp = base_glow * (1.0 - a_f) + fg_arr * a_f
+    strip[:, left_margin : left_margin + scaled_w] = np.clip(comp, 0, 255).astype(np.uint8)
 
     if appearance == "mild":
         if rng.random() < 0.4:

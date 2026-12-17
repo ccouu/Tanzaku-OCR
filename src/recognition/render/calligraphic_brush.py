@@ -730,6 +730,26 @@ def _get_cached_skeleton_strokes(ch: str, font_path: str | Path, size: int) -> l
 # 4. Character & Line Renderers (No Inter-Character Linking!)
 # ---------------------------------------------------------------------------
 
+def _sample_jittered_brush_cfg(brush_bucket: str, rng: np.random.Generator) -> dict[str, float | bool]:
+    """Continuously jitter brush physics around a bucket preset so even the same char has diverse styles."""
+    base = BRUSH_BUCKETS[brush_bucket]
+    r_lo = 0.95 if brush_bucket == "fine" else 0.82
+    k_cap = 0.55 if brush_bucket == "fine" else 0.78
+    return {
+        "base_r": float(base["base_r"]) * float(rng.uniform(r_lo, 1.24)),
+        "belly": float(np.clip(float(base["belly"]) * float(rng.uniform(0.70, 1.32)), 0.10, 0.60)),
+        "taper": float(np.clip(float(base["taper"]) * float(rng.uniform(0.75, 1.25)), 0.22, 0.65)),
+        "min_tip_ratio": float(np.clip(float(base["min_tip_ratio"]) * float(rng.uniform(0.82, 1.18)), 0.28, 0.62)),
+        "tail": float(np.clip(float(base["tail"]) * float(rng.uniform(0.65, 1.35)), 0.06, 0.30)),
+        "kasure": float(np.clip(float(base["kasure"]) * float(rng.uniform(0.45, 1.35)), 0.05, k_cap)),
+        "jitter": float(base["jitter"]) * float(rng.uniform(0.65, 1.35)),
+        "bend": float(base["bend"]) * float(rng.uniform(0.60, 1.40)),
+        "final_boost": float(base["final_boost"]) * float(rng.uniform(0.90, 1.10)),
+        "clearance_ratio": float(base["clearance_ratio"]),
+        "clearance_floor": float(base["clearance_floor"]),
+    }
+
+
 def _render_char_approach_a(
     ch: str,
     kvg_store: dict[str, list[np.ndarray]],
@@ -741,15 +761,15 @@ def _render_char_approach_a(
     var_len_prob: float,
 ) -> np.ndarray:
     rng = np.random.default_rng(seed)
-    cfg = BRUSH_BUCKETS[brush_bucket]
+    cfg = _sample_jittered_brush_cfg(brush_bucket, rng)
     strokes = kvg_store.get(ch)
     if not strokes:
         return _render_char_approach_b(ch, font_path, size, brush_bucket, seed, slope_deg, var_len_prob)
 
     s_scale = size / 160.0
     pad = size * 0.16
-    scale_x = (size - 2 * pad) / 109.0 * rng.uniform(0.94, 1.04)
-    scale_y = (size - 2 * pad) / 109.0 * rng.uniform(0.95, 1.05)
+    scale_x = (size - 2 * pad) / 109.0 * rng.uniform(0.84, 1.14)
+    scale_y = (size - 2 * pad) / 109.0 * rng.uniform(0.86, 1.12)
     cx_off = (size - 109.0 * scale_x) * 0.5
     cy_off = (size - 109.0 * scale_y) * 0.5
 
@@ -832,7 +852,7 @@ def _render_char_approach_b(
     var_len_prob: float,
 ) -> np.ndarray:
     rng = np.random.default_rng(seed)
-    cfg = BRUSH_BUCKETS[brush_bucket]
+    cfg = _sample_jittered_brush_cfg(brush_bucket, rng)
     strokes = _get_cached_skeleton_strokes(ch, font_path, size)
     if not strokes:
         return _render_font_glyph_mask(ch, font_path, size=size)
@@ -905,7 +925,7 @@ def render_calligraphic_mask(
     resolved_bucket = (
         brush_bucket if brush_bucket in BRUSH_BUCKETS else str(rng.choice(BRUSH_BUCKET_NAMES))
     )
-    resolved_slope = float(slope_deg) if slope_deg is not None else float(rng.uniform(5.0, 10.5))
+    resolved_slope = float(slope_deg) if slope_deg is not None else float(rng.uniform(-4.0, 11.5))
     kvg_store = load_kanjivg_archive(kanjivg_path) if resolved_mode == "approach_a" else {}
 
     glyphs = []
