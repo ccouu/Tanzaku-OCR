@@ -113,11 +113,11 @@ def _apply_appearance_and_composite(
             blended_fg = mul_fg * mix_w + fg_arr * (1.0 - mix_w)
             comp = roi * (1.0 - a_f) + blended_fg * a_f
         elif r_blend < 0.78:
-            # Color-burn / darken blend: wet marker or fude pen darkening textured paper
-            burn_fg = np.clip(1.0 - (1.0 - roi / 255.0) / np.maximum(fg_arr / 255.0, 0.14), 0.0, 1.0) * 255.0
+            # Wet marker / fude darkening blend: always at least as dark as ink, modulated by paper grain
+            mul_dark = (roi * np.clip(fg_arr / 255.0, 0.04, 0.92))
             darken_fg = np.minimum(roi, fg_arr)
             w_b = rng.uniform(0.35, 0.75)
-            blended_fg = burn_fg * w_b + darken_fg * (1.0 - w_b)
+            blended_fg = np.minimum(mul_dark, darken_fg) * w_b + darken_fg * (1.0 - w_b)
             comp = roi * (1.0 - a_f) + blended_fg * a_f
         else:
             # Ink-bleed / fibrous feathering halo behind core stroke
