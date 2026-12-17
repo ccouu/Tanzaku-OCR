@@ -1621,6 +1621,7 @@ class IosCoreMLBackend implements MenuBackend {
           final needApple = settings.appleTranslationMode == 'always' ||
               (settings.appleTranslationMode == 'fallback' &&
                   (st == 'no_lexicon_match' ||
+                      st == 'await_for_translation' ||
                       st == 'partial_segment_english' ||
                       st == 'fuzzy_suggestion_english'));
           if (needApple) {
@@ -2209,6 +2210,7 @@ class IosCoreMLBackend implements MenuBackend {
           final needApple = settings.appleTranslationMode == 'always' ||
               (settings.appleTranslationMode == 'fallback' &&
                   (it.matchMethod == 'no_lexicon_match' ||
+                      it.matchMethod == 'await_for_translation' ||
                       it.matchMethod == 'partial_segment_english' ||
                       it.matchMethod == 'fuzzy_suggestion_english'));
           if (needApple) {

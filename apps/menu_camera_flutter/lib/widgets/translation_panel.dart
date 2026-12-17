@@ -405,11 +405,18 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
         : Colors.white24;
     final isSelected = dish.id == widget.selectedDishId;
     final transObj = dish.sourceCrop.translation;
-    final displayTranslation =
-        _appleOverrides[dish.id] ?? dish.translation;
+    final rawTranslation = _appleOverrides[dish.id] ?? dish.translation;
+    final cleanedTranslation = rawTranslation
+        .replaceAll('Await for translation', '')
+        .replaceAll('No lexicon match', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final displayTranslation = cleanedTranslation;
     final missingFrac = computeMissingDictFraction(dish.sourceCrop);
     final isLowConf = dish.confidence < 0.75;
-    final isMostlyMissing = missingFrac > 0.40 || displayTranslation.isEmpty;
+    final isMostlyMissing = missingFrac > 0.40 ||
+        displayTranslation.isEmpty ||
+        rawTranslation.contains('Await for translation');
     final showMaskBtn =
         isLowConf || isMostlyMissing || widget.alwaysShowMaskButton;
     final romaji = kanaToRomaji(

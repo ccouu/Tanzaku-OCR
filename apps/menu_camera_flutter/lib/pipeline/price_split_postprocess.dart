@@ -797,6 +797,10 @@ double computeMissingDictFraction(CropResult crop) {
       tr.translationStatus == 'reviewed_whole_phrase') {
     return 0.0;
   }
+  if (tr.translationStatus == 'await_for_translation' ||
+      tr.translationStatus == 'no_lexicon_match') {
+    return 1.0;
+  }
   var unknownChars = 0;
   for (final sp in tr.unknownJpSpans) {
     unknownChars += kJpCharRe.allMatches(sp).length;
