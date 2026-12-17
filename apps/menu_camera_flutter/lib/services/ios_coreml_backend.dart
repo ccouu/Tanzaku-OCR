@@ -670,7 +670,7 @@ class IosCoreMLBackend implements MenuBackend {
       'iOS Core ML Native ($_deviceName • $_status) • $_bundleId';
 
   String _confKey(AppSettings s) =>
-      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}';
+      '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}_rec_${s.recognizerVariant}_dbs${s.enableDiagonalBridgeSplit ? 1 : 0}';
   String _configId(AppSettings s) =>
       '${s.yoloConfidence.toStringAsFixed(2)}_pt${s.detPixelThresh.toStringAsFixed(2)}_${s.charLmAlpha.toStringAsFixed(2)}_${s.decodeMode}_lp${s.enableLayoutGroupingAndPriceBias ? 1 : 0}_cb${s.enableCategoryBiasDecoding ? 1 : 0}_lang_${s.targetLanguage}_apple_${s.appleTranslationMode}_rec_${s.recognizerVariant}';
 
