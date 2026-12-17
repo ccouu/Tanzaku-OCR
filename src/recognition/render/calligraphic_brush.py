@@ -937,6 +937,7 @@ def render_calligraphic_mask(
     use_hierarchy = rng.random() < 0.72
     use_renmentai = rng.random() < 0.38
     small_particles = set("のとでをにがはもや・〜()（）小")
+    vert_rotate_chars = set("()（）「」『』【】[]〈〉《》ー〜～-−—…=")
 
     def _is_hira_ch(c: str) -> bool:
         return "\u3041" <= c <= "\u3096"
@@ -955,6 +956,9 @@ def render_calligraphic_mask(
             g = _render_char_approach_b(
                 ch, font_path, glyph_size, resolved_bucket, c_seed, resolved_slope, var_len_prob
             )
+        # Rotate brackets, dashes, and prolonged-sound marks 90 deg CW into proper vertical Japanese forms (︵ ︶ ﹁ ﹂ ｜)
+        if is_vertical and ch in vert_rotate_chars:
+            g = np.rot90(g, k=-1).copy()
         # Upgrade 1: Intra-line organic character size hierarchy (smaller hiragana/particles vs bold kanji)
         if use_hierarchy and (_is_hira_ch(ch) or ch in small_particles):
             sc = float(rng.uniform(0.62, 0.84))

@@ -46,3 +46,16 @@ def test_fine_brush_jitter_floor_prevents_vanishing_strokes() -> None:
         cfg = _sample_jittered_brush_cfg("fine", rng)
         assert cfg["base_r"] >= base_fine_r * 0.95 - 1e-6
         assert cfg["kasure"] <= 0.55 + 1e-6
+
+
+def test_vertical_brackets_rotate_90_cw_into_vertical_forms() -> None:
+    from pathlib import Path
+    from src.recognition.render.calligraphic_brush import render_calligraphic_mask
+
+    fonts = sorted(Path("data/resources/fonts").glob("*.ttf")) + sorted(Path("data/resources/fonts").glob("*.otf"))
+    assert fonts, "Expected at least one font in data/resources/fonts"
+    m_h = render_calligraphic_mask("(", font_path=fonts[0], mode="approach_b", is_vertical=False, seed=42)
+    m_v = render_calligraphic_mask("(", font_path=fonts[0], mode="approach_b", is_vertical=True, seed=42)
+    # Horizontal '(' is taller than wide; upright vertical '︵' must be wider than tall
+    assert m_h.shape[0] > m_h.shape[1], f"Expected horizontal '(' taller than wide, got {m_h.shape}"
+    assert m_v.shape[1] > m_v.shape[0], f"Expected vertical '︵' wider than tall, got {m_v.shape}"
