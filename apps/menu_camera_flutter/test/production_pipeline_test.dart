@@ -157,6 +157,59 @@ void main() {
     );
   });
 
+  test('sortDishesByGeometry does not transitively bridge two Y-shelves via one tall box', () {
+    final crops = [
+      // Top shelf (seed y: 20..120) + one extra-tall box reaching y=430
+      _fakeCrop(id: 'top_r', ocr: '湯葉', orientation: 'vertical', poly: const [[700, 20], [760, 20], [760, 120], [700, 120]]),
+      _fakeCrop(id: 'tall_mid', ocr: '水茄子の刺身', orientation: 'vertical', poly: const [[500, 40], [560, 40], [560, 430], [500, 430]]),
+      // Bottom shelf (y: 350..600) overlaps tall_mid in Y, but NOT top_r!
+      _fakeCrop(id: 'bot_r', ocr: 'ブランドトマト', orientation: 'vertical', poly: const [[800, 350], [860, 350], [860, 600], [800, 600]]),
+      _fakeCrop(id: 'bot_l', ocr: '真ダコ', orientation: 'vertical', poly: const [[300, 360], [360, 360], [360, 600], [300, 600]]),
+    ];
+    final res = splitDishesAndPrices(crops, imageWidth: 1000, imageHeight: 800, enableAutoMerge: false);
+    // Top shelf drains Right->Left first (湯葉 -> 水茄子の刺身), then bottom shelf Right->Left (ブランドトマト -> 真ダコ)
+    expect(res.dishes.map((d) => d.text).toList(), ['湯葉', '水茄子の刺身', 'ブランドトマト', '真ダコ']);
+  });
+
+  test('autoMergeModifierDishes union-enclosure guard blocks merging across a slanted intervening dish', () {
+    final crops = [
+      // Dish on left with aligned price
+      _fakeCrop(
+        id: 'dish_l',
+        ocr: '水茄子の刺身',
+        orientation: 'vertical',
+        role: 'dish',
+        poly: const [[200, 100], [260, 100], [260, 400], [200, 400]],
+      ),
+      _fakeCrop(
+        id: 'price_l',
+        ocr: '380円',
+        orientation: 'horizontal',
+        poly: const [[200, 410], [260, 410], [260, 445], [200, 445]],
+      ),
+      // Intervening dish sitting between dish_l and slanted modifier
+      _fakeCrop(
+        id: 'mid_dish',
+        ocr: 'ブランドトマト',
+        orientation: 'vertical',
+        role: 'dish',
+        poly: const [[280, 110], [330, 110], [360, 390], [310, 390]],
+      ),
+      // Slanted pure modifier whose AABB x0 barely touches dish_l.x1 (<=5px) while sitting to the right of mid_dish
+      _fakeCrop(
+        id: 'mod_r',
+        ocr: '本日の冷やし',
+        orientation: 'vertical',
+        role: 'qualifier',
+        poly: const [[263, 105], [300, 105], [400, 395], [365, 395]],
+      ),
+    ];
+    final res = splitDishesAndPrices(crops, imageWidth: 600, imageHeight: 600, enableAutoMerge: true);
+    // Must NOT merge mod_r into dish_l because their union box encloses mid_dish!
+    expect(res.dishes.any((d) => d.text.contains('本日の冷やし 水茄子の刺身')), isFalse);
+    expect(res.dishes.length, 3);
+  });
+
   test('kanaToRomaji converts hiragana and katakana cleanly', () {
     expect(kanaToRomaji('ひらまさ'), 'hiramasa');
     expect(kanaToRomaji('メジマグロ'), 'mejimaguro');

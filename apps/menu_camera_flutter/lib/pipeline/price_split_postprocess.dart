@@ -375,26 +375,19 @@ List<T> sortByGeometryOverlap<T>(
     }
     if (seedIdx < 0) break;
 
-    // Collect every unvisited box whose primary interval overlaps this block's anchor span.
-    // For vertical menus we anchor on the seed's Y-span (expanding cautiously only when boxes
-    // strongly overlap) so top-shelf headers (e.g. 麦酒) and tall items (ノンアルコールビール)
-    // stay in the same Y-shelf without bridging down into the next row (果実酒).
+    // Collect every unvisited box whose primary interval overlaps this block's FIXED seed span.
+    // Anchoring strictly to the seed (no transitive expansion) keeps short top-shelf headers
+    // (e.g. 麦酒) and tall items (ノンアルコールビール) in the same Y-shelf while preventing a
+    // single tall box from transitively bridging two distinct shelves/columns into one block.
     final block = <int>[seedIdx];
     used[seedIdx] = true;
-    var blkP0 = boxes[seedIdx].p0;
-    var blkP1 = boxes[seedIdx].p1;
-    var changed = true;
-    while (changed) {
-      changed = false;
-      for (var i = 0; i < boxes.length; i++) {
-        if (used[i]) continue;
-        if (overlapsBlock(blkP0, blkP1, boxes[i])) {
-          used[i] = true;
-          block.add(i);
-          blkP0 = math.min(blkP0, boxes[i].p0);
-          blkP1 = math.max(blkP1, boxes[i].p1);
-          changed = true;
-        }
+    final blkP0 = boxes[seedIdx].p0;
+    final blkP1 = boxes[seedIdx].p1;
+    for (var i = 0; i < boxes.length; i++) {
+      if (used[i]) continue;
+      if (overlapsBlock(blkP0, blkP1, boxes[i])) {
+        used[i] = true;
+        block.add(i);
       }
     }
 
@@ -687,16 +680,26 @@ List<SplitDishBox> autoMergeModifierDishes(
         final ov = math.min(ba.y1, bb.y1) - math.max(ba.y0, bb.y0);
         final minSpan = math.max(1.0, math.min(ba.y1 - ba.y0, bb.y1 - bb.y0));
         if (ov / minSpan < 0.50) continue;
-        // Intervening-box guard: NEVER jump across another dish box sitting between mod and target!
+        // Intervening-box & union-enclosure guard: NEVER jump across or enclose another dish box!
         final corrX0 = math.min(bb.x1, ba.x0);
         final corrX1 = math.max(bb.x1, ba.x0);
         final corrY0 = math.max(ba.y0, bb.y0);
         final corrY1 = math.min(ba.y1, bb.y1);
+        final ux0 = math.min(ba.x0, bb.x0);
+        final ux1 = math.max(ba.x1, bb.x1);
+        final uy0 = math.min(ba.y0, bb.y0);
+        final uy1 = math.max(ba.y1, bb.y1);
         var blocked = false;
         for (var k = 0; k < dishes.length; k++) {
           if (k == i || k == j) continue;
           final bk = _aabb(dishes[k].polygon);
           final kcx = 0.5 * (bk.x0 + bk.x1);
+          final kcy = 0.5 * (bk.y0 + bk.y1);
+          // Union-enclosure guard: reject if merged box would swallow dish k's center
+          if (kcx >= ux0 && kcx <= ux1 && kcy >= uy0 && kcy <= uy1) {
+            blocked = true;
+            break;
+          }
           final ovY = math.min(corrY1, bk.y1) - math.max(corrY0, bk.y0);
           if (ovY > 0.25 * math.max(1.0, corrY1 - corrY0) &&
               ((kcx > bb.x0 && kcx < ba.x1) || (bk.x1 > corrX0 && bk.x0 < corrX1))) {
@@ -716,16 +719,26 @@ List<SplitDishBox> autoMergeModifierDishes(
         final ov = math.min(ba.x1, bb.x1) - math.max(ba.x0, bb.x0);
         final minSpan = math.max(1.0, math.min(ba.x1 - ba.x0, bb.x1 - bb.x0));
         if (ov / minSpan < 0.50) continue;
-        // Intervening-box guard: NEVER jump across another dish box sitting between mod and target!
+        // Intervening-box & union-enclosure guard: NEVER jump across or enclose another dish box!
         final corrY0 = math.min(ba.y1, bb.y0);
         final corrY1 = math.max(ba.y1, bb.y0);
         final corrX0 = math.max(ba.x0, bb.x0);
         final corrX1 = math.min(ba.x1, bb.x1);
+        final ux0 = math.min(ba.x0, bb.x0);
+        final ux1 = math.max(ba.x1, bb.x1);
+        final uy0 = math.min(ba.y0, bb.y0);
+        final uy1 = math.max(ba.y1, bb.y1);
         var blocked = false;
         for (var k = 0; k < dishes.length; k++) {
           if (k == i || k == j) continue;
           final bk = _aabb(dishes[k].polygon);
+          final kcx = 0.5 * (bk.x0 + bk.x1);
           final kcy = 0.5 * (bk.y0 + bk.y1);
+          // Union-enclosure guard: reject if merged box would swallow dish k's center
+          if (kcx >= ux0 && kcx <= ux1 && kcy >= uy0 && kcy <= uy1) {
+            blocked = true;
+            break;
+          }
           final ovX = math.min(corrX1, bk.x1) - math.max(corrX0, bk.x0);
           if (ovX > 0.25 * math.max(1.0, corrX1 - corrX0) &&
               ((kcy > ba.y0 && kcy < bb.y1) || (bk.y1 > corrY0 && bk.y0 < corrY1))) {
