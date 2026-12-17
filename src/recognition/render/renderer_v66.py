@@ -101,8 +101,9 @@ def _apply_appearance_and_composite(
     roi = strip[:, left_margin : left_margin + scaled_w].astype(np.float32)
 
     # Variable blending modes so the same glyph has diverse ink/paper/chalk interactions
+    # Note: generate_background returns polarity == "light" (dark ink on light bg) or "dark" (light ink on dark bg)
     r_blend = rng.random()
-    if polarity == "dark_on_light":
+    if polarity == "light":
         if r_blend < 0.30:
             # Standard linear alpha compositing
             comp = roi * (1.0 - a_f) + fg_arr * a_f
