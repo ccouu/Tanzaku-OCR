@@ -1260,7 +1260,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
             ),
             onPressed: _toggleRecognizerVariant,
             child: Text(
-              _settings.recognizerVariant == 'l6' ? 'L6' : 'L5',
+              _settings.recognizerVariant == 'l6' ? 'Pro' : 'Fast',
               style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
             ),
           ),
@@ -1340,7 +1340,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                       _runSettings != null &&
                               _runSettings!.recognizerVariant !=
                                   _settings.recognizerVariant
-                          ? 'Switched to ${_settings.recognizerVariant.toUpperCase()} — tap Reprocess to re-run on this image'
+                          ? 'Switched to ${_settings.recognizerVariant == 'l6' ? 'Pro' : 'Fast'} mode — tap Reprocess to re-run'
                           : 'Settings changed — tap Reprocess to apply',
                       style: const TextStyle(
                         color: Colors.white,
@@ -1366,7 +1366,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                     onPressed: _onReprocess,
                     icon: const Icon(Icons.refresh, size: 15),
                     label: Text(
-                      'Reprocess (${_settings.recognizerVariant.toUpperCase()})',
+                      'Reprocess (${_settings.recognizerVariant == 'l6' ? 'Pro' : 'Fast'})',
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w700,
