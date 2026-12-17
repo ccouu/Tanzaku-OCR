@@ -311,6 +311,14 @@ List<PreTranslationSubBox> splitDecodedLineIntoSubBoxes(
 ///     draining each column top-to-bottom before jumping to the next column (left-to-right).
 ///   - Horizontal-majority menu: groups into rows by Y-interval overlap (`>= 25%` of shorter box),
 ///     draining each row left-to-right before jumping to the next row (top-to-bottom).
+/// Deterministic overlap-chaining geometry sorter:
+/// - Vertical-majority Japanese menu (`isVerticalMenu == true`):
+///   Groups boxes into horizontal shelves (Y-overlapping rows, top -> bottom),
+///   then drains each shelf Right-to-Left (`cx` descending, tie-break `y0` ascending)
+///   matching traditional vertical Japanese reading order (e.g. お飲み物 -> 麦酒 -> 瓶ビール -> ...).
+/// - Horizontal-majority menu (`isVerticalMenu == false`):
+///   Groups boxes into vertical columns (X-overlapping blocks, left -> right),
+///   then drains each column Top-to-Bottom (`y0` ascending, tie-break `x0` ascending).
 List<T> sortByGeometryOverlap<T>(
   List<T> items, {
   required List<List<double>> Function(T) polygonOf,
@@ -321,31 +329,37 @@ List<T> sortByGeometryOverlap<T>(
     final bb = _aabb(polygonOf(items[i]));
     return (
       idx: i,
-      p0: isVerticalMenu ? bb.x0 : bb.y0,
-      p1: isVerticalMenu ? bb.x1 : bb.y1,
-      s0: isVerticalMenu ? bb.y0 : bb.x0,
-      s1: isVerticalMenu ? bb.y1 : bb.x1,
+      // Primary axis defines the alignment block (Y-shelf for vertical menus, X-column for horizontal menus).
+      p0: isVerticalMenu ? bb.y0 : bb.x0,
+      p1: isVerticalMenu ? bb.y1 : bb.x1,
+      // Secondary axis defines the scan order inside each block.
+      s0: isVerticalMenu ? bb.x0 : bb.y0,
+      s1: isVerticalMenu ? bb.x1 : bb.y1,
+      sc: isVerticalMenu ? 0.5 * (bb.x0 + bb.x1) : 0.5 * (bb.y0 + bb.y1),
     );
   });
 
   final used = List<bool>.filled(items.length, false);
   final orderedIndices = <int>[];
 
-  bool overlapsPrimary(
-    ({int idx, double p0, double p1, double s0, double s1}) anchor,
-    ({int idx, double p0, double p1, double s0, double s1}) cand,
+  bool overlapsBlock(
+    double blockP0,
+    double blockP1,
+    ({int idx, double p0, double p1, double s0, double s1, double sc}) cand,
   ) {
-    final ov = math.min(anchor.p1, cand.p1) - math.max(anchor.p0, cand.p0);
+    final ov = math.min(blockP1, cand.p1) - math.max(blockP0, cand.p0);
     if (ov <= 0) return false;
-    final aLen = math.max(1e-6, anchor.p1 - anchor.p0);
     final cLen = math.max(1e-6, cand.p1 - cand.p0);
-    // Prevent a wide cross-column header from bridging separate columns/rows together
-    if (cLen > 2.5 * aLen || aLen > 2.5 * cLen) return false;
-    return (ov / math.min(aLen, cLen)) >= 0.25;
+    final bLen = math.max(1e-6, blockP1 - blockP0);
+    if (!isVerticalMenu && (cLen > 2.5 * bLen || bLen > 2.5 * cLen)) {
+      // Prevent wide full-page horizontal banners from bridging separate left/right columns
+      return false;
+    }
+    return (ov / math.min(bLen, cLen)) >= 0.30;
   }
 
   while (orderedIndices.length < items.length) {
-    // Pick the next unvisited alignment block seed: smallest primary leading edge (p0), tie-break by s0.
+    // Pick the next unvisited block seed: smallest primary leading edge (top-most Y for vertical, left-most X for horizontal).
     var seedIdx = -1;
     for (var i = 0; i < boxes.length; i++) {
       if (used[i]) continue;
@@ -354,42 +368,48 @@ List<T> sortByGeometryOverlap<T>(
       } else {
         final a = boxes[i];
         final b = boxes[seedIdx];
-        if (a.p0 < b.p0 || (a.p0 == b.p0 && a.s0 < b.s0)) {
+        if (a.p0 < b.p0 || (a.p0 == b.p0 && (isVerticalMenu ? a.sc > b.sc : a.s0 < b.s0))) {
           seedIdx = i;
         }
       }
     }
     if (seedIdx < 0) break;
 
-    // Drain this alignment block by chaining from current box to the next overlapping box
-    // along the secondary axis (Y top->bottom for vertical, X left->right for horizontal).
-    // Only jump to the next alignment block when no overlapping unvisited box remains.
+    // Collect every unvisited box whose primary interval overlaps this block's anchor span.
+    // For vertical menus we anchor on the seed's Y-span (expanding cautiously only when boxes
+    // strongly overlap) so top-shelf headers (e.g. 麦酒) and tall items (ノンアルコールビール)
+    // stay in the same Y-shelf without bridging down into the next row (果実酒).
     final block = <int>[seedIdx];
     used[seedIdx] = true;
-    var cur = boxes[seedIdx];
-    while (true) {
-      var nextIdx = -1;
+    var blkP0 = boxes[seedIdx].p0;
+    var blkP1 = boxes[seedIdx].p1;
+    var changed = true;
+    while (changed) {
+      changed = false;
       for (var i = 0; i < boxes.length; i++) {
         if (used[i]) continue;
-        if (!overlapsPrimary(cur, boxes[i]) && !overlapsPrimary(boxes[seedIdx], boxes[i])) {
-          continue;
-        }
-        if (nextIdx < 0 || boxes[i].s0 < boxes[nextIdx].s0 ||
-            (boxes[i].s0 == boxes[nextIdx].s0 && boxes[i].p0 < boxes[nextIdx].p0)) {
-          nextIdx = i;
+        if (overlapsBlock(blkP0, blkP1, boxes[i])) {
+          used[i] = true;
+          block.add(i);
+          blkP0 = math.min(blkP0, boxes[i].p0);
+          blkP1 = math.max(blkP1, boxes[i].p1);
+          changed = true;
         }
       }
-      if (nextIdx < 0) break;
-      used[nextIdx] = true;
-      block.add(nextIdx);
-      cur = boxes[nextIdx];
     }
 
+    // Sort within the block:
+    // - Vertical Japanese menu: Right-to-Left (X center descending), tie-break top-to-bottom (Y0 ascending).
+    // - Horizontal menu: Top-to-Bottom (Y0 ascending), tie-break left-to-right (X0 ascending).
     block.sort((ia, ib) {
       final a = boxes[ia];
       final b = boxes[ib];
-      final sc = a.s0.compareTo(b.s0);
-      return sc != 0 ? sc : a.p0.compareTo(b.p0);
+      if (isVerticalMenu) {
+        final xc = b.sc.compareTo(a.sc);
+        return xc != 0 ? xc : a.p0.compareTo(b.p0);
+      }
+      final yc = a.s0.compareTo(b.s0);
+      return yc != 0 ? yc : a.p0.compareTo(b.p0);
     });
     orderedIndices.addAll(block);
   }

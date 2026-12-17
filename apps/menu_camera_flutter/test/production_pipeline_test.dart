@@ -137,6 +137,26 @@ void main() {
     expect(res.dishes.map((d) => d.text).toList(), ['おまかせ 5種握り', '特選', 'ちらし']);
   });
 
+  test('sortDishesByGeometry orders 2-shelf vertical Japanese menu by Y-shelf top->bottom, Right->Left within each shelf', () {
+    final crops = [
+      // Bottom shelf (y: 360..600)
+      _fakeCrop(id: 'b2', ocr: '七福神濃いとろラフランス', orientation: 'vertical', poly: const [[520, 360], [570, 360], [570, 620], [520, 620]]),
+      _fakeCrop(id: 'b1', ocr: '果実酒', orientation: 'vertical', poly: const [[780, 355], [840, 355], [840, 500], [780, 500]]),
+      // Top shelf (y: 20..280) with short header (麦酒) + tall items (ノンアルコールビール)
+      _fakeCrop(id: 't5', ocr: 'ノンアルコールビール', orientation: 'vertical', poly: const [[420, 30], [470, 30], [470, 290], [420, 290]]),
+      _fakeCrop(id: 't4', ocr: '生ビール小', orientation: 'vertical', poly: const [[510, 35], [560, 35], [560, 220], [510, 220]]),
+      _fakeCrop(id: 't3', ocr: '男の夢ビール', orientation: 'vertical', poly: const [[590, 32], [640, 32], [640, 260], [590, 260]]),
+      _fakeCrop(id: 't2', ocr: '瓶ビール', orientation: 'vertical', poly: const [[660, 34], [710, 34], [710, 200], [660, 200]]),
+      _fakeCrop(id: 't1', ocr: '麦酒', orientation: 'vertical', poly: const [[750, 22], [810, 22], [810, 110], [750, 110]]),
+      _fakeCrop(id: 't0', ocr: 'お飲み物', orientation: 'vertical', poly: const [[860, 18], [930, 18], [930, 240], [860, 240]]),
+    ];
+    final res = splitDishesAndPrices(crops, imageWidth: 1000, imageHeight: 800, enableAutoMerge: false);
+    expect(
+      res.dishes.map((d) => d.text).toList(),
+      ['お飲み物', '麦酒', '瓶ビール', '男の夢ビール', '生ビール小', 'ノンアルコールビール', '果実酒', '七福神濃いとろラフランス'],
+    );
+  });
+
   test('kanaToRomaji converts hiragana and katakana cleanly', () {
     expect(kanaToRomaji('ひらまさ'), 'hiramasa');
     expect(kanaToRomaji('メジマグロ'), 'mejimaguro');
