@@ -178,7 +178,7 @@ void main() {
         id: 'dish_l',
         ocr: '水茄子の刺身',
         orientation: 'vertical',
-        role: 'dish',
+        semanticRole: 'dish',
         poly: const [[200, 100], [260, 100], [260, 400], [200, 400]],
       ),
       _fakeCrop(
@@ -192,7 +192,7 @@ void main() {
         id: 'mid_dish',
         ocr: 'ブランドトマト',
         orientation: 'vertical',
-        role: 'dish',
+        semanticRole: 'dish',
         poly: const [[280, 110], [330, 110], [360, 390], [310, 390]],
       ),
       // Slanted pure modifier whose AABB x0 barely touches dish_l.x1 (<=5px) while sitting to the right of mid_dish
@@ -200,7 +200,7 @@ void main() {
         id: 'mod_r',
         ocr: '本日の冷やし',
         orientation: 'vertical',
-        role: 'qualifier',
+        semanticRole: 'qualifier',
         poly: const [[263, 105], [300, 105], [400, 395], [365, 395]],
       ),
     ];
