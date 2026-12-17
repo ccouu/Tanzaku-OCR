@@ -809,6 +809,12 @@ def _render_char_approach_a(
 
         if abs(char_slope) > 0.1:
             pts = apply_migi_agari_shear(pts, cx=cx_mid, slope_deg=char_slope)
+        # Subtle gyosho-style cursive corner rounding on ~40% of strokes
+        if len(pts) >= 5 and rng.random() < 0.40:
+            pts = np.stack([
+                gaussian_filter1d(pts[:, 0], sigma=0.75, mode="nearest"),
+                gaussian_filter1d(pts[:, 1], sigma=0.75, mode="nearest"),
+            ], axis=1)
         transformed.append(pts)
 
     caps = compute_parallel_clearance_caps(
@@ -928,6 +934,13 @@ def render_calligraphic_mask(
     resolved_slope = float(slope_deg) if slope_deg is not None else float(rng.uniform(-4.0, 11.5))
     kvg_store = load_kanjivg_archive(kanjivg_path) if resolved_mode == "approach_a" else {}
 
+    use_hierarchy = rng.random() < 0.72
+    use_renmentai = rng.random() < 0.38
+    small_particles = set("のとでをにがはもや・〜()（）小")
+
+    def _is_hira_ch(c: str) -> bool:
+        return "\u3041" <= c <= "\u3096"
+
     glyphs = []
     for idx, ch in enumerate(text):
         if ch.isspace():
@@ -942,6 +955,15 @@ def render_calligraphic_mask(
             g = _render_char_approach_b(
                 ch, font_path, glyph_size, resolved_bucket, c_seed, resolved_slope, var_len_prob
             )
+        # Upgrade 1: Intra-line organic character size hierarchy (smaller hiragana/particles vs bold kanji)
+        if use_hierarchy and (_is_hira_ch(ch) or ch in small_particles):
+            sc = float(rng.uniform(0.62, 0.84))
+            ns = max(16, int(round(glyph_size * sc)))
+            g_small = cv2.resize(g, (ns, ns), interpolation=cv2.INTER_AREA)
+            g_pad = np.zeros((glyph_size, glyph_size), dtype=np.float32)
+            off = (glyph_size - ns) // 2
+            g_pad[off : off + ns, off : off + ns] = g_small
+            g = g_pad
         ys, xs = np.nonzero(g > 0.12)
         if len(xs) > 0:
             bx0, bx1 = int(xs.min()), int(xs.max()) + 1
@@ -980,7 +1002,8 @@ def render_calligraphic_mask(
         H = glyph_size + 28
 
     canvas = np.zeros((H, W), dtype=np.float32)
-    for (ch, g, *_), (ox, oy) in zip(glyphs, positions):
+    placed_centers: list[tuple[str, float, float, int, int, int, int]] = []
+    for (ch, g, bx0, bx1, by0, by1), (ox, oy) in zip(glyphs, positions):
         if g is None:
             continue
         x0, y0 = max(0, ox), max(0, oy)
@@ -989,6 +1012,23 @@ def render_calligraphic_mask(
         gx1, gy1 = gx0 + (x1 - x0), gy0 + (y1 - y0)
         if x1 > x0 and y1 > y0:
             canvas[y0:y1, x0:x1] = np.maximum(canvas[y0:y1, x0:x1], g[gy0:gy1, gx0:gx1])
+            placed_centers.append((ch, ox + 0.5 * (bx0 + bx1), oy + 0.5 * (by0 + by1), ox + bx0, ox + bx1, oy + by0, oy + by1))
+
+    # Upgrade 5: Subtle renmentai connecting hairline ONLY between consecutive hiragana
+    if use_renmentai and len(placed_centers) >= 2:
+        for k in range(len(placed_centers) - 1):
+            c1, cx1, cy1, l1, r1, t1, b1 = placed_centers[k]
+            c2, cx2, cy2, l2, r2, t2, b2 = placed_centers[k + 1]
+            if _is_hira_ch(c1) and _is_hira_ch(c2) and rng.random() < 0.45:
+                if is_vertical:
+                    p_a = (int(cx1 + rng.uniform(-4, 4)), int(min(H - 1, b1 - 2)))
+                    p_b = (int(cx2 + rng.uniform(-4, 4)), int(max(0, t2 + 2)))
+                else:
+                    p_a = (int(min(W - 1, r1 - 2)), int(cy1 + rng.uniform(-4, 4)))
+                    p_b = (int(max(0, l2 + 2)), int(cy2 + rng.uniform(-4, 4)))
+                hair = np.zeros_like(canvas)
+                cv2.line(hair, p_a, p_b, float(rng.uniform(0.22, 0.42)), thickness=1, lineType=cv2.LINE_AA)
+                canvas = np.maximum(canvas, hair)
 
     ys, xs = np.nonzero(canvas > 0.08)
     if len(xs) > 0:
@@ -1077,6 +1117,29 @@ def apply_menu_distractors_and_blur(
         img = img * (1.0 - alpha) + col[None, None, :] * alpha
         dist_mask = np.maximum(dist_mask, np.clip(wm_mask * 1.1, 0.0, 1.0))
 
+    # 2b. Upgrade 4: Translucent colored izakaya watercolor highlight wash behind text on light menus (like a3.jpg!)
+    if float(img.mean()) > 135.0 and rng.random() < 0.38:
+        wash_palette = [
+            (235, 130, 62),  # warm izakaya orange
+            (225, 88, 72),   # vermilion red
+            (238, 198, 78),  # warm gold-yellow
+            (132, 178, 108), # matcha green
+            (122, 152, 205), # pale indigo
+        ]
+        wcol = np.array(wash_palette[int(rng.integers(0, len(wash_palette)))], dtype=np.float32)
+        wash_m = np.zeros((h, w), dtype=np.float32)
+        y_mid = int(rng.integers(max(4, h // 4), max(5, 3 * h // 4)))
+        x_s = int(rng.integers(0, max(1, w // 4)))
+        x_e = int(rng.integers(max(x_s + 8, 3 * w // 4), w))
+        cv2.line(wash_m, (x_s, y_mid), (x_e, int(np.clip(y_mid + rng.integers(-6, 7), 4, h - 5))), 1.0, thickness=int(rng.integers(max(12, h // 3), max(16, int(h * 0.72)))), lineType=cv2.LINE_AA)
+        wash_m = cv2.GaussianBlur(wash_m, (11, 11), 3.0)
+        # Multiply-tint light paper while preserving dark ink strokes underneath!
+        luma = (0.299 * img[:, :, 0] + 0.587 * img[:, :, 1] + 0.114 * img[:, :, 2])
+        paper_weight = np.clip((luma - 75.0) / 110.0, 0.0, 1.0)
+        w_alpha = (wash_m * paper_weight * float(rng.uniform(0.24, 0.48)))[:, :, None]
+        img = img * (1.0 - w_alpha) + wcol[None, None, :] * w_alpha
+        dist_mask = np.maximum(dist_mask, np.clip(wash_m * 0.7, 0.0, 1.0))
+
     # 3. Colored or ink underline / rule-line along top/bottom edge of the CTC strip
     if rng.random() < 0.65:
         rule_colors = [(215, 78, 35), (178, 42, 42), (45, 42, 44), (185, 138, 52)]
@@ -1093,29 +1156,61 @@ def apply_menu_distractors_and_blur(
         img = img * (1.0 - r_alpha) + rule_img * r_alpha
         dist_mask = np.maximum(dist_mask, rule_m * r_alpha)
 
-    # 4. Random ink splatters / paper specks + mild sensor grain
-    if rng.random() < 0.80:
-        for _ in range(int(rng.integers(4, 16))):
+    # 4. Upgrade 3: Toned-down rare paper specks (18% instead of 80% so dots don't mimic dakuten) + natural sensor grain
+    if rng.random() < 0.18:
+        for _ in range(int(rng.integers(2, 6))):
             sx, sy = int(rng.integers(0, w)), int(rng.integers(0, h))
-            sr = int(rng.integers(1, 3))
-            dark = float(rng.uniform(22, 95))
-            cv2.circle(img, (sx, sy), sr, (dark, dark, dark + 3), -1, lineType=cv2.LINE_AA)
-            cv2.circle(dist_mask, (sx, sy), sr, 1.0, -1, lineType=cv2.LINE_AA)
-        grain = rng.normal(0.0, float(rng.uniform(2.5, 6.5)), size=(h, w, 1)).astype(np.float32)
+            dark = float(rng.uniform(65, 130))
+            cv2.circle(img, (sx, sy), 1, (dark, dark, dark + 3), -1, lineType=cv2.LINE_AA)
+            cv2.circle(dist_mask, (sx, sy), 1, 1.0, -1, lineType=cv2.LINE_AA)
+    if rng.random() < 0.75:
+        grain = rng.normal(0.0, float(rng.uniform(2.0, 5.5)), size=(h, w, 1)).astype(np.float32)
         img = np.clip(img + grain, 0, 255)
 
     out_u8 = np.clip(img, 0, 255).astype(np.uint8)
 
-    # 5. Mild camera blur via downsize -> upsize (0.50x .. 0.74x) + optional JPEG
-    scale = float(rng.uniform(0.50, 0.74))
+    # 4b. Upgrade 2: Mild DBNet perspective trapezoid skew OR subtle page-curl wave + asymmetric crop jitter
+    if w >= 48 and rng.random() < 0.45:
+        jx = float(rng.uniform(1.0, min(4.0, w * 0.03)))
+        jy = float(rng.uniform(1.0, 3.2))
+        src_pts = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
+        dst_pts = np.array([
+            [rng.uniform(0, jx), rng.uniform(-jy, jy)],
+            [w - 1 - rng.uniform(0, jx), rng.uniform(-jy, jy)],
+            [w - 1 - rng.uniform(0, jx), h - 1 + rng.uniform(-jy, jy)],
+            [rng.uniform(0, jx), h - 1 + rng.uniform(-jy, jy)],
+        ], dtype=np.float32)
+        M = cv2.getPerspectiveTransform(src_pts, dst_pts)
+        out_u8 = cv2.warpPerspective(out_u8, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if return_distractor_mask:
+            dist_mask = cv2.warpPerspective(dist_mask, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    elif w >= 64 and rng.random() < 0.35:
+        # Subtle sinusoidal page-curl bow
+        amp = float(rng.uniform(1.2, 2.8)) * float(rng.choice([-1.0, 1.0]))
+        phase = float(rng.uniform(0.0, math.pi))
+        xs_map, ys_map = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
+        ys_map = ys_map + amp * np.sin(math.pi * (xs_map / max(1.0, w - 1)) + phase)
+        out_u8 = cv2.remap(out_u8, xs_map, ys_map, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        if return_distractor_mask:
+            dist_mask = cv2.remap(dist_mask, xs_map, ys_map, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+
+    # 5. Mild camera blur via downsize -> upsize (0.56x .. 0.80x) + spatially varying defocus + real JPEG
+    scale = float(rng.uniform(0.56, 0.80))
     dw, dh = max(8, int(round(w * scale))), max(8, int(round(h * scale)))
     small = cv2.resize(out_u8, (dw, dh), interpolation=cv2.INTER_AREA)
     up_interp = cv2.INTER_LINEAR if rng.random() < 0.6 else cv2.INTER_CUBIC
     blurred = cv2.resize(small, (w, h), interpolation=up_interp)
 
-    if rng.random() < 0.65:
+    if rng.random() < 0.40:
+        # Spatially varying depth-of-field blur (sharp on one side, soft on the other)
+        ramp = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :, None]
+        if rng.random() < 0.5:
+            ramp = 1.0 - ramp
+        blurred = np.clip(out_u8.astype(np.float32) * (1.0 - ramp) + blurred.astype(np.float32) * ramp, 0, 255).astype(np.uint8)
+
+    if rng.random() < 0.70:
         buf = io.BytesIO()
-        Image.fromarray(blurred, mode="RGB").save(buf, format="JPEG", quality=int(rng.integers(58, 86)))
+        Image.fromarray(blurred, mode="RGB").save(buf, format="JPEG", quality=int(rng.integers(48, 84)))
         buf.seek(0)
         blurred = np.asarray(Image.open(buf).convert("RGB"), dtype=np.uint8)
     if return_distractor_mask:
