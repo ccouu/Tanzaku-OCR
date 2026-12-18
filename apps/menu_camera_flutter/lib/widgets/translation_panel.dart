@@ -16,15 +16,58 @@ import '../pipeline/romaji_converter.dart';
 const MethodChannel _kExternalUrlChannel =
     MethodChannel('com.menucamera.stage4/coreml_backend');
 
-/// Builds a properly percent-encoded Google Search URL for a detected menu term.
-String buildGoogleSearchUrl(String query) {
+/// Builds a localized culinary question Google Search URL (with `hl` param)
+/// so Google AI Overview (Gemini) & results return in the user's selected language.
+String buildGoogleSearchUrl(
+  String query, {
+  String targetLanguage = 'en',
+  bool isAlcohol = false,
+}) {
   final cleaned = query.trim();
   if (cleaned.isEmpty) return '';
-  return Uri.https('www.google.com', '/search', {'q': cleaned}).toString();
+  final String q;
+  final String hl;
+  switch (targetLanguage) {
+    case 'zh-Hant':
+      q = isAlcohol ? '日本飲品「$cleaned」是什麼？' : '日本料理「$cleaned」是什麼？';
+      hl = 'zh-TW';
+      break;
+    case 'zh-Hans':
+      q = isAlcohol ? '日本饮品「$cleaned」是什么？' : '日本料理「$cleaned」是什么？';
+      hl = 'zh-CN';
+      break;
+    case 'ko':
+      q = isAlcohol
+          ? '일본 술/음료 "$cleaned"은 무엇인가요?'
+          : '일본 음식 "$cleaned"은 무엇인가요?';
+      hl = 'ko';
+      break;
+    case 'de':
+      q = isAlcohol
+          ? 'Was ist das japanische Getränk "$cleaned"?'
+          : 'Was ist das japanische Gericht "$cleaned"?';
+      hl = 'de';
+      break;
+    default:
+      q = isAlcohol
+          ? 'What is Japanese drink "$cleaned"?'
+          : 'What is Japanese food "$cleaned"?';
+      hl = 'en';
+      break;
+  }
+  return Uri.https('www.google.com', '/search', {'q': q, 'hl': hl}).toString();
 }
 
-Future<void> _openGoogleSearch(String query) async {
-  final url = buildGoogleSearchUrl(query);
+Future<void> _openGoogleSearch(
+  String query, {
+  required String targetLanguage,
+  required bool isAlcohol,
+}) async {
+  final url = buildGoogleSearchUrl(
+    query,
+    targetLanguage: targetLanguage,
+    isAlcohol: isAlcohol,
+  );
   if (url.isEmpty) return;
   try {
     await _kExternalUrlChannel.invokeMethod<bool>('openExternalUrl', {
@@ -77,6 +120,7 @@ class TranslationBottomPanel extends StatefulWidget {
     required this.onRequestAppleTranslate,
     required this.onSearchMaskPattern,
     required this.onApplyMaskResult,
+    this.targetLanguage = 'en',
   });
 
   final List<SplitDishBox> dishes;
@@ -85,6 +129,7 @@ class TranslationBottomPanel extends StatefulWidget {
   final bool alwaysShowMaskButton;
   final int orderTotalJpy;
   final int orderCount;
+  final String targetLanguage;
   final ValueChanged<Map<String, int>> onVisibleSlotsChanged;
   final ValueChanged<String> onSelectDish;
   final VoidCallback onDismiss;
@@ -569,7 +614,11 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
                   ),
                 InkWell(
                   key: Key('google_search_btn_${dish.id}'),
-                  onTap: () => _openGoogleSearch(dish.japanese),
+                  onTap: () => _openGoogleSearch(
+                    dish.japanese,
+                    targetLanguage: widget.targetLanguage,
+                    isAlcohol: cues.contains('alcohol'),
+                  ),
                   child: Tooltip(
                     message: 'Search on Google',
                     child: Container(

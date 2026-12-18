@@ -1993,6 +1993,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                         alwaysShowMaskButton: _settings.alwaysShowMaskButton,
                         orderTotalJpy: _orderTotalJpy,
                         orderCount: _orderEntries.length,
+                        targetLanguage: _settings.targetLanguage,
                         onVisibleSlotsChanged: (slots) {
                           if (mounted) setState(() => _visibleSlots = slots);
                         },

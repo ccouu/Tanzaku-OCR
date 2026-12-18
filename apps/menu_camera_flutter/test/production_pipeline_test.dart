@@ -336,11 +336,23 @@ void main() {
     expect(closeUnmatchedBrackets('大）'), '大）');
   });
 
-  test('buildGoogleSearchUrl encodes Japanese dish names cleanly', () {
-    expect(
-      buildGoogleSearchUrl('縞鰺'),
-      'https://www.google.com/search?q=%E7%B8%9E%E9%B0%BA',
+  test('buildGoogleSearchUrl builds localized Gemini-friendly culinary queries', () {
+    final enUri = Uri.parse(buildGoogleSearchUrl('縞鰺', targetLanguage: 'en'));
+    expect(enUri.host, 'www.google.com');
+    expect(enUri.queryParameters['hl'], 'en');
+    expect(enUri.queryParameters['q'], 'What is Japanese food "縞鰺"?');
+
+    final zhHantUri = Uri.parse(
+      buildGoogleSearchUrl('縞鰺', targetLanguage: 'zh-Hant'),
     );
+    expect(zhHantUri.queryParameters['hl'], 'zh-TW');
+    expect(zhHantUri.queryParameters['q'], '日本料理「縞鰺」是什麼？');
+
+    final drinkUri = Uri.parse(
+      buildGoogleSearchUrl('麦酒', targetLanguage: 'en', isAlcohol: true),
+    );
+    expect(drinkUri.queryParameters['q'], 'What is Japanese drink "麦酒"?');
+
     expect(buildGoogleSearchUrl('   '), '');
   });
 }
