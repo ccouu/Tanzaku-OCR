@@ -570,6 +570,22 @@ ARCH_SPECS = {
         'conformer_conv_kernel': 9,
         'conformer_dropout': 0.1,
     },
+    'l5_mnv4m_h4_conformer2_sc3': {
+        'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
+        'drop_path_rate': 0.1,
+        'stage_strides': ((2, 2), (2, 1), (2, 1), (2, 1), (1, 2)),
+        'expected_h': 4,
+        'height_pool': 'conv2d_h4',
+        'bilstm_layers': 1,
+        'temporal': False,
+        'sequence_head': 'conformer',
+        'conformer_layers': 2,
+        'conformer_heads': 4,
+        'conformer_ffn_mult': 1.5,
+        'conformer_conv_kernel': 9,
+        'conformer_dropout': 0.1,
+        'self_cond_refiner': True,
+    },
     'l5_mnv4m_h4_conformer2_rgbm': {
         'backbone': 'mobilenetv4_conv_medium.e250_r384_in12k_ft_in1k',
         'in_channels': 4,
@@ -701,6 +717,42 @@ ARCH_SPECS = {
 }
 
 
+class SelfConditionedRefiner(nn.Module):
+    """Self-Conditioned 3rd 1D Conformer Refiner (L5B-SC3):
+    Projects draft CTC probabilities softmax(logits_2) back to dim=256, adds them to H2,
+    runs a 1-layer 1D Conformer refiner, and gates its delta with a zero-init residual scale
+    so warm-starting from a pretrained 2-layer L5B checkpoint starts bit-for-bit identical.
+    """
+
+    def __init__(
+        self,
+        classes: int,
+        dim: int = 256,
+        num_heads: int = 4,
+        ffn_mult: float = 1.5,
+        conv_kernel: int = 9,
+        dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.feedback = nn.Conv1d(classes, dim, kernel_size=1, bias=False)
+        nn.init.normal_(self.feedback.weight, mean=0.0, std=0.01)
+        self.conformer = CompactConformerStack(
+            dim=dim,
+            num_layers=1,
+            num_heads=num_heads,
+            ffn_mult=ffn_mult,
+            conv_kernel=conv_kernel,
+            dropout=dropout,
+        )
+        self.residual_scale = nn.Parameter(torch.zeros(1))
+
+    def forward(self, features: torch.Tensor, draft_logits: torch.Tensor, lengths: torch.Tensor | None) -> torch.Tensor:
+        draft_probs = torch.softmax(draft_logits.float(), dim=1).to(features.dtype)
+        sc_in = features + self.feedback(draft_probs)
+        refined = self.conformer(sc_in, lengths)
+        return features + self.residual_scale.to(features.dtype) * refined
+
+
 class MenuRecognizer(nn.Module):
     def __init__(
         self,
@@ -727,6 +779,7 @@ class MenuRecognizer(nn.Module):
         in_channels=3,
         aux_spatial_head=False,
         aux_spatial_gate=False,
+        self_cond_refiner=False,
     ):
         super().__init__()
         import timm
@@ -827,6 +880,19 @@ class MenuRecognizer(nn.Module):
             self.aux_spatial = None
             self.spatial_gate_alpha = None
         self.last_aux_spatial_logits = None
+        self.sc_refiner_enabled = bool(self_cond_refiner)
+        if self.sc_refiner_enabled:
+            self.sc_refiner = SelfConditionedRefiner(
+                classes=classes,
+                dim=256,
+                num_heads=conformer_heads,
+                ffn_mult=conformer_ffn_mult,
+                conv_kernel=conformer_conv_kernel,
+                dropout=conformer_dropout,
+            )
+        else:
+            self.sc_refiner = None
+        self.last_sc_draft_logits = None
 
     def _forward_encoder_with_aux(self, images: torch.Tensor):
         x = self.encoder.conv_stem(images)
@@ -884,6 +950,12 @@ class MenuRecognizer(nn.Module):
         features = self.temporal(features)
         if self.recurrent is not None:
             features = self.recurrent(features, lengths)
+        if self.sc_refiner is not None:
+            draft_logits = self.classifier(features)  # (B, V, T) weight-tied draft CTC
+            self.last_sc_draft_logits = draft_logits.permute(2, 0, 1)
+            features = self.sc_refiner(features, draft_logits, lengths)
+        else:
+            self.last_sc_draft_logits = None
         return self.classifier(features).permute(2, 0, 1)
 
     def freeze_encoder(self, frozen):

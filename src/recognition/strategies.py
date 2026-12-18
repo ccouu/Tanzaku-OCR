@@ -39,6 +39,7 @@ class TrainConfig:
     aux_spatial_head: bool = False
     aux_spatial_gate: bool = False
     aux_spatial_loss_weight: float = 0.0
+    sc_aux_ctc_weight: float = 0.30  # intermediate draft CTC weight when arch has SelfConditionedRefiner (L5B-SC3)
     height_pool: str = "conv2d"
     stage_strides: tuple[tuple[int, int], ...] = ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1))
     expected_h: int = 2

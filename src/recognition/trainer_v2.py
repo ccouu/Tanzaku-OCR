@@ -579,7 +579,7 @@ def _maybe_expand_stem_state(
             expanded[:, :3, :, :] = src_w
             out_sd[stem_key] = expanded
     for k, v in model.state_dict().items():
-        if (k.startswith("aux_spatial.") or k == "spatial_gate_alpha") and k not in out_sd:
+        if (k.startswith("aux_spatial.") or k == "spatial_gate_alpha" or k.startswith("sc_refiner.")) and k not in out_sd:
             out_sd[k] = v.detach().clone()
     return out_sd
 
@@ -1385,6 +1385,19 @@ def run_training(config: TrainConfig, batch_strategy: BatchSamplingStrategy | No
                 teacher_exact_targets=batch["targets_list"] if config.teacher_kl_exact_only else None,
             )
             total_loss = sup_loss + float(config.teacher_kl_weight) * kl_loss
+            sc_draft_logits = getattr(model, "last_sc_draft_logits", None)
+            if sc_draft_logits is not None and float(config.sc_aux_ctc_weight) > 0.0:
+                sc_aux_loss, _ = compute_mixed_ctc_and_blank_nll(
+                    sc_draft_logits,
+                    in_lens,
+                    batch["targets_list"],
+                    char_to_id,
+                    blank_nll_weight=config.blank_nll_weight,
+                    zero_infinity=config.ctc_zero_infinity,
+                    strict_finite=config.strict_finite_loss,
+                )
+                w_sc = float(config.sc_aux_ctc_weight)
+                total_loss = (1.0 - w_sc) * sup_loss + w_sc * sc_aux_loss + float(config.teacher_kl_weight) * kl_loss
             if config.aux_spatial_head and float(config.aux_spatial_loss_weight) > 0.0:
                 aux_loss = _compute_aux_spatial_loss(
                     getattr(model, "last_aux_spatial_logits", None),
