@@ -323,4 +323,15 @@ void main() {
     expect(decoded.items.length, 2);
     expect(decoded.items.first.japanese, '生ビール');
   });
+
+  test('closeUnmatchedBrackets closes missing JP and ASCII brackets cleanly', () {
+    expect(closeUnmatchedBrackets('生ビール(中'), '生ビール(中)');
+    expect(closeUnmatchedBrackets('男の塩ビール（大份濃郁'), '男の塩ビール（大份濃郁）');
+    expect(closeUnmatchedBrackets('【名物（限定'), '【名物（限定）】');
+    expect(closeUnmatchedBrackets('「おすすめ'), '「おすすめ」');
+    expect(closeUnmatchedBrackets('Draft beer (large'), 'Draft beer (large)');
+    expect(closeUnmatchedBrackets('生ビール（中）'), '生ビール（中）');
+    expect(closeUnmatchedBrackets('生ビール（中)'), '生ビール（中)');
+    expect(closeUnmatchedBrackets('大）'), '大）');
+  });
 }

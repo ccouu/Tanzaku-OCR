@@ -117,6 +117,58 @@ class SplitPriceBox {
   final bool numericDisagreement;
 }
 
+const Map<String, String> _kOpenToCloseBracket = {
+  '(': ')',
+  '（': '）',
+  '「': '」',
+  '『': '』',
+  '【': '】',
+  '〔': '〕',
+  '[': ']',
+  '［': '］',
+  '《': '》',
+  '〈': '〉',
+  '｛': '｝',
+  '{': '}',
+};
+
+const Map<String, Set<String>> _kCloseBracketEquiv = {
+  ')': {')', '）'},
+  '）': {')', '）'},
+  ']': {']', '］'},
+  '］': {']', '］'},
+  '}': {'}', '｝'},
+  '｝': {'}', '｝'},
+};
+
+/// Appends matching closing brackets (in LIFO order) for any unmatched opening
+/// brackets in [text] (e.g. `生ビール(中` -> `生ビール(中)`, `【名物` -> `【名物】`).
+/// Already-balanced text and stray closing brackets are left untouched.
+String closeUnmatchedBrackets(String text) {
+  if (text.isEmpty) return text;
+  final stack = <String>[];
+  final closeSet = _kOpenToCloseBracket.values.toSet();
+  for (final rune in text.runes) {
+    final ch = String.fromCharCode(rune);
+    final expectedClose = _kOpenToCloseBracket[ch];
+    if (expectedClose != null) {
+      stack.add(expectedClose);
+    } else if (closeSet.contains(ch) && stack.isNotEmpty) {
+      final top = stack.last;
+      final equiv = _kCloseBracketEquiv[top];
+      if (top == ch || (equiv != null && equiv.contains(ch))) {
+        stack.removeLast();
+      }
+    }
+  }
+  if (stack.isEmpty) return text;
+  final buf = StringBuffer(text);
+  for (var i = stack.length - 1; i >= 0; i--) {
+    buf.write(stack[i]);
+  }
+  return buf.toString();
+}
+
 class SplitDishBox {
   const SplitDishBox({
     required this.id,
@@ -140,9 +192,10 @@ class SplitDishBox {
   final List<String> mergedFromIds;
   final String? translationOverride;
 
-  String get japanese => text;
-  String get translation =>
-      translationOverride ?? (sourceCrop.translation?.primaryEnglish ?? '');
+  String get japanese => closeUnmatchedBrackets(text);
+  String get translation => closeUnmatchedBrackets(
+        translationOverride ?? (sourceCrop.translation?.primaryEnglish ?? ''),
+      );
   double get confidence => sourceCrop.confidence;
   List<String> get mergedIds =>
       mergedFromIds.isEmpty ? <String>[id] : mergedFromIds;

@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import '../models/contracts.dart';
+import 'price_split_postprocess.dart';
 import 'canonical_ctc_decoder.dart';
 
 const Set<String> kParticleChars = {'で', 'の', 'を', 'に', 'と', 'は', 'が', 'も', 'や', '・', '、'};
@@ -1191,7 +1192,7 @@ class LexiconV3Pipeline {
       );
     }
 
-    final lookupText = stripMenuSpaces(decodedOcr);
+    final lookupText = closeUnmatchedBrackets(stripMenuSpaces(decodedOcr));
     final segs = segment(lookupText);
     final exactTerms = {
       for (final s in segs)
@@ -1544,8 +1545,9 @@ class LexiconV3Pipeline {
     }
 
     final reviewedEn = phrasePlan?.phraseEn;
+    final rawPrimary = (reviewedEn != null && reviewedEn.isNotEmpty) ? reviewedEn : fallbackEn;
     return CropTranslation(
-      primaryEnglish: (reviewedEn != null && reviewedEn.isNotEmpty) ? reviewedEn : fallbackEn,
+      primaryEnglish: closeUnmatchedBrackets(rawPrimary),
       reviewedWholePhraseEn: reviewedEn,
       translationStatus: status,
       components: components,
