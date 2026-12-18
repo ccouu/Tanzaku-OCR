@@ -406,9 +406,14 @@ void main() {
         await tester.pump();
 
         await tester.tap(find.byKey(const Key('shutter_btn')));
-        // Wait for real delayed capture (60ms) + delayed upload (60ms)
-        await Future<void>.delayed(const Duration(milliseconds: 180));
-        await tester.pump();
+        // Wait for real delayed capture (60ms) + delayed upload (60ms) + UI settle
+        for (var i = 0; i < 20; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          await tester.pump();
+          if (find.byKey(const Key('toggle_timings_btn')).evaluate().isNotEmpty) {
+            break;
+          }
+        }
       });
 
       // Expand timing details to inspect client monotonic breakdown
