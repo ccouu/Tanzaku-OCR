@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 import torch
 
 from src.recognition.model import ARCH_SPECS, MenuRecognizer
-from src.recognition.trainer_v2 import _maybe_expand_stem_state
+from src.recognition.strategies import TrainConfig
+from src.recognition.trainer_v2 import _configure_model_and_optimizer, _maybe_expand_stem_state
 
 
 def test_l5b_sc3_zero_shock_warmstart_and_gradients():
@@ -53,3 +55,33 @@ def test_l5b_sc3_zero_shock_warmstart_and_gradients():
             assert sc3.sc_refiner.feedback.weight.grad is not None
             assert sc3.sc_refiner.feedback.weight.grad.abs().sum().item() > 0.0
         opt.step()
+
+
+def test_l5b_sc3_train_config_builds_refiner_and_lr_group():
+    n_classes = 64
+    base = MenuRecognizer(n_classes, pretrained=False, **ARCH_SPECS["l5_mnv4m_h4_conformer2"]).eval()
+    cfg = TrainConfig(
+        stage_name="sc3_test",
+        base_dir=Path("."),
+        source_ckpt=Path("dummy.pt"),
+        out_dir=Path("out"),
+        rendered_manifest=Path("train.jsonl"),
+        val_manifest=Path("val.jsonl"),
+        vocab_path=Path("vocab.txt"),
+        arch_name="l5_mnv4m_h4_conformer2_sc3",
+        module_lrs={
+            "encoder": 2e-5,
+            "projection": 4e-5,
+            "condition": 4e-5,
+            "recurrent": 4e-5,
+            "classifier": 4e-5,
+            "sc_refiner": 2e-4,
+        },
+        sc_aux_ctc_weight=0.30,
+    )
+    assert cfg.self_cond_refiner is True
+    model, opt, summary, _, _ = _configure_model_and_optimizer(cfg, base.state_dict(), n_classes, None, torch.device("cpu"))
+    assert model.sc_refiner is not None
+    grp_lrs = {g["name"]: g["lr"] for g in summary["groups"]}
+    assert grp_lrs.get("sc_refiner") == 2e-4
+    assert grp_lrs.get("encoder") == 2e-5

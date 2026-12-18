@@ -63,6 +63,7 @@ on:
         options:
           - l4_h4_conformer2
           - l5_mnv4m_h4_conformer2
+          - l5_mnv4m_h4_conformer2_sc3
       detector_backend:
         description: "Detector backend (ppocrv6 prebuilt mlpackage or mnv4_med_dbnet exported on macos)"
         required: false

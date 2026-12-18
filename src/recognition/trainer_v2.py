@@ -525,6 +525,7 @@ def _build_recognizer(num_classes: int, config: TrainConfig) -> MenuRecognizer:
         in_channels=config.in_channels,
         aux_spatial_head=config.aux_spatial_head,
         aux_spatial_gate=config.aux_spatial_gate,
+        self_cond_refiner=config.self_cond_refiner,
     )
 
 

@@ -77,6 +77,8 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   // Ordering & interactive pairing/merge state (persists across Retake & Saved Menus!)
   final List<OrderEntry> _orderEntries = [];
   final List<SavedMenuRecord> _savedMenus = [];
+  final List<SavedOrderRecord> _savedOrders = [];
+  final OrderHistoryStore _orderHistoryStore = OrderHistoryStore();
   String? _activeSavedMenuId;
   final TransformationController _viewerCtrl = TransformationController();
   SplitDishBox? _pendingPriceTapDish;
@@ -131,7 +133,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   Future<void> _bootstrap() async {
     final loaded = await widget.settingsStore.load();
     await _currencyService.loadCached();
+    final savedOrders = await _orderHistoryStore.load();
     if (!mounted) return;
+    _savedOrders
+      ..clear()
+      ..addAll(savedOrders);
     setState(() {
       _settings = loaded;
       _overlayEnabled = defaultOverlayForLanguage(loaded.targetLanguage);
@@ -272,13 +278,17 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
     _activeSavedMenuId = id;
   }
 
-  void _openSavedMenusSheet() {
+  void _openSavedMenusSheet({int initialTab = 0}) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       builder: (_) => SavedMenusSheet(
         menus: _savedMenus,
         activeMenuId: _activeSavedMenuId,
+        savedOrders: _savedOrders,
+        currency: _settings.preferredCurrency,
+        currencyService: _currencyService,
+        initialTab: initialTab,
         onSelectMenu: _restoreSavedMenu,
         onDeleteMenu: (id) {
           setState(() {
@@ -288,6 +298,56 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
             }
           });
         },
+        onDeleteOrder: (id) {
+          setState(() {
+            _savedOrders.removeWhere((o) => o.id == id);
+          });
+          _orderHistoryStore.save(_savedOrders);
+        },
+      ),
+    );
+  }
+
+  Future<void> _saveCurrentOrder(String label, bool includeTax) async {
+    if (_orderEntries.isEmpty) return;
+    final subtotal = _orderEntries.fold<int>(
+      0,
+      (s, e) => s + e.unitPriceJpy * e.quantity,
+    );
+    final total = includeTax ? (subtotal * 1.10).round() : subtotal;
+    final now = DateTime.now();
+    final rec = SavedOrderRecord(
+      id: 'ord_${now.millisecondsSinceEpoch}',
+      savedAt: now,
+      label: label,
+      includeTax: includeTax,
+      subtotalJpy: subtotal,
+      totalJpy: total,
+      items: [
+        for (final e in _orderEntries)
+          SavedOrderItem(
+            japanese: e.japanese,
+            translation: e.translation,
+            unitPriceJpy: e.unitPriceJpy,
+            quantity: e.quantity,
+          ),
+      ],
+    );
+    setState(() {
+      _savedOrders.insert(0, rec);
+      if (_savedOrders.length > OrderHistoryStore.maxSavedOrders) {
+        _savedOrders.removeLast();
+      }
+    });
+    await _orderHistoryStore.save(_savedOrders);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Saved order (¥$total) to History'),
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () => _openSavedMenusSheet(initialTab: 1),
+        ),
       ),
     );
   }
@@ -1033,6 +1093,9 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         onChanged: () {
           if (mounted) setState(() {});
         },
+        onSaveOrder: (label, includeTax) {
+          _saveCurrentOrder(label, includeTax);
+        },
         onOpenShowWaiter: () async {
           final img = await _ensureDecodedUiImage();
           if (!mounted) return;
@@ -1236,34 +1299,35 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         backgroundColor: const Color(0xFF0F172A),
         foregroundColor: Colors.white,
         actions: [
-          // Dual warm-loaded Recognizer Model Switch (L5 <-> L6)
-          TextButton(
-            key: const Key('model_hud_switch'),
-            style: TextButton.styleFrom(
-              foregroundColor: _settings.recognizerVariant == 'l6'
-                  ? const Color(0xFF34D399)
-                  : const Color(0xFF93C5FD),
-              backgroundColor: _settings.recognizerVariant == 'l6'
-                  ? const Color(0xFF34D399).withValues(alpha: 0.16)
-                  : const Color(0xFF93C5FD).withValues(alpha: 0.12),
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-              minimumSize: const Size(0, 28),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-                side: BorderSide(
-                  color: _settings.recognizerVariant == 'l6'
-                      ? const Color(0xFF34D399)
-                      : const Color(0xFF60A5FA),
-                  width: 1,
+          // Complex/secondary recognizer switch (Developer Mode only; normal production uses single Fast model)
+          if (_settings.developerMode)
+            TextButton(
+              key: const Key('model_hud_switch'),
+              style: TextButton.styleFrom(
+                foregroundColor: _settings.recognizerVariant == 'l6'
+                    ? const Color(0xFF34D399)
+                    : const Color(0xFF93C5FD),
+                backgroundColor: _settings.recognizerVariant == 'l6'
+                    ? const Color(0xFF34D399).withValues(alpha: 0.16)
+                    : const Color(0xFF93C5FD).withValues(alpha: 0.12),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                minimumSize: const Size(0, 28),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color: _settings.recognizerVariant == 'l6'
+                        ? const Color(0xFF34D399)
+                        : const Color(0xFF60A5FA),
+                    width: 1,
+                  ),
                 ),
               ),
+              onPressed: _toggleRecognizerVariant,
+              child: Text(
+                _settings.recognizerVariant == 'l6' ? 'Pro' : 'Fast',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
+              ),
             ),
-            onPressed: _toggleRecognizerVariant,
-            child: Text(
-              _settings.recognizerVariant == 'l6' ? 'Pro' : 'Fast',
-              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800),
-            ),
-          ),
           // Currency selector pill
           TextButton(
             key: const Key('currency_hud_btn'),
@@ -1574,7 +1638,7 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-                if (_savedMenus.isNotEmpty)
+                if (_savedMenus.isNotEmpty || _savedOrders.isNotEmpty)
                   OutlinedButton.icon(
                     key: const Key('preview_saved_menus_btn'),
                     style: OutlinedButton.styleFrom(
@@ -1585,9 +1649,11 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                         vertical: 12,
                       ),
                     ),
-                    onPressed: _openSavedMenusSheet,
+                    onPressed: () => _openSavedMenusSheet(
+                      initialTab: _savedMenus.isEmpty ? 1 : 0,
+                    ),
                     icon: const Icon(Icons.history, size: 18),
-                    label: Text('Saved (${_savedMenus.length})'),
+                    label: Text('History (${_savedMenus.length + _savedOrders.length})'),
                   ),
                 if (_orderEntries.isNotEmpty)
                   FilledButton(
@@ -1943,12 +2009,14 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
                     onPressed: _onRetake,
                     child: const Icon(Icons.arrow_back, size: 20),
                   ),
-                  if (_savedMenus.isNotEmpty) ...[
+                  if (_savedMenus.isNotEmpty || _savedOrders.isNotEmpty) ...[
                     const SizedBox(width: 6),
                     IconButton(
                       key: const Key('result_saved_menus_btn'),
-                      tooltip: 'Saved Menus (${_savedMenus.length})',
-                      onPressed: _openSavedMenusSheet,
+                      tooltip: 'History (${_savedMenus.length} menus, ${_savedOrders.length} orders)',
+                      onPressed: () => _openSavedMenusSheet(
+                        initialTab: _savedMenus.isEmpty ? 1 : 0,
+                      ),
                       icon: const Icon(Icons.history, color: Colors.white70),
                     ),
                   ],

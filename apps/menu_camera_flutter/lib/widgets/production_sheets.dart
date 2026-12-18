@@ -7,11 +7,13 @@
 /// - ReportIssueSheet (pre-filled item + reason chips + note)
 library;
 
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/contracts.dart';
 import '../pipeline/currency_service.dart';
@@ -82,6 +84,120 @@ String formatRelativeTime(DateTime capturedAt, {DateTime? now}) {
   return 'taken ${diff.inDays}d ago';
 }
 
+class SavedOrderItem {
+  const SavedOrderItem({
+    required this.japanese,
+    required this.translation,
+    required this.unitPriceJpy,
+    required this.quantity,
+  });
+
+  final String japanese;
+  final String translation;
+  final int unitPriceJpy;
+  final int quantity;
+
+  Map<String, dynamic> toJson() => {
+        'japanese': japanese,
+        'translation': translation,
+        'unitPriceJpy': unitPriceJpy,
+        'quantity': quantity,
+      };
+
+  factory SavedOrderItem.fromJson(Map<String, dynamic> json) => SavedOrderItem(
+        japanese: (json['japanese'] as String?) ?? '',
+        translation: (json['translation'] as String?) ?? '',
+        unitPriceJpy: (json['unitPriceJpy'] as num?)?.toInt() ?? 0,
+        quantity: (json['quantity'] as num?)?.toInt() ?? 1,
+      );
+}
+
+class SavedOrderRecord {
+  const SavedOrderRecord({
+    required this.id,
+    required this.savedAt,
+    required this.label,
+    required this.includeTax,
+    required this.subtotalJpy,
+    required this.totalJpy,
+    required this.items,
+  });
+
+  final String id;
+  final DateTime savedAt;
+  final String label;
+  final bool includeTax;
+  final int subtotalJpy;
+  final int totalJpy;
+  final List<SavedOrderItem> items;
+
+  int get totalItemCount => items.fold<int>(0, (s, it) => s + it.quantity);
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'savedAt': savedAt.toIso8601String(),
+        'label': label,
+        'includeTax': includeTax,
+        'subtotalJpy': subtotalJpy,
+        'totalJpy': totalJpy,
+        'items': items.map((e) => e.toJson()).toList(),
+      };
+
+  factory SavedOrderRecord.fromJson(Map<String, dynamic> json) {
+    final rawItems = (json['items'] as List<dynamic>?) ?? const [];
+    final items = rawItems
+        .whereType<Map<String, dynamic>>()
+        .map(SavedOrderItem.fromJson)
+        .toList();
+    final sub = (json['subtotalJpy'] as num?)?.toInt() ??
+        items.fold<int>(0, (s, e) => s + e.unitPriceJpy * e.quantity);
+    final incTax = (json['includeTax'] as bool?) ?? false;
+    final tot = (json['totalJpy'] as num?)?.toInt() ??
+        (incTax ? (sub * 1.10).round() : sub);
+    return SavedOrderRecord(
+      id: (json['id'] as String?) ?? '',
+      savedAt: DateTime.tryParse((json['savedAt'] as String?) ?? '') ??
+          DateTime.now(),
+      label: (json['label'] as String?) ?? '',
+      includeTax: incTax,
+      subtotalJpy: sub,
+      totalJpy: tot,
+      items: items,
+    );
+  }
+}
+
+class OrderHistoryStore {
+  static const _kSavedOrders = 'stage4_saved_orders_v1';
+  static const int maxSavedOrders = 50;
+
+  Future<List<SavedOrderRecord>> load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kSavedOrders);
+      if (raw == null || raw.isEmpty) return [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(SavedOrderRecord.fromJson)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> save(List<SavedOrderRecord> orders) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final trimmed = orders.take(maxSavedOrders).map((o) => o.toJson()).toList();
+      await prefs.setString(_kSavedOrders, jsonEncode(trimmed));
+    } catch (_) {
+      // Ignore persistence errors in restricted test environments.
+    }
+  }
+}
+
 class SavedMenusSheet extends StatefulWidget {
   const SavedMenusSheet({
     super.key,
@@ -89,20 +205,55 @@ class SavedMenusSheet extends StatefulWidget {
     required this.activeMenuId,
     required this.onSelectMenu,
     required this.onDeleteMenu,
+    this.savedOrders = const [],
+    this.currency = 'JPY',
+    this.currencyService,
+    this.onDeleteOrder,
+    this.initialTab = 0,
   });
 
   final List<SavedMenuRecord> menus;
   final String? activeMenuId;
   final ValueChanged<SavedMenuRecord> onSelectMenu;
   final ValueChanged<String> onDeleteMenu;
+  final List<SavedOrderRecord> savedOrders;
+  final String currency;
+  final CurrencyRateService? currencyService;
+  final ValueChanged<String>? onDeleteOrder;
+  final int initialTab;
 
   @override
   State<SavedMenusSheet> createState() => _SavedMenusSheetState();
 }
 
 class _SavedMenusSheetState extends State<SavedMenusSheet> {
+  late int _tabIndex;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabIndex = widget.initialTab.clamp(0, 1);
+  }
+
+  String _formatDateShort(DateTime dt) {
+    final l = dt.toLocal();
+    final mo = l.month.toString().padLeft(2, '0');
+    final da = l.day.toString().padLeft(2, '0');
+    final hh = l.hour.toString().padLeft(2, '0');
+    final mm = l.minute.toString().padLeft(2, '0');
+    return '${l.year}-$mo-$da $hh:$mm';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final grandTotalJpy =
+        widget.savedOrders.fold<int>(0, (s, o) => s + o.totalJpy);
+    final grandConverted = (widget.currency != 'JPY' &&
+            widget.currencyService != null &&
+            grandTotalJpy > 0)
+        ? widget.currencyService!.formatJpy(grandTotalJpy, widget.currency)
+        : null;
+
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
@@ -112,9 +263,9 @@ class _SavedMenusSheetState extends State<SavedMenusSheet> {
           children: [
             Row(
               children: [
-                Text(
-                  '🗂 Saved Menus (${widget.menus.length})',
-                  style: const TextStyle(
+                const Text(
+                  '🗂 History',
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w700,
                   ),
@@ -126,72 +277,260 @@ class _SavedMenusSheetState extends State<SavedMenusSheet> {
                 ),
               ],
             ),
-            if (widget.menus.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 28),
-                child: Center(
-                  child: Text(
-                    'No saved menus yet. Capture or import a menu to cache it here.',
-                    style: TextStyle(color: Colors.black54, fontSize: 13),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: ChoiceChip(
+                    key: const Key('history_tab_menus'),
+                    selected: _tabIndex == 0,
+                    label: Center(
+                      child: Text('Menus (${widget.menus.length})'),
+                    ),
+                    onSelected: (_) => setState(() => _tabIndex = 0),
                   ),
                 ),
-              )
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 340),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  itemCount: widget.menus.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (_, idx) {
-                    final m = widget.menus[idx];
-                    final isCurrent = m.id == widget.activeMenuId;
-                    return ListTile(
-                      key: Key('saved_menu_tile_${m.id}'),
-                      contentPadding: const EdgeInsets.symmetric(vertical: 4),
-                      leading: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
-                        child: Image.memory(
-                          m.imageBytes,
-                          width: 48,
-                          height: 48,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                      title: Text(
-                        '${m.dishes.length} dishes • ${m.prices.length} prices${isCurrent ? ' (Active)' : ''}',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                        ),
-                      ),
-                      subtitle: Text(
-                        formatRelativeTime(m.capturedAt),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Colors.black54,
-                        ),
-                      ),
-                      trailing: IconButton(
-                        key: Key('delete_saved_menu_${m.id}'),
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.redAccent,
-                        ),
-                        tooltip: 'Delete saved menu',
-                        onPressed: () {
-                          widget.onDeleteMenu(m.id);
-                          setState(() {});
-                        },
-                      ),
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        widget.onSelectMenu(m);
-                      },
-                    );
-                  },
+                const SizedBox(width: 8),
+                Expanded(
+                  child: ChoiceChip(
+                    key: const Key('history_tab_orders'),
+                    selected: _tabIndex == 1,
+                    label: Center(
+                      child: Text('Orders (${widget.savedOrders.length})'),
+                    ),
+                    onSelected: (_) => setState(() => _tabIndex = 1),
+                  ),
                 ),
-              ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            if (_tabIndex == 0) ...[
+              if (widget.menus.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: Text(
+                      'No saved menus yet. Capture or import a menu to cache it here.',
+                      style: TextStyle(color: Colors.black54, fontSize: 13),
+                    ),
+                  ),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 340),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: widget.menus.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, idx) {
+                      final m = widget.menus[idx];
+                      final isCurrent = m.id == widget.activeMenuId;
+                      return ListTile(
+                        key: Key('saved_menu_tile_${m.id}'),
+                        contentPadding: const EdgeInsets.symmetric(vertical: 4),
+                        leading: ClipRRect(
+                          borderRadius: BorderRadius.circular(6),
+                          child: Image.memory(
+                            m.imageBytes,
+                            width: 48,
+                            height: 48,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        title: Text(
+                          '${m.dishes.length} dishes • ${m.prices.length} prices${isCurrent ? ' (Active)' : ''}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                        subtitle: Text(
+                          formatRelativeTime(m.capturedAt),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        trailing: IconButton(
+                          key: Key('delete_saved_menu_${m.id}'),
+                          icon: const Icon(
+                            Icons.delete_outline,
+                            color: Colors.redAccent,
+                          ),
+                          tooltip: 'Delete saved menu',
+                          onPressed: () {
+                            widget.onDeleteMenu(m.id);
+                            setState(() {});
+                          },
+                        ),
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          widget.onSelectMenu(m);
+                        },
+                      );
+                    },
+                  ),
+                ),
+            ] else ...[
+              if (widget.savedOrders.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 28),
+                  child: Center(
+                    child: Text(
+                      'No saved orders yet. Tap "Save Order" inside Order & Spending to track historical spending.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.black54, fontSize: 13),
+                    ),
+                  ),
+                )
+              else ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF0FDF4),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFBBF7D0)),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.account_balance_wallet_outlined,
+                          size: 18, color: Color(0xFF15803D)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Total Spending (${widget.savedOrders.length} orders)',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF166534),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Text(
+                              '¥$grandTotalJpy${grandConverted != null ? '  (≈ $grandConverted)' : ''}',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                color: Color(0xFF14532D),
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 300),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: widget.savedOrders.length,
+                    separatorBuilder: (_, _) => const Divider(height: 1),
+                    itemBuilder: (_, idx) {
+                      final ord = widget.savedOrders[idx];
+                      final ordConv = (widget.currency != 'JPY' &&
+                              widget.currencyService != null &&
+                              ord.totalJpy > 0)
+                          ? widget.currencyService!
+                              .formatJpy(ord.totalJpy, widget.currency)
+                          : null;
+                      return ExpansionTile(
+                        key: Key('saved_order_tile_${ord.id}'),
+                        tilePadding: EdgeInsets.zero,
+                        childrenPadding:
+                            const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+                        title: Text(
+                          ord.label.isNotEmpty
+                              ? ord.label
+                              : 'Order • ${_formatDateShort(ord.savedAt)}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 13,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${_formatDateShort(ord.savedAt)} • ${ord.totalItemCount} items${ord.includeTax ? ' • +10% tax' : ''}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.black54,
+                          ),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                Text(
+                                  '¥${ord.totalJpy}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w800,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                if (ordConv != null)
+                                  Text(
+                                    '≈ $ordConv',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      color: Colors.black54,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (widget.onDeleteOrder != null)
+                              IconButton(
+                                key: Key('delete_saved_order_${ord.id}'),
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  size: 18,
+                                  color: Colors.redAccent,
+                                ),
+                                tooltip: 'Delete saved order',
+                                onPressed: () {
+                                  widget.onDeleteOrder!(ord.id);
+                                  setState(() {});
+                                },
+                              ),
+                          ],
+                        ),
+                        children: [
+                          for (final it in ord.items)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 2),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      '${it.japanese}${it.translation.isNotEmpty ? ' (${it.translation})' : ''}',
+                                      style: const TextStyle(fontSize: 12),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '¥${it.unitPriceJpy} × ${it.quantity}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ],
           ],
         ),
       ),
@@ -556,6 +895,7 @@ class OrderTrackerSheet extends StatefulWidget {
     required this.currencyService,
     required this.onChanged,
     required this.onOpenShowWaiter,
+    this.onSaveOrder,
   });
 
   final List<OrderEntry> entries;
@@ -563,6 +903,7 @@ class OrderTrackerSheet extends StatefulWidget {
   final CurrencyRateService currencyService;
   final VoidCallback onChanged;
   final VoidCallback onOpenShowWaiter;
+  final void Function(String label, bool includeTax)? onSaveOrder;
 
   @override
   State<OrderTrackerSheet> createState() => _OrderTrackerSheetState();
@@ -765,19 +1106,67 @@ class _OrderTrackerSheetState extends State<OrderTrackerSheet> {
               ],
             ),
             const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                key: const Key('show_waiter_btn'),
-                onPressed: widget.entries.isEmpty
-                    ? null
-                    : () {
-                        Navigator.of(context).pop();
-                        widget.onOpenShowWaiter();
-                      },
-                icon: const Icon(Icons.record_voice_over),
-                label: const Text('🙋 Show Waiter (店員さんに見せる)'),
-              ),
+            Row(
+              children: [
+                if (widget.onSaveOrder != null) ...[
+                  Expanded(
+                    flex: 4,
+                    child: OutlinedButton.icon(
+                      key: const Key('save_order_btn'),
+                      onPressed: widget.entries.isEmpty
+                          ? null
+                          : () {
+                              final labelCtrl = TextEditingController();
+                              showDialog<void>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('Save Order to History'),
+                                  content: TextField(
+                                    controller: labelCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Restaurant / meal note (optional)',
+                                      hintText: 'e.g. Shinjuku Izakaya',
+                                    ),
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.of(ctx).pop(),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () {
+                                        final lbl = labelCtrl.text.trim();
+                                        Navigator.of(ctx).pop();
+                                        Navigator.of(context).pop();
+                                        widget.onSaveOrder!(lbl, _includeTax);
+                                      },
+                                      child: const Text('Save'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
+                      icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                      label: const Text('Save'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  flex: 6,
+                  child: FilledButton.icon(
+                    key: const Key('show_waiter_btn'),
+                    onPressed: widget.entries.isEmpty
+                        ? null
+                        : () {
+                            Navigator.of(context).pop();
+                            widget.onOpenShowWaiter();
+                          },
+                    icon: const Icon(Icons.record_voice_over),
+                    label: const Text('🙋 Show Waiter'),
+                  ),
+                ),
+              ],
             ),
           ],
         ),

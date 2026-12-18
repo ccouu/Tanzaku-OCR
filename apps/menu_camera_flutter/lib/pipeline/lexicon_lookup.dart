@@ -1259,8 +1259,17 @@ class LexiconV3Pipeline {
             if (tr.region.isNotEmpty) badges.add(tr.region);
             if (tr.season.isNotEmpty) badges.add(tr.season);
           }
+          final suppressSeafoodRaw = isNonSeafoodToroContext(
+            term: seg.text,
+            fullLine: lookupText,
+            sectionCategory: sectionCategory,
+          );
           for (final cue in tr.ingredientCues) {
-            if (cue.isNotEmpty) ingredientCues.add(cue);
+            if (cue.isEmpty) continue;
+            if (suppressSeafoodRaw && (cue == 'seafood' || cue == 'raw')) {
+              continue;
+            }
+            ingredientCues.add(cue);
           }
           if (firstDescription == null && tr.description.isNotEmpty) {
             firstDescription = tr.description;
@@ -1280,7 +1289,17 @@ class LexiconV3Pipeline {
             region: tr?.region ?? '',
             season: tr?.season ?? '',
             description: tr?.description ?? '',
-            ingredientCues: tr?.ingredientCues ?? const [],
+            ingredientCues: tr == null
+                ? const []
+                : (isNonSeafoodToroContext(
+                    term: seg.text,
+                    fullLine: lookupText,
+                    sectionCategory: sectionCategory,
+                  )
+                    ? tr.ingredientCues
+                        .where((c) => c != 'seafood' && c != 'raw')
+                        .toList()
+                    : tr.ingredientCues),
           ));
           compDisplayParts.add(translated);
         } else {
@@ -1817,4 +1836,43 @@ class LexiconV3Pipeline {
     result.addAll(trailingCount);
     return result;
   }
+}
+
+/// Returns true when `とろ` / `トロ` appears in a texture/drink/fruit/cheese/egg
+/// context (e.g. `濃いとろラフランス`, `とろとろ卵`, `とろけるチーズ`) rather than
+/// fatty tuna (`大とろ`, `中とろ`, `ねぎとろ`), so `seafood`/`raw` cues are suppressed.
+bool isNonSeafoodToroContext({
+  required String term,
+  required String fullLine,
+  String? sectionCategory,
+}) {
+  if (term != 'とろ' && term != 'トロ') return false;
+  // Explicitly preserve true tuna/seafood compounds
+  const seafoodSignals = <String>[
+    'まぐろ', 'マグロ', '鮪', '大とろ', '大トロ', '中とろ', '中トロ',
+    'ねぎとろ', 'ネギトロ', 'ネギとろ', 'サーモン', 'さば', 'サバ', '鯖',
+    'ぶり', 'ブリ', '鰤', '刺身', 'さしみ', '寿司', 'すし', '鮨', '海鮮', '丼',
+  ];
+  for (final sig in seafoodSignals) {
+    if (fullLine.contains(sig)) return false;
+  }
+  final cat = (sectionCategory ?? '').toLowerCase();
+  if (cat.contains('drink') ||
+      cat.contains('alcohol') ||
+      cat.contains('sake') ||
+      cat.contains('dessert') ||
+      cat.contains('sweet')) {
+    return true;
+  }
+  const nonSeafoodSignals = <String>[
+    '濃いとろ', 'とろとろ', 'トロトロ', 'とろり', 'トロリ', 'とろっ', 'とろみ', 'とろける',
+    'ラフランス', 'いちご', 'イチゴ', '苺', 'もも', 'モモ', '桃', 'りんご', 'リンゴ',
+    'ゆず', 'ユズ', '柚子', 'みかん', 'ミカン', 'ぶどう', 'ブドウ', 'マンゴー', 'キウイ',
+    '梅酒', '果実酒', '果実', 'リキュール', 'サワー', 'チューハイ', 'ハイボール', 'ジュース',
+    'チーズ', '卵', '玉子', 'たまご', 'プリン', 'あんかけ', 'スープ', 'カレー', 'ヨーグルト',
+  ];
+  for (final sig in nonSeafoodSignals) {
+    if (fullLine.contains(sig)) return true;
+  }
+  return false;
 }

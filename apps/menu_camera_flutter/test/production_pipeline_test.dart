@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:menu_camera_flutter/models/contracts.dart';
 import 'package:menu_camera_flutter/pipeline/currency_service.dart';
+import 'package:menu_camera_flutter/pipeline/lexicon_lookup.dart';
 import 'package:menu_camera_flutter/pipeline/price_split_postprocess.dart';
 import 'package:menu_camera_flutter/pipeline/romaji_converter.dart';
 import 'package:menu_camera_flutter/widgets/production_sheets.dart';
@@ -260,5 +261,66 @@ void main() {
       formatRelativeTime(DateTime.utc(2026, 12, 13, 3, 55, 10), now: now),
       'taken 5m ago',
     );
+  });
+
+  test('isNonSeafoodToroContext suppresses seafood/raw on fruit/drink/texture toro', () {
+    expect(
+      isNonSeafoodToroContext(term: 'とろ', fullLine: '七福神濃いとろラフランス'),
+      isTrue,
+    );
+    expect(
+      isNonSeafoodToroContext(term: 'とろ', fullLine: 'とろとろチーズオムレツ'),
+      isTrue,
+    );
+    expect(
+      isNonSeafoodToroContext(
+        term: 'とろ',
+        fullLine: '濃いとろいちご',
+        sectionCategory: 'alcohol_drinks',
+      ),
+      isTrue,
+    );
+    expect(
+      isNonSeafoodToroContext(term: 'とろ', fullLine: '本まぐろ大とろ刺身'),
+      isFalse,
+    );
+    expect(
+      isNonSeafoodToroContext(term: 'トロ', fullLine: 'ネギトロ丼'),
+      isFalse,
+    );
+  });
+
+  test('SavedOrderRecord round-trips JSON and preserves tax/totals', () {
+    final rec = SavedOrderRecord(
+      id: 'ord_1',
+      savedAt: DateTime.utc(2026, 12, 18, 14, 5),
+      label: 'Shinjuku Izakaya',
+      includeTax: true,
+      subtotalJpy: 2000,
+      totalJpy: 2200,
+      items: const [
+        SavedOrderItem(
+          japanese: '生ビール',
+          translation: 'Draft beer',
+          unitPriceJpy: 600,
+          quantity: 2,
+        ),
+        SavedOrderItem(
+          japanese: '縞鰺',
+          translation: 'Striped jack',
+          unitPriceJpy: 800,
+          quantity: 1,
+        ),
+      ],
+    );
+    final decoded = SavedOrderRecord.fromJson(rec.toJson());
+    expect(decoded.id, 'ord_1');
+    expect(decoded.label, 'Shinjuku Izakaya');
+    expect(decoded.includeTax, isTrue);
+    expect(decoded.subtotalJpy, 2000);
+    expect(decoded.totalJpy, 2200);
+    expect(decoded.totalItemCount, 3);
+    expect(decoded.items.length, 2);
+    expect(decoded.items.first.japanese, '生ビール');
   });
 }

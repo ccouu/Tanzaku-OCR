@@ -245,6 +245,7 @@ class RecognizerUnifiedWrapper(nn.Module):
         self.temporal = source_model.temporal
         self.use_orientation = bool(source_model.use_orientation)
         self.conformer = source_model.recurrent
+        self.sc_refiner = getattr(source_model, "sc_refiner", None)
         self.classifier = source_model.classifier
         self.topk = int(topk)
         self.fuse_log_softmax = bool(fuse_log_softmax)
@@ -402,6 +403,40 @@ class RecognizerUnifiedWrapper(nn.Module):
 
                 x = x + 0.5 * blk.ffn2(blk.ffn2_norm(x))
                 x = blk.final_norm(x) * vm
+
+            # 3b. Optional Self-Conditioned 3rd 1D Conformer Refiner (L5B-SC3)
+            if self.sc_refiner is not None:
+                h2_bct = x.transpose(1, 2)  # [B, 256, T]
+                draft_logits = self.classifier(h2_bct)  # [B, V, T]
+                draft_probs = torch.softmax(draft_logits, dim=1).to(h2_bct.dtype)
+                y = (h2_bct + self.sc_refiner.feedback(draft_probs)).transpose(1, 2)  # [B, T, 256]
+                for blk in self.sc_refiner.conformer.blocks:
+                    y = y + 0.5 * blk.ffn1(blk.ffn1_norm(y))
+                    h = blk.attn_norm(y)
+                    qkv = blk.qkv(h).reshape(B_dyn, T_dyn, 3, blk.num_heads, blk.head_dim).permute(2, 0, 3, 1, 4)
+                    q, k, v = qkv[0], qkv[1], qkv[2]
+                    half = blk.head_dim // 2
+                    inv_freq = 1.0 / (10000.0 ** (torch.arange(0, half, device=q.device, dtype=torch.float32) / float(half)))
+                    freqs = pos.unsqueeze(-1) * inv_freq.reshape(1, 1, half)
+                    cos = freqs.cos().unsqueeze(1).to(q.dtype)
+                    sin = freqs.sin().unsqueeze(1).to(q.dtype)
+                    q = torch.cat((q[..., :half] * cos - q[..., half:] * sin, q[..., :half] * sin + q[..., half:] * cos), dim=-1)
+                    k = torch.cat((k[..., :half] * cos - k[..., half:] * sin, k[..., :half] * sin + k[..., half:] * cos), dim=-1)
+                    scores = torch.matmul(q, k.transpose(-2, -1)) * (float(blk.head_dim) ** -0.5) + attn_mask
+                    attn = torch.matmul(torch.softmax(scores, dim=-1), v)
+                    attn = attn.transpose(1, 2).reshape(B_dyn, T_dyn, blk.dim)
+                    y = y + blk.attn_out(attn)
+
+                    c_in = (blk.conv_norm(y) * vm).transpose(1, 2)
+                    c_pw1 = blk.conv_pw1(c_in)
+                    c_a, c_b = c_pw1.chunk(2, dim=1)
+                    c_in = (c_a * torch.sigmoid(c_b)) * vm_ct
+                    c_in = torch.nn.functional.silu(blk.conv_dw_norm(blk.conv_dw(c_in)))
+                    y = y + blk.conv_pw2(c_in).transpose(1, 2) * vm
+
+                    y = y + 0.5 * blk.ffn2(blk.ffn2_norm(y))
+                    y = blk.final_norm(y) * vm
+                x = x + self.sc_refiner.residual_scale.to(x.dtype) * y
 
         # 4. Classifier + fused fold_parenthesis + log_softmax -> [B, T, C]
         logits = self.classifier(x.transpose(1, 2)).transpose(1, 2)  # [B, T, C]

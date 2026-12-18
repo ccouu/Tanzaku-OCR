@@ -39,6 +39,7 @@ class TrainConfig:
     aux_spatial_head: bool = False
     aux_spatial_gate: bool = False
     aux_spatial_loss_weight: float = 0.0
+    self_cond_refiner: bool = False  # 3rd 1D Conformer refiner conditioned on weight-tied Draft CTC (L5B-SC3)
     sc_aux_ctc_weight: float = 0.30  # intermediate draft CTC weight when arch has SelfConditionedRefiner (L5B-SC3)
     height_pool: str = "conv2d"
     stage_strides: tuple[tuple[int, int], ...] = ((2, 2), (2, 2), (2, 1), (2, 1), (2, 1))
@@ -193,6 +194,8 @@ class TrainConfig:
                 self.in_channels = int(spec["in_channels"])
             if "aux_spatial_head" in spec:
                 self.aux_spatial_head = bool(spec["aux_spatial_head"])
+            if "self_cond_refiner" in spec:
+                self.self_cond_refiner = bool(spec["self_cond_refiner"])
             if "aux_spatial_gate" in spec:
                 self.aux_spatial_gate = bool(spec["aux_spatial_gate"])
         if self.conformer_dropout is None:
