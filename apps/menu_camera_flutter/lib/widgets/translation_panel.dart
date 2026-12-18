@@ -7,10 +7,33 @@
 ///   Apple Translation fallback button, and + Order button.
 library;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../pipeline/price_split_postprocess.dart';
 import '../pipeline/romaji_converter.dart';
+
+const MethodChannel _kExternalUrlChannel =
+    MethodChannel('com.menucamera.stage4/coreml_backend');
+
+/// Builds a properly percent-encoded Google Search URL for a detected menu term.
+String buildGoogleSearchUrl(String query) {
+  final cleaned = query.trim();
+  if (cleaned.isEmpty) return '';
+  return Uri.https('www.google.com', '/search', {'q': cleaned}).toString();
+}
+
+Future<void> _openGoogleSearch(String query) async {
+  final url = buildGoogleSearchUrl(query);
+  if (url.isEmpty) return;
+  try {
+    await _kExternalUrlChannel.invokeMethod<bool>('openExternalUrl', {
+      'url': url,
+    });
+  } catch (_) {
+    // Non-iOS or test environment without native channel.
+  }
+}
 
 /// 5 vivid highlight colors intentionally distinct from pearl-white default boxes.
 const List<Color> kStandardHighlightPalette = [
@@ -545,6 +568,43 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
                     ),
                   ),
                 InkWell(
+                  key: Key('google_search_btn_${dish.id}'),
+                  onTap: () => _openGoogleSearch(dish.japanese),
+                  child: Tooltip(
+                    message: 'Search on Google',
+                    child: Container(
+                      margin: const EdgeInsets.only(right: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E3A5F),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.search,
+                            size: 11,
+                            color: Color(0xFF93C5FD),
+                          ),
+                          SizedBox(width: 2),
+                          Text(
+                            'Google',
+                            style: TextStyle(
+                              color: Color(0xFF93C5FD),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                InkWell(
                   key: Key('add_order_btn_${dish.id}'),
                   onTap: () => widget.onOpenOrderForDish(dish),
                   child: Container(
@@ -579,12 +639,14 @@ class _TranslationBottomPanelState extends State<TranslationBottomPanel> {
                     spacing: 6,
                     runSpacing: 2,
                     children: [
-                      Text(
-                        dish.japanese,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                      SelectionArea(
+                        child: Text(
+                          dish.japanese,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                       if (displayTranslation.isNotEmpty) ...[

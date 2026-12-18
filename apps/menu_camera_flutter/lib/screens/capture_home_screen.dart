@@ -133,15 +133,19 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
   Future<void> _bootstrap() async {
     final loaded = await widget.settingsStore.load();
     await _currencyService.loadCached();
-    final savedOrders = await _orderHistoryStore.load();
     if (!mounted) return;
-    _savedOrders
-      ..clear()
-      ..addAll(savedOrders);
     setState(() {
       _settings = loaded;
       _overlayEnabled = defaultOverlayForLanguage(loaded.targetLanguage);
     });
+    unawaited(_orderHistoryStore.load().then((savedOrders) {
+      if (!mounted) return;
+      setState(() {
+        _savedOrders
+          ..clear()
+          ..addAll(savedOrders);
+      });
+    }));
     // Background FX refresh only on real iOS/desktop (never block widget tests)
     if (widget.backend is IosCoreMLBackend) {
       unawaited(_currencyService.refreshOnlineIfStale().then((updated) {

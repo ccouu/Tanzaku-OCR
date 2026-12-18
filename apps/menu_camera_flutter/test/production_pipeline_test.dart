@@ -5,6 +5,7 @@ import 'package:menu_camera_flutter/pipeline/lexicon_lookup.dart';
 import 'package:menu_camera_flutter/pipeline/price_split_postprocess.dart';
 import 'package:menu_camera_flutter/pipeline/romaji_converter.dart';
 import 'package:menu_camera_flutter/widgets/production_sheets.dart';
+import 'package:menu_camera_flutter/widgets/translation_panel.dart';
 
 CropResult _fakeCrop({
   required String id,
@@ -333,5 +334,13 @@ void main() {
     expect(closeUnmatchedBrackets('生ビール（中）'), '生ビール（中）');
     expect(closeUnmatchedBrackets('生ビール（中)'), '生ビール（中)');
     expect(closeUnmatchedBrackets('大）'), '大）');
+  });
+
+  test('buildGoogleSearchUrl encodes Japanese dish names cleanly', () {
+    expect(
+      buildGoogleSearchUrl('縞鰺'),
+      'https://www.google.com/search?q=%E7%B8%9E%E9%B0%BA',
+    );
+    expect(buildGoogleSearchUrl('   '), '');
   });
 }

@@ -844,6 +844,21 @@ public final class CoreMLMenuPlugin: NSObject, FlutterPlugin {
                 )
             }
 
+        case "openExternalUrl":
+            guard let args = call.arguments as? [String: Any],
+                  let urlStr = args["url"] as? String,
+                  let url = URL(string: urlStr),
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "https" || scheme == "http") else {
+                result(false)
+                return
+            }
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    result(ok)
+                }
+            }
+
         default:
             result(FlutterMethodNotImplemented)
         }

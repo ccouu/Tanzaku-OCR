@@ -796,11 +796,13 @@ class _DishOrderSheetState extends State<DishOrderSheet> {
                   Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          widget.dish.japanese,
-                          style: const TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w700,
+                        child: SelectionArea(
+                          child: Text(
+                            widget.dish.japanese,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),
