@@ -304,17 +304,41 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
           });
           _orderHistoryStore.save(_savedOrders);
         },
+        onUpdateOrder: (id, newLabel, newTotalJpy) {
+          setState(() {
+            final idx = _savedOrders.indexWhere((o) => o.id == id);
+            if (idx >= 0) {
+              final old = _savedOrders[idx];
+              _savedOrders[idx] = SavedOrderRecord(
+                id: old.id,
+                savedAt: old.savedAt,
+                label: newLabel,
+                includeTax: old.includeTax,
+                subtotalJpy: old.subtotalJpy,
+                totalJpy: newTotalJpy,
+                items: old.items,
+              );
+            }
+          });
+          _orderHistoryStore.save(_savedOrders);
+        },
       ),
     );
   }
 
-  Future<void> _saveCurrentOrder(String label, bool includeTax) async {
+  Future<void> _saveCurrentOrder(
+    String label,
+    bool includeTax,
+    int finalTotalJpy,
+  ) async {
     if (_orderEntries.isEmpty) return;
     final subtotal = _orderEntries.fold<int>(
       0,
       (s, e) => s + e.unitPriceJpy * e.quantity,
     );
-    final total = includeTax ? (subtotal * 1.10).round() : subtotal;
+    final total = finalTotalJpy >= 0
+        ? finalTotalJpy
+        : (includeTax ? (subtotal * 1.10).round() : subtotal);
     final now = DateTime.now();
     final rec = SavedOrderRecord(
       id: 'ord_${now.millisecondsSinceEpoch}',
@@ -1093,8 +1117,8 @@ class _CaptureHomeScreenState extends State<CaptureHomeScreen>
         onChanged: () {
           if (mounted) setState(() {});
         },
-        onSaveOrder: (label, includeTax) {
-          _saveCurrentOrder(label, includeTax);
+        onSaveOrder: (label, includeTax, finalTotalJpy) {
+          _saveCurrentOrder(label, includeTax, finalTotalJpy);
         },
         onOpenShowWaiter: () async {
           final img = await _ensureDecodedUiImage();

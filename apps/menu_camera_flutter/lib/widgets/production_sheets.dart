@@ -209,6 +209,7 @@ class SavedMenusSheet extends StatefulWidget {
     this.currency = 'JPY',
     this.currencyService,
     this.onDeleteOrder,
+    this.onUpdateOrder,
     this.initialTab = 0,
   });
 
@@ -220,6 +221,7 @@ class SavedMenusSheet extends StatefulWidget {
   final String currency;
   final CurrencyRateService? currencyService;
   final ValueChanged<String>? onDeleteOrder;
+  final void Function(String id, String newLabel, int newTotalJpy)? onUpdateOrder;
   final int initialTab;
 
   @override
@@ -483,9 +485,68 @@ class _SavedMenusSheetState extends State<SavedMenusSheet> {
                                   ),
                               ],
                             ),
+                            if (widget.onUpdateOrder != null)
+                              IconButton(
+                                key: Key('edit_saved_order_${ord.id}'),
+                                visualDensity: VisualDensity.compact,
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 18,
+                                  color: Colors.blueGrey,
+                                ),
+                                tooltip: 'Edit final spending',
+                                onPressed: () {
+                                  final lblCtrl = TextEditingController(text: ord.label);
+                                  final totCtrl = TextEditingController(text: '${ord.totalJpy}');
+                                  showDialog<void>(
+                                    context: context,
+                                    builder: (ctx) => AlertDialog(
+                                      title: const Text('Edit Saved Order'),
+                                      content: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          TextField(
+                                            controller: lblCtrl,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Restaurant / meal note',
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          TextField(
+                                            key: Key('edit_order_total_input_${ord.id}'),
+                                            controller: totCtrl,
+                                            keyboardType: TextInputType.number,
+                                            decoration: const InputDecoration(
+                                              labelText: 'Final Spending (JPY ¥)',
+                                              prefixText: '¥ ',
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () => Navigator.of(ctx).pop(),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        FilledButton(
+                                          onPressed: () {
+                                            final parsed = int.tryParse(totCtrl.text.trim());
+                                            final newTot = (parsed != null && parsed >= 0) ? parsed : ord.totalJpy;
+                                            widget.onUpdateOrder!(ord.id, lblCtrl.text.trim(), newTot);
+                                            Navigator.of(ctx).pop();
+                                            setState(() {});
+                                          },
+                                          child: const Text('Update'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                             if (widget.onDeleteOrder != null)
                               IconButton(
                                 key: Key('delete_saved_order_${ord.id}'),
+                                visualDensity: VisualDensity.compact,
                                 icon: const Icon(
                                   Icons.delete_outline,
                                   size: 18,
@@ -903,7 +964,7 @@ class OrderTrackerSheet extends StatefulWidget {
   final CurrencyRateService currencyService;
   final VoidCallback onChanged;
   final VoidCallback onOpenShowWaiter;
-  final void Function(String label, bool includeTax)? onSaveOrder;
+  final void Function(String label, bool includeTax, int finalTotalJpy)? onSaveOrder;
 
   @override
   State<OrderTrackerSheet> createState() => _OrderTrackerSheetState();
@@ -1117,16 +1178,33 @@ class _OrderTrackerSheetState extends State<OrderTrackerSheet> {
                           ? null
                           : () {
                               final labelCtrl = TextEditingController();
+                              final totalCtrl = TextEditingController(text: '$totalJpy');
                               showDialog<void>(
                                 context: context,
                                 builder: (ctx) => AlertDialog(
                                   title: const Text('Save Order to History'),
-                                  content: TextField(
-                                    controller: labelCtrl,
-                                    decoration: const InputDecoration(
-                                      labelText: 'Restaurant / meal note (optional)',
-                                      hintText: 'e.g. Shinjuku Izakaya',
-                                    ),
+                                  content: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      TextField(
+                                        controller: labelCtrl,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Restaurant / meal note (optional)',
+                                          hintText: 'e.g. Shinjuku Izakaya',
+                                        ),
+                                      ),
+                                      const SizedBox(height: 8),
+                                      TextField(
+                                        key: const Key('save_order_final_total_input'),
+                                        controller: totalCtrl,
+                                        keyboardType: TextInputType.number,
+                                        decoration: const InputDecoration(
+                                          labelText: 'Final Spending (JPY ¥)',
+                                          prefixText: '¥ ',
+                                          helperText: 'Adjust if receipt includes cover charge or rounding',
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                   actions: [
                                     TextButton(
@@ -1136,9 +1214,11 @@ class _OrderTrackerSheetState extends State<OrderTrackerSheet> {
                                     FilledButton(
                                       onPressed: () {
                                         final lbl = labelCtrl.text.trim();
+                                        final parsed = int.tryParse(totalCtrl.text.trim());
+                                        final finalTot = (parsed != null && parsed >= 0) ? parsed : totalJpy;
                                         Navigator.of(ctx).pop();
                                         Navigator.of(context).pop();
-                                        widget.onSaveOrder!(lbl, _includeTax);
+                                        widget.onSaveOrder!(lbl, _includeTax, finalTot);
                                       },
                                       child: const Text('Save'),
                                     ),
